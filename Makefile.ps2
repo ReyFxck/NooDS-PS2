@@ -57,7 +57,7 @@ PS2_SOURCES := \
 # diagnostic ELF exercises VU1 but never substitutes approximate results.
 VU1_VALIDATE ?= 0
 DVP_AS ?= dvp-as
-DVP_OBJCOPY ?= dvp-objcopy
+PYTHON ?= python3
 ifeq ($(VU1_VALIDATE),1)
 PS2_SOURCES += src/ps2/vu1_g3d.cpp
 VU1_OBJECT := $(BUILD)/ps2/vu1_microcode.o
@@ -131,10 +131,10 @@ $(BUILD)/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
 	$(EE_CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/ps2/vu1_vtx_xform.bin: src/ps2/vu1_vtx_xform.vsm
+$(BUILD)/ps2/vu1_vtx_xform.bin: src/ps2/vu1_vtx_xform.vsm tools/extract-vu-text.py
 	@mkdir -p $(dir $@)
 	$(DVP_AS) -o $(BUILD)/ps2/vu1_vtx_xform.o $<
-	$(DVP_OBJCOPY) -O binary -j .vutext $(BUILD)/ps2/vu1_vtx_xform.o $@
+	$(PYTHON) tools/extract-vu-text.py $(BUILD)/ps2/vu1_vtx_xform.o $@
 
 $(BUILD)/ps2/vu1_microcode.o: src/ps2/vu1_microcode.S $(BUILD)/ps2/vu1_vtx_xform.bin
 	$(EE_CXX) -c $< -o $@

@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Test portable core and dynarec helpers
-        run: make -C tests test
+        run: make -C tests -j2 test
 
   build-ps2:
     needs: test-core
@@ -81,6 +81,18 @@ jobs:
             noods-ps2-profile.elf
             noods-ps2-debug.elf
           if-no-files-found: error
+
+  build-vu1-validation:
+    needs: test-core
+    runs-on: ubuntu-latest
+    container: ps2dev/ps2dev:latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: apk add --no-cache make python3
 
       - name: Build VU1 validation ELF
         run: |
