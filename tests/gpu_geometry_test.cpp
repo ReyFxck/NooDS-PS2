@@ -1,0 +1,96 @@
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <queue>
+#include <vector>
+#include <string>
+#include <unistd.h>
+#define private public
+#include "../src/gpu_3d.h"
+#undef private
+#include "../src/core.h"
+#include "../src/settings.h"
+#include "../src/gpu_2d_math.h"
+
+static std::string fixture(int size)
+{
+    char path[] = "/tmp/noods-geometry-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0 && ftruncate(fd, size) == 0 && close(fd) == 0);
+    return path;
+}
+
+int main()
+{
+    auto b9 = fixture(0x1000), b7 = fixture(0x4000), fw = fixture(0x40000);
+    Settings::setBios9Path(b9); Settings::setBios7Path(b7); Settings::setFirmwarePath(fw);
+    Settings::setThreaded2D(0); Settings::setThreaded3D(0);
+    Core* core = new Core();
+    unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
+    // Non-commutative matrices and in-place vertex assignment. Preserve
+    // texture coordinates and color as required by the geometry pipeline.
+    Matrix a, b;
+    a.data[12] = 2048; a.data[13] = -1024;
+    b.data[0] = 8192; b.data[5] = 4096; b.data[1] = 2048;
+    Matrix c = a * b;
+    assert(c.data[12] == 4096 && c.data[13] == 0);
+    Vertex v;
+    v.x = -1025; v.y = 2049; v.z = 100; v.w = 4096;
+    v.s = 12; v.t = -14; v.color = 0x3FFFF;
+    const Vertex original = v;
+    v = v * c;
+    assert(v.x == 2046 && v.y == 1536 && v.z == 100 && v.w == 4096);
+    assert(v.s == original.s && v.t == original.t && v.color == original.color);
+
+    // Exercise actual geometry commands -> clipping -> viewport -> renderer.
+    auto& gpu = core->gpu3D;
+    gpu.viewportCmd(0xBFFF0000);
+    gpu.coordinate.data[12] = 512; // shift right by 1/8 clip units
+    gpu.coordinate.data[13] = 256;
+    gpu.clipDirty = true;
+    gpu.polygonAttrCmd((31u << 16) | (3u << 6) | (1u << 24));
+    gpu.beginVtxsCmd(1);
+    gpu.colorCmd(0x001F);
+    const int16_t x[] = {-2048, 2048, 2048, -2048};
+    const int16_t y[] = {-2048, -2048, 2048, 2048};
+    for (int i = 0; i < 4; ++i)
+    {
+        std::vector<uint32_t> params = {
+            uint32_t(uint16_t(x[i])) | (uint32_t(uint16_t(y[i])) << 16), 0
+        };
+        gpu.vtx16Cmd(params);
+    }
+    assert(gpu.polygonCountIn == 1 && gpu.vertexCountIn == 4);
+    assert(gpu.verticesIn[0].x == -1536 && gpu.verticesIn[0].y == -1792);
+    gpu.swapBuffers();
+    assert(gpu.getPolygons()[0].vertices[0].x == 80);
+    auto& renderer = core->gpu3DRenderer;
+    renderer.writeClearColor(~0u, 0);
+    renderer.writeClearDepth(0xFFFFu, 0x7FFFu);
+    for (int line = 0; line <= 96; ++line) renderer.drawScanline(line);
+    assert((renderer.getLine(95)[128] & 0x3FFFFu) == 63u);
+
+    // Real 4bpp OBJ with transparent index zero, overlapping backdrop.
+    auto& gpu2 = core->gpu2D[0];
+    auto* oam = core->memory.getOam();
+    auto* palette = core->memory.getPalette();
+    for (int i = 0; i < 128; ++i) oam[i * 8 + 1] = 2;
+    oam[0] = 0; oam[1] = 0; oam[2] = 8; oam[3] = 0; oam[4] = 0; oam[5] = 0;
+    palette[0] = 0; palette[1] = 0;
+    palette[0x202] = 0xE0; palette[0x203] = 0x03;
+    core->memory.write<uint8_t>(0, 0x4000241, 0x82); // VRAM B -> engine A OBJ
+    core->memory.write<uint32_t>(0, 0x6400000, 0x11110111);
+    gpu2.writeDispCnt(0xFFFFFFFFu, (1u << 16) | (1u << 12) | (1u << 4));
+    gpu2.drawScanline(0);
+    assert((gpu2.getFramebuffer()[8] & 0x3FFFFu) == (62u << 6));
+    assert((gpu2.getFramebuffer()[11] & 0x3FFFFu) == 0);
+    gpu2.writeMasterBright(0xFFFFu, 0x4008u);
+    gpu2.drawScanline(0);
+    assert((gpu2.getFramebuffer()[8] & 0x3FFFFu) ==
+        (uint32_t(gpu2dBrightIncrease(0, 8)) |
+         (uint32_t(gpu2dBrightIncrease(62, 8)) << 6) |
+         (uint32_t(gpu2dBrightIncrease(0, 8)) << 12)));
+    delete core;
+    std::puts("gpu_geometry_test: OK");
+}

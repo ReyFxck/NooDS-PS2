@@ -367,3 +367,24 @@ O código PS2 fica em `src/ps2/`; o core não inclui headers do PS2SDK. VU0/VU1,
 - [ ] **IOP:** avaliar offload de storage/network somente onde a sincronização não custe mais do que o ganho.
 
 A regra é manter `src/ps2/` como backend/aceleração. O core NDS continua independente de PS2SDK e sem hacks por jogo.
+
+
+### Correção de geometria e sprites no PS2
+
+- O ELF normal utiliza as operações originais de ponto fixo 20.12 do DS.
+  O backend VU1 anterior podia escrever na memória da VU0, usar endereços
+  incorretos no microcódigo e devolver vértices inválidos. As consultas
+  CLIPMTX/POS/BOX e os atributos de cor e textura voltam ao caminho exato.
+- O cache de OAM continua habilitado, mas comporta todos os 128 objetos por
+  scanline, preserva janelas OBJ, prioridades e ordem de OAM, e considera
+  mosaico vertical. O caminho sem cache mantém os arrays válidos durante o
+  desenho. Conversão RGB5 e brilho usam as fórmulas exatas do DS.
+- Para testar o hardware VU1 separadamente: `make -f Makefile.ps2 clean`
+  seguido de `make -f Makefile.ps2 VU1_VALIDATE=1`. A CI também fornece
+  `noods-ps2-vu1-validation.elf`. O microprograma é montado com dvp-as,
+  transferido para a VU1 e iniciado com VIF1 MSCAL/FLUSHE. O diagnóstico
+  executa um autoteste com matriz não simétrica e lote de vértices;
+  divergências ou timeouts desativam a VU1 e mantêm a geometria no EE.
+  Esse ELF não é uma aceleração: compara resultados com a referência.
+- Testes de regressão: `make -C tests test` (ordem OBJ, geometria, pixels
+  renderizados, transparência e brilho, também com NOODS_PS2 no host).

@@ -20,6 +20,9 @@
 #ifndef GPU_2D_H
 #define GPU_2D_H
 
+#ifdef NOODS_PS2
+#include "gpu_2d_obj_order.h"
+#endif
 #include <cstdint>
 #ifdef NOODS_PROFILE
 #include <ctime>
@@ -222,17 +225,8 @@ class Gpu2D
         uint8_t **extPalettes;
 
 #ifdef NOODS_PS2
-        // Per-scanline Y-bucket sprite lists. Built once per frame when OAM is
-        // dirty (after VBlank copy). Each line holds up to 32 sprite indices
-        // (max 128 sprites / 192 lines ~ 0.66 avg, 32 is safe headroom).
-        // windowCount/normalCount split is preserved for object-window pass.
-        struct ObjLineBuckets
-        {
-            uint8_t windowCount = 0;
-            uint8_t normalCount = 0;
-            uint8_t order[32];  // window sprites first, then normal by priority
-        };
-        ObjLineBuckets objLineBuckets[192] = {};
+        // Per-scanline Y-bucket lists, preserving all 128 OBJ entries.
+        Gpu2DObjLineBucket objLineBuckets[192] = {};
         uint8_t objOamSnapshot[1024] = {};
         uint8_t objCacheMosaic = 0;
         bool objCacheWindow = false;

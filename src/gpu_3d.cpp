@@ -22,7 +22,7 @@
 #include "gpu_3d.h"
 #include "core.h"
 
-#ifdef NOODS_PS2
+#ifdef NOODS_VU1_VALIDATE
 #include "ps2/vu1_g3d.h"
 #endif
 
@@ -40,6 +40,9 @@ Matrix Matrix::operator*(Matrix &mtx)
         }
     }
 
+#ifdef NOODS_VU1_VALIDATE
+    VU1G3D::validate(mtx.data, data, result.data, 4);
+#endif
     return result;
 }
 
@@ -71,167 +74,13 @@ Vertex Vertex::operator*(Matrix &mtx)
     result.z = ((int64_t)x * mtx.data[2] + (int64_t)y * mtx.data[6] + (int64_t)z * mtx.data[10] + (int64_t)w * mtx.data[14]) >> 12;
     result.w = ((int64_t)x * mtx.data[3] + (int64_t)y * mtx.data[7] + (int64_t)z * mtx.data[11] + (int64_t)w * mtx.data[15]) >> 12;
 
+#ifdef NOODS_VU1_VALIDATE
+    const int32_t input[4] = {x, y, z, w};
+    const int32_t expected[4] = {result.x, result.y, result.z, result.w};
+    VU1G3D::validate(mtx.data, input, expected, 1);
+#endif
     return result;
 }
-
-#ifdef NOODS_PS2
-// VU1-accelerated matrix multiply (4x4 * 4x4)
-// Matrices are in row-major fixed-point 20.12 format (data[y*4+x])
-// Result = A * B
-static void vu1MatrixMul(Matrix &result, const Matrix &a, const Matrix &b)
-{
-    if (!VU1G3D::isAvailable())
-    {
-        // Fallback to CPU
-        for (int y = 0; y < 4; y++)
-        {
-            for (int x = 0; x < 4; x++)
-            {
-                result.data[y * 4 + x] = ((int64_t)a.data[y * 4 + 0] * b.data[0 + x] + (int64_t)a.data[y * 4 + 1] * b.data[4  + x] +
-                                          (int64_t)a.data[y * 4 + 2] * b.data[8 + x] + (int64_t)a.data[y * 4 + 3] * b.data[12 + x]) >> 12;
-            }
-        }
-        return;
-    }
-
-    // Convert to column-major float for VU1 (VU1 expects column-major)
-    float mtxA[16], mtxB[16];
-    for (int i = 0; i < 16; i++)
-    {
-        // Convert from row-major 20.12 to column-major float
-        int row = i / 4;
-        int col = i % 4;
-        mtxA[col * 4 + row] = a.data[row * 4 + col] / 4096.0f;
-        mtxB[col * 4 + row] = b.data[row * 4 + col] / 4096.0f;
-    }
-
-    // Use VU1 matrix multiply (stack index 0 for temp A, 1 for temp B, 2 for result)
-    // NOTE: Column-major matrices multiply in REVERSE order: (A*B)^T = B^T * A^T
-    // CPU: clip = coordinate * projection (row-major)
-    // VU1: clip_col_major = projection_col_major * coordinate_col_major
-    VU1G3D::loadMatrix4x4(0, mtxA);  // coordinate
-    VU1G3D::loadMatrix4x4(1, mtxB);  // projection
-    VU1G3D::multiplyMatrix(2, 1, 0); // projection * coordinate (reversed!)
-
-    // Read back result (column-major float)
-    float resultFloat[16];
-    VU1G3D::dmaFromVU1(resultFloat, VU1G3D::VU1_MTX_STACK + 2 * 64, 64);
-
-    // Convert back to row-major 20.12
-    for (int i = 0; i < 16; i++)
-    {
-        int row = i / 4;
-        int col = i % 4;
-        result.data[row * 4 + col] = (int32_t)(resultFloat[col * 4 + row] * 4096.0f);
-    }
-
-    // DEBUG: Compare VU1 vs CPU clip matrix
-    static int mtxDebugCount = 0;
-    if (mtxDebugCount < 5)
-    {
-        Matrix cpuResult;
-        for (int y = 0; y < 4; y++)
-        {
-            for (int x = 0; x < 4; x++)
-            {
-                cpuResult.data[y * 4 + x] = ((int64_t)a.data[y * 4 + 0] * b.data[0 + x] + (int64_t)a.data[y * 4 + 1] * b.data[4  + x] +
-                                          (int64_t)a.data[y * 4 + 2] * b.data[8 + x] + (int64_t)a.data[y * 4 + 3] * b.data[12 + x]) >> 12;
-            }
-        }
-
-        bool mismatch = false;
-        for (int i = 0; i < 16; i++)
-        {
-            if (result.data[i] != cpuResult.data[i])
-            {
-                mismatch = true;
-                break;
-            }
-        }
-
-        if (mismatch)
-        {
-            printf("[VU1DEBUG] ClipMatrix mismatch! VU1 vs CPU:\n");
-            for (int y = 0; y < 4; y++)
-            {
-                printf("  Row%d: VU1=(%d,%d,%d,%d) CPU=(%d,%d,%d,%d)\n",
-                    y,
-                    result.data[y*4+0], result.data[y*4+1], result.data[y*4+2], result.data[y*4+3],
-                    cpuResult.data[y*4+0], cpuResult.data[y*4+1], cpuResult.data[y*4+2], cpuResult.data[y*4+3]);
-            }
-        }
-        mtxDebugCount++;
-    }
-}
-
-// VU1-accelerated vertex transform (vertex * matrix)
-// Vertex is in 20.12 fixed-point, matrix is in 20.12 fixed-point row-major
-static void vu1VertexMul(Vertex &result, const Vertex &vtx, const Matrix &mtx)
-{
-    if (!VU1G3D::isAvailable())
-    {
-        // Fallback to CPU
-        result.x = ((int64_t)vtx.x * mtx.data[0] + (int64_t)vtx.y * mtx.data[4] + (int64_t)vtx.z * mtx.data[8]  + (int64_t)vtx.w * mtx.data[12]) >> 12;
-        result.y = ((int64_t)vtx.x * mtx.data[1] + (int64_t)vtx.y * mtx.data[5] + (int64_t)vtx.z * mtx.data[9]  + (int64_t)vtx.w * mtx.data[13]) >> 12;
-        result.z = ((int64_t)vtx.x * mtx.data[2] + (int64_t)vtx.y * mtx.data[6] + (int64_t)vtx.z * mtx.data[10] + (int64_t)vtx.w * mtx.data[14]) >> 12;
-        result.w = ((int64_t)vtx.x * mtx.data[3] + (int64_t)vtx.y * mtx.data[7] + (int64_t)vtx.z * mtx.data[11] + (int64_t)vtx.w * mtx.data[15]) >> 12;
-        return;
-    }
-
-    // For vertex transform, we need to set clip matrix and transform
-    // Convert matrix to column-major float
-    float clipMtx[16];
-    for (int i = 0; i < 16; i++)
-    {
-        int row = i / 4;
-        int col = i % 4;
-        clipMtx[col * 4 + row] = mtx.data[row * 4 + col] / 4096.0f;
-    }
-    VU1G3D::setClipMatrix(clipMtx);
-
-    // Convert vertex to float
-    VU1G3D::VertexIn vin;
-    vin.x = vtx.x / 4096.0f;
-    vin.y = vtx.y / 4096.0f;
-    vin.z = vtx.z / 4096.0f;
-    vin.w = vtx.w / 4096.0f;
-
-    VU1G3D::VertexOut vout;
-    VU1G3D::transformVertices(&vin, 1, &vout);
-
-    // Convert back to 20.12 fixed-point
-    result.x = (int32_t)(vout.x * 4096.0f);
-    result.y = (int32_t)(vout.y * 4096.0f);
-    result.z = (int32_t)(vout.z * 4096.0f);
-    result.w = (int32_t)(vout.w * 4096.0f);
-
-    // DEBUG: Compare VU1 vs CPU results
-    static int debugCount = 0;
-    if (debugCount < 10)
-    {
-        Vertex cpuResult;
-        cpuResult.x = ((int64_t)vtx.x * mtx.data[0] + (int64_t)vtx.y * mtx.data[4] + (int64_t)vtx.z * mtx.data[8]  + (int64_t)vtx.w * mtx.data[12]) >> 12;
-        cpuResult.y = ((int64_t)vtx.x * mtx.data[1] + (int64_t)vtx.y * mtx.data[5] + (int64_t)vtx.z * mtx.data[9]  + (int64_t)vtx.w * mtx.data[13]) >> 12;
-        cpuResult.z = ((int64_t)vtx.x * mtx.data[2] + (int64_t)vtx.y * mtx.data[6] + (int64_t)vtx.z * mtx.data[10] + (int64_t)vtx.w * mtx.data[14]) >> 12;
-        cpuResult.w = ((int64_t)vtx.x * mtx.data[3] + (int64_t)vtx.y * mtx.data[7] + (int64_t)vtx.z * mtx.data[11] + (int64_t)vtx.w * mtx.data[15]) >> 12;
-
-        int dx = result.x - cpuResult.x;
-        int dy = result.y - cpuResult.y;
-        int dz = result.z - cpuResult.z;
-        int dw = result.w - cpuResult.w;
-
-        if (dx != 0 || dy != 0 || dz != 0 || dw != 0)
-        {
-            printf("[VU1DEBUG] Vertex mismatch: VU1=(%d,%d,%d,%d) CPU=(%d,%d,%d,%d) diff=(%d,%d,%d,%d) vtx=(%d,%d,%d,%d)\n",
-                result.x, result.y, result.z, result.w,
-                cpuResult.x, cpuResult.y, cpuResult.z, cpuResult.w,
-                dx, dy, dz, dw,
-                vtx.x, vtx.y, vtx.z, vtx.w);
-        }
-        debugCount++;
-    }
-}
-#endif
 
 const uint8_t Gpu3D::paramCounts[] =
 {
@@ -250,9 +99,8 @@ Gpu3D::Gpu3D(Core *core): core(core)
     // Prepare tasks to be used with the scheduler
     runCommandTask = std::bind(&Gpu3D::runCommand, this);
 
-#ifdef NOODS_PS2
-    // Initialize VU1 GPU 3D offload
-    VU1G3D::init(core);
+#ifdef NOODS_VU1_VALIDATE
+    VU1G3D::init();
 #endif
 }
 
@@ -545,11 +393,7 @@ void Gpu3D::addVertex()
 
         // Multiply the vertex with the texture matrix
         Vertex vertex;
-#ifdef NOODS_PS2
-        vu1VertexMul(vertex, verticesIn[vertexCountIn], matrix);
-#else
         vertex = verticesIn[vertexCountIn] * matrix;
-#endif
 
         // Save the transformed coordinates
         verticesIn[vertexCountIn].s = vertex.x >> 12;
@@ -559,20 +403,12 @@ void Gpu3D::addVertex()
     // Update the clip matrix if necessary
     if (clipDirty)
     {
-#ifdef NOODS_PS2
-        vu1MatrixMul(clip, coordinate, projection);
-#else
         clip = coordinate * projection;
-#endif
         clipDirty = false;
     }
 
     // Transform the vertex
-#ifdef NOODS_PS2
-    vu1VertexMul(verticesIn[vertexCountIn], verticesIn[vertexCountIn], clip);
-#else
     verticesIn[vertexCountIn] = verticesIn[vertexCountIn] * clip;
-#endif
 
     // Move to the next vertex
     vertexCountIn++;
@@ -1285,11 +1121,7 @@ void Gpu3D::normalCmd(uint32_t param)
         matrix.data[13] = t << 12;
 
         // Multiply the vertex with the matrix
-#ifdef NOODS_PS2
-        vu1VertexMul(vertex, vertex, matrix);
-#else
         vertex = vertex * matrix;
-#endif
 
         // Save the transformed coordinates
         savedVertex.s = vertex.x >> 12;
@@ -1598,11 +1430,7 @@ void Gpu3D::boxTestCmd(std::vector<uint32_t> &params)
     // Update the clip matrix if necessary
     if (clipDirty)
     {
-#ifdef NOODS_PS2
-        vu1MatrixMul(clip, coordinate, projection);
-#else
         clip = coordinate * projection;
-#endif
         clipDirty = false;
     }
 
@@ -1610,11 +1438,7 @@ void Gpu3D::boxTestCmd(std::vector<uint32_t> &params)
     for (int i = 0; i < 8; i++)
     {
         vertices[i].w = 1 << 12;
-#ifdef NOODS_PS2
-        vu1VertexMul(vertices[i], vertices[i], clip);
-#else
         vertices[i] = vertices[i] * clip;
-#endif
     }
 
     // Arrange the vertices to represent the faces of the box
@@ -1658,21 +1482,13 @@ void Gpu3D::posTestCmd(std::vector<uint32_t> &params)
     // Update the clip matrix if necessary
     if (clipDirty)
     {
-#ifdef NOODS_PS2
-        vu1MatrixMul(clip, coordinate, projection);
-#else
         clip = coordinate * projection;
-#endif
         clipDirty = false;
     }
 
     // Multiply the vertex with the clip matrix and set the result
     Vertex vertex;
-#ifdef NOODS_PS2
-    vu1VertexMul(vertex, savedVertex, clip);
-#else
     vertex = savedVertex * clip;
-#endif
     posResult[0] = vertex.x;
     posResult[1] = vertex.y;
     posResult[2] = vertex.z;
@@ -2047,11 +1863,7 @@ uint32_t Gpu3D::readClipMtxResult(int index)
     // Update the clip matrix if necessary
     if (clipDirty)
     {
-#ifdef NOODS_PS2
-        vu1MatrixMul(clip, coordinate, projection);
-#else
         clip = coordinate * projection;
-#endif
         clipDirty = false;
     }
 
