@@ -761,6 +761,8 @@ namespace
 
 int main()
 {
+    static_assert(alignof(Core) <= alignof(std::max_align_t),
+        "Core must be safe to allocate via ordinary C++11 new");
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     testPureFunction();
     testArm9Instructions();

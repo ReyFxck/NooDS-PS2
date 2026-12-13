@@ -245,12 +245,14 @@ class Gpu2D
         //   windowMask[256]     : 256 bytes
         //   scanlineOutput[256] : 256 * 4 = 1024 bytes (composed line before framebuffer copy)
         //   fastPath16[256]     : 256 * 2 = 512 bytes (ABGR1555 for MMI compose)
-        alignas(128) uint32_t *spLayers[2] = {nullptr, nullptr};
-        alignas(128) int8_t *spPriorities[2] = {nullptr, nullptr};
-        alignas(128) int8_t *spBlendBits[2] = {nullptr, nullptr};
-        alignas(128) uint8_t *spWindowMask = nullptr;
-        alignas(128) uint32_t *spScanlineOutput = nullptr;
-        alignas(128) uint16_t *spFastPath16 = nullptr;
+        // Only the pointed-to scratchpad buffers need 128-byte alignment.
+        // Aligning pointer members over-aligns Core beyond C++11 new.
+        uint32_t *spLayers[2] = {nullptr, nullptr};
+        int8_t *spPriorities[2] = {nullptr, nullptr};
+        int8_t *spBlendBits[2] = {nullptr, nullptr};
+        uint8_t *spWindowMask = nullptr;
+        uint32_t *spScanlineOutput = nullptr;
+        uint16_t *spFastPath16 = nullptr;
         bool spBuffersInitialized = false;
 #endif
 
