@@ -38,6 +38,21 @@ class SchedulerQueue
             SchedulerInsertResult result;
             result.compactedMoves = compactConsumedPrefix(measure,
                 &result.compactionTicks);
+            // Periodic events most often append. Preserve FIFO for equal cycles.
+            if (empty() || !(value < entries.back()))
+            {
+                if (measure && !empty())
+                    result.tiedWithExisting = !(entries.back() < value);
+                entries.push_back(std::move(value));
+                return result;
+            }
+            // A strictly earlier task may reuse one consumed slot instead of
+            // shifting every pending task. Equal deadlines still use upper_bound.
+            if (head && value < entries[head])
+            {
+                entries[--head] = std::move(value);
+                return result;
+            }
             typename std::vector<T>::iterator first =
                 entries.begin() + static_cast<std::ptrdiff_t>(head);
             typename std::vector<T>::iterator position =

@@ -153,6 +153,8 @@ void Gpu3DRenderer::drawScanline(int line)
         // repeating polygonCount range checks 192 times per frame.
         memset(polygonLineMask, 0, sizeof(polygonLineMask));
         memset(translucentMask, 0, sizeof(translucentMask));
+        memset(polygonFirstWord, 64, sizeof(polygonFirstWord));
+        memset(polygonEndWord, 0, sizeof(polygonEndWord));
         const int polygonCount = core->gpu3D.getPolygonCount();
         polygonMaskWords = static_cast<uint8_t>(
             (polygonCount + 31) >> 5);
@@ -185,7 +187,11 @@ void Gpu3DRenderer::drawScanline(int line)
             const uint32_t bit = 1u << (i & 31);
             const int word = i >> 5;
             for (int y = firstLine; y < lastLine; y++)
+            {
                 polygonLineMask[y][word] |= bit;
+                polygonFirstWord[y] = std::min<int>(polygonFirstWord[y], word);
+                polygonEndWord[y] = word + 1; // polygons visited in increasing order
+            }
         }
 
         // Update the thread count
@@ -316,7 +322,15 @@ void Gpu3DRenderer::drawScanline1(int line)
     for (int pass = 0; pass < 2; pass++)
     {
         const bool wantTranslucent = pass != 0;
-        for (int word = 0; word < polygonMaskWords; word++)
+        int firstWord = polygonFirstWord[line], endWord = polygonEndWord[line];
+#ifdef NOODS_PS2_PORTABLE_TEST
+        if (referenceRasterizer)
+        {
+            firstWord = 0;
+            endWord = polygonMaskWords;
+        }
+#endif
+        for (int word = firstWord; word < endWord; word++)
         {
             uint32_t bits = polygonLineMask[line][word] &
                 (wantTranslucent ? translucentMask[word] : ~translucentMask[word]);
@@ -375,37 +389,27 @@ void Gpu3DRenderer::finishScanline(int line)
         {
             if (attribBuffer[0][i] & BIT(14)) // Edge bit
             {
-                // Get the polygon IDs of the surrounding pixels
-                uint32_t id[4] =
+                const uint32_t id = attribBuffer[0][i] & 0x3F;
+                const int32_t depth = depthBuffer[0][i];
+                const uint32_t clearId = (clearColor >> 24) & 0x3F;
+                const int32_t clearZ = clearDepth == 0x7FFF ? 0xFFFFFF : clearDepth << 9;
+                auto edge = [&](int neighbour, bool inside)
                 {
-                    ((i % 256 >   0) ? attribBuffer[0][i -   1] : (clearColor >> 24)) & 0x3F, // Left
-                    ((i % 256 < 255) ? attribBuffer[0][i +   1] : (clearColor >> 24)) & 0x3F, // Right
-                    ((line    >   0) ? attribBuffer[0][i - 256] : (clearColor >> 24)) & 0x3F, // Up
-                    ((line    < 191) ? attribBuffer[0][i + 256] : (clearColor >> 24)) & 0x3F  // Down
+                    return inside
+                        ? (id != (attribBuffer[0][neighbour] & 0x3F) &&
+                            depth < depthBuffer[0][neighbour])
+                        : (id != clearId && depth < clearZ);
                 };
-
-                // Get the depth values of the surrounding pixels
-                int32_t depth[4] =
+                if (edge(i - 1, (i & 255) > 0) ||
+                    edge(i + 1, (i & 255) < 255) ||
+                    edge(i - 256, line > 0) || edge(i + 256, line < 191))
                 {
-                    ((i % 256 >   0) ? depthBuffer[0][i -   1] : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))), // Left
-                    ((i % 256 < 255) ? depthBuffer[0][i +   1] : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))), // Right
-                    ((line    >   0) ? depthBuffer[0][i - 256] : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9))), // Up
-                    ((line    < 191) ? depthBuffer[0][i + 256] : ((clearDepth == 0x7FFF) ? 0xFFFFFF : (clearDepth << 9)))  // Down
-                };
-
-                // Check the surrounding pixels, and mark the edge if at least one has a different ID and greater depth
-                for (int j = 0; j < 4; j++)
-                {
-                    if ((attribBuffer[0][i] & 0x3F) != id[j] && depthBuffer[0][i] < depth[j])
-                    {
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-                        if (finishProfileSampled)
-                            detailProfile.edgePixels++;
+                    if (finishProfileSampled)
+                        detailProfile.edgePixels++;
 #endif
-                        framebuffer[0][i] = BIT(26) | rgba5ToRgba6((0x1F << 15) | edgeColor[(attribBuffer[0][i] & 0x3F) >> 3]);
-                        attribBuffer[0][i] = (attribBuffer[0][i] & ~(0x3F << 15)) | (0x20 << 15);
-                        break;
-                    }
+                    framebuffer[0][i] = BIT(26) | rgba5ToRgba6((0x1F << 15) | edgeColor[id >> 3]);
+                    attribBuffer[0][i] = (attribBuffer[0][i] & ~(0x3F << 15)) | (0x20 << 15);
                 }
             }
         }
@@ -415,12 +419,16 @@ void Gpu3DRenderer::finishScanline(int line)
     if (disp3DCnt & BIT(7))
     {
         uint32_t fog = rgba5ToRgba6(((fogColor & 0x001F0000) >> 1) | (fogColor & 0x00007FFF));
+        const unsigned fogA = (fog >> 18) & 63, fogR = fog & 63,
+            fogG = (fog >> 6) & 63, fogB = (fog >> 12) & 63;
+        const bool fogAlphaOnly = (disp3DCnt & BIT(6)) != 0;
+        const int fogLayers = (disp3DCnt & BIT(4)) ? 2 : 1;
         const int fogControl = (disp3DCnt & 0x0F00) >> 8;
         const int fogShift = 10 - fogControl;
         const bool validFogStep = fogShift >= 0;
         const int fogStep = validFogStep ? (1 << fogShift) : 0;
 
-        for (int layer = 0; layer < ((disp3DCnt & BIT(4)) ? 2 : 1); layer++) // Apply to the back layer as well if anti-aliased
+        for (int layer = 0; layer < fogLayers; layer++) // Apply to the back layer as well if anti-aliased
         {
             for (int i = line * 256; i < (line + 1) * 256; i++)
             {
@@ -463,16 +471,18 @@ void Gpu3DRenderer::finishScanline(int line)
                     }
 
                     // Blend the fog with the pixel
-                    uint8_t a = (((fog >> 18) & 0x3F) * density + ((framebuffer[layer][i] >> 18) & 0x3F) * (128 - density)) / 128;
-                    if (disp3DCnt & BIT(6)) // Only alpha
+                    const uint32_t pixel = framebuffer[layer][i];
+                    const unsigned inverse = 128 - density;
+                    uint8_t a = (fogA * density + ((pixel >> 18) & 0x3F) * inverse) / 128;
+                    if (fogAlphaOnly) // Only alpha
                     {
                         framebuffer[layer][i] = (framebuffer[layer][i] & ~(0x3F << 18)) | (a << 18);
                     }
                     else
                     {
-                        uint8_t r = (((fog >>  0) & 0x3F) * density + ((framebuffer[layer][i] >>  0) & 0x3F) * (128 - density)) / 128;
-                        uint8_t g = (((fog >>  6) & 0x3F) * density + ((framebuffer[layer][i] >>  6) & 0x3F) * (128 - density)) / 128;
-                        uint8_t b = (((fog >> 12) & 0x3F) * density + ((framebuffer[layer][i] >> 12) & 0x3F) * (128 - density)) / 128;
+                        uint8_t r = (fogR * density + ((pixel >>  0) & 0x3F) * inverse) / 128;
+                        uint8_t g = (fogG * density + ((pixel >>  6) & 0x3F) * inverse) / 128;
+                        uint8_t b = (fogB * density + ((pixel >> 12) & 0x3F) * inverse) / 128;
                         framebuffer[layer][i] = BIT(26) | (a << 18) | (b << 12) | (g << 6) | r;
                     }
                 }

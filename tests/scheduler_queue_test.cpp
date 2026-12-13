@@ -40,6 +40,20 @@ int main()
     ordered.popFront();
     assert(ordered.empty());
 
+    // Inserting ahead of the first pending task may reuse dead storage;
+    // insertion at an equal deadline must still follow the existing task.
+    SchedulerQueue<Event> early;
+    early.insert(Event(1, 1)); early.insert(Event(5, 2));
+    early.insert(Event(6, 3)); early.popFront();
+    const size_t storage = early.storageSize();
+    early.insert(Event(4, 4));
+    assert(early.storageSize() == storage && early.front().id == 4);
+    early.popFront();
+    assert(early.insert(Event(5, 5), true).tiedWithExisting);
+    assert(early.front().id == 2);
+    early.popFront(); assert(early.front().id == 5);
+    early.popFront(); assert(early.front().id == 3);
+
     SchedulerQueue<Event> periodic;
     for (uint32_t i = 0; i < 13; i++)
         periodic.insert(Event(i, i));

@@ -121,7 +121,8 @@ struct R5900CompiledBlock
     uint32_t cycles = 0;
     uint32_t entryOpcode0 = 0;
     uint32_t entryOpcode1 = 0;
-    uint32_t codeOpcodes[R5900_ANALYSIS_MAX_INSTRUCTIONS] = {};
+    // Store ARM words or packed Thumb halfwords in the same byte array.
+    uint8_t codeOpcodes[R5900_ANALYSIS_MAX_INSTRUCTIONS * sizeof(uint32_t)] = {};
     Arm9CopyLoop::Decoded copyLoop;
     uint32_t cachedReadTag = 0;
     uint8_t *cachedReadPage = nullptr;
@@ -264,6 +265,8 @@ class DynarecR5900
         uint16_t activeBlockIndex[ACTIVE_CACHE_SLOTS] = {};
         uint32_t activeBlockPcAlt[ACTIVE_CACHE_SLOTS] = {};
         uint16_t activeBlockIndexAlt[ACTIVE_CACHE_SLOTS] = {};
+        uint32_t missingBlockKey[ACTIVE_CACHE_SLOTS] = {};
+        bool missingBlockValid[ACTIVE_CACHE_SLOTS] = {};
         uint32_t activeRejectedPc[ACTIVE_CACHE_SLOTS] = {};
         uint8_t activeRejectedKind[ACTIVE_CACHE_SLOTS] = {};
 

@@ -136,6 +136,8 @@ class Gpu3DRenderer
         // renderer doesn't rescan every polygon for all 192 scanlines.
         uint32_t polygonLineMask[192][64] = {};
         uint8_t polygonMaskWords = 0;
+        uint8_t polygonFirstWord[192] = {};
+        uint8_t polygonEndWord[192] = {};
         uint32_t translucentMask[64] = {};
 #ifdef NOODS_PS2_PORTABLE_TEST
         bool referenceRasterizer = false;

@@ -92,6 +92,16 @@ namespace
 
 int main()
 {
+    // All 712 ADPCM entries must preserve each term's original truncation.
+    for (unsigned i = 0; i < 89; ++i)
+        for (unsigned code = 0; code < 8; ++code)
+        {
+            int step = Spu::adpcmTable[i];
+            int expected = step / 8 + ((code & 1) ? step / 4 : 0) +
+                ((code & 2) ? step / 2 : 0) + ((code & 4) ? step : 0);
+            assert(Spu::adpcmDelta[i][code] == expected);
+        }
+
     const int kSamples = 4000;
     const int kRounds = 12;
     int oneShotsEnded = 0, loopsRunning = 0;

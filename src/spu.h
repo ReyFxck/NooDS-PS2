@@ -121,6 +121,7 @@ class Spu
 
         static const int indexTable[8];
         static const int16_t adpcmTable[89];
+        static const uint16_t adpcmDelta[89][8];
 
         int32_t adpcmValue[16] = {}, adpcmLoopValue[16] = {};
         int adpcmIndex[16] = {}, adpcmLoopIndex[16] = {};

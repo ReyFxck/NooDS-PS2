@@ -142,7 +142,7 @@ class MemoryPageCache
     public:
         FORCE_INLINE bool lookup(uint32_t address, uint8_t *&page) const
         {
-            const Entry &entry = entries[(address >> 12) & 7u];
+            const Entry &entry = entries[(address >> 12) & 31u];
             if (entry.tag != (address >> 12) + 1u)
                 return false;
             page = entry.page;
@@ -151,14 +151,14 @@ class MemoryPageCache
 
         FORCE_INLINE void store(uint32_t address, uint8_t *page)
         {
-            Entry &entry = entries[(address >> 12) & 7u];
+            Entry &entry = entries[(address >> 12) & 31u];
             entry.tag = (address >> 12) + 1u;
             entry.page = page;
         }
 
         void invalidate()
         {
-            for (size_t i = 0; i < 8; i++)
+            for (size_t i = 0; i < 32; i++)
                 entries[i].tag = 0;
         }
 
@@ -168,7 +168,7 @@ class MemoryPageCache
             uint32_t tag = 0;
             uint8_t *page = nullptr;
         };
-        Entry entries[8];
+        Entry entries[32];
 };
 
 struct MemoryWriteJournalEntry

@@ -108,6 +108,7 @@ void DynarecR5900::clearActiveLookups()
     std::memset(activeBlockPc, 0, sizeof(activeBlockPc));
     std::memset(activeBlockIndex, 0, sizeof(activeBlockIndex));
     std::memset(activeBlockIndexAlt, 0, sizeof(activeBlockIndexAlt));
+    std::memset(missingBlockValid, 0, sizeof(missingBlockValid));
     std::memset(activeRejectedPc, 0, sizeof(activeRejectedPc));
     std::memset(activeRejectedKind, 0, sizeof(activeRejectedKind));
     std::memset(compiledGuestPageBloom, 0, sizeof(compiledGuestPageBloom));
@@ -118,6 +119,8 @@ void DynarecR5900::clearActiveLookups()
 void DynarecR5900::cacheActiveBlock(uint32_t key, uint16_t indexPlusOne)
 {
     const size_t slot = activeLookupSlot(key);
+    if (missingBlockValid[slot] && missingBlockKey[slot] == key)
+        missingBlockValid[slot] = false;
     // Promote the newest entry, retaining a colliding PC as the second way.
     // Remove an older entry for the same key when a block is recompiled.
     if (activeBlockIndex[slot] && activeBlockPc[slot] != key)
@@ -245,6 +248,9 @@ R5900CompiledBlock *DynarecR5900::findMutableBlock(uint32_t pc, bool thumb)
         activeBlockIndexAlt[slot] = 0;
     }
 
+    if (missingBlockValid[slot] && missingBlockKey[slot] == key)
+        return nullptr;
+
     // Search newest-first on a direct-cache miss. A PC may have an older,
     // shorter shadow block plus a newer active compilation; collisions in the
     // direct lookup must not resurrect the stale/partial version.
@@ -262,6 +268,8 @@ R5900CompiledBlock *DynarecR5900::findMutableBlock(uint32_t pc, bool thumb)
         }
     }
 
+    missingBlockKey[slot] = key;
+    missingBlockValid[slot] = true;
     return nullptr;
 }
 
@@ -332,20 +340,9 @@ bool DynarecR5900::blockCodeMatches(const R5900CompiledBlock *candidate) const
         uint32_t count = std::min(candidate->guestInstructions - i,
             (0x1000u - offset) / size);
         if (!count) return false;
-        if (!candidate->thumb)
-        {
-            if (std::memcmp(page + offset, candidate->codeOpcodes + i,
-                count * size)) return false;
-        }
-        else
-        {
-            for (uint32_t j = 0; j < count; ++j)
-            {
-                uint16_t opcode;
-                std::memcpy(&opcode, page + offset + j * size, size);
-                if (opcode != candidate->codeOpcodes[i+j]) return false;
-            }
-        }
+        const void *expected = candidate->codeOpcodes + i * size;
+        if (std::memcmp(page + offset, expected, count * size))
+            return false;
         i += count;
     }
     return true;
@@ -5550,7 +5547,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     block.entryOpcode0 = opcodes[0];
     block.entryOpcode1 = (count > 1) ? opcodes[1] : 0;
     for (size_t i = 0; i < count && i < R5900_ANALYSIS_MAX_INSTRUCTIONS; ++i)
-        block.codeOpcodes[i] = opcodes[i];
+        std::memcpy(block.codeOpcodes + i * sizeof(opcodes[i]), &opcodes[i], sizeof(opcodes[i]));
     if (!targetCpuId) block.copyLoop = Arm9CopyLoop::decode(opcodes, count, guestPc);
     block.thumb = false;
     block.internalSelfLoop = internalSelfLoop;
@@ -6299,7 +6296,7 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     block.entryOpcode0 = opcodes[0];
     block.entryOpcode1 = count > 1 ? opcodes[1] : 0;
     for (size_t i = 0; i < count && i < R5900_ANALYSIS_MAX_INSTRUCTIONS; ++i)
-        block.codeOpcodes[i] = opcodes[i];
+        std::memcpy(block.codeOpcodes + i * sizeof(opcodes[i]), &opcodes[i], sizeof(opcodes[i]));
     block.thumb = true;
     block.internalSelfLoop = internalSelfLoop;
     block.hostCode = code;
@@ -11326,10 +11323,10 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     }
     R5900CompiledBlock *block = findMutableBlock(guestPc, thumb);
     auto entryMatches = [&](const R5900CompiledBlock *candidate) {
-        return blockCodeMatches(candidate) &&
-            candidate->entryOpcode0 == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
+        return candidate->entryOpcode0 == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
             (candidate->guestInstructions < 2 ||
-             candidate->entryOpcode1 == CpuBackendAccess::pipelineOpcode(cpu, 1));
+             candidate->entryOpcode1 == CpuBackendAccess::pipelineOpcode(cpu, 1)) &&
+            blockCodeMatches(candidate);
     };
     if (block && !entryMatches(block))
     {
@@ -11870,10 +11867,10 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     R5900CompiledBlock *block = findMutableBlock(guestPc, thumb);
 
-    if (block && (!blockCodeMatches(block) ||
-        block->entryOpcode0 != CpuBackendAccess::pipelineOpcode(cpu, 0) ||
+    if (block && (block->entryOpcode0 != CpuBackendAccess::pipelineOpcode(cpu, 0) ||
         (block->guestInstructions >= 2 &&
-         block->entryOpcode1 != CpuBackendAccess::pipelineOpcode(cpu, 1))))
+         block->entryOpcode1 != CpuBackendAccess::pipelineOpcode(cpu, 1)) ||
+        !blockCodeMatches(block)))
     {
         // CPU, DMA and aliases may change code without changing the map.
         // Drop stale compiled code and let the interpreter consume the
@@ -12222,7 +12219,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
         // Stop before looking up/importing a successor when this dispatch has
         // already reached the internal chain ceiling.
-        if (executedBlocks >= MAX_INTERNAL_CHAIN_BLOCKS)
+        if (executedBlocks >= MAX_INTERNAL_CHAIN_BLOCKS || totalCycles >= cycleBudget)
             break;
 
         uint32_t remaining = cycleBudget - totalCycles;

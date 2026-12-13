@@ -251,7 +251,7 @@ class Core
         // Always-on, bounded hot-PC discovery for PS2 dynarec backends. One
         // sample per 61 interpreted ARM9 opcodes is cheap enough for RELEASE
         // and removes the old dependency on 60-frame PROFILE windows.
-        static constexpr size_t ARM9_HOT_SAMPLE_SLOTS = 1024;
+        static constexpr size_t ARM9_HOT_SAMPLE_SLOTS = 2048;
         uint32_t arm9HotSamplePc[ARM9_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm9HotSampleScore[ARM9_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm9HotSampleDivider = 0;
@@ -277,13 +277,13 @@ class Core
 
         void *arm7BlockRunnerContext = nullptr;
         Arm7BlockRunner arm7BlockRunner = nullptr;
-        static constexpr size_t ARM7_BLOCK_FILTER_SLOTS = 256;
+        static constexpr size_t ARM7_BLOCK_FILTER_SLOTS = 512;
         uint32_t arm7BlockHotPc[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockHotFailures[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockMinCycles[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint16_t arm7BlockHotCount = 0;
 
-        static constexpr size_t ARM7_HOT_SAMPLE_SLOTS = 256;
+        static constexpr size_t ARM7_HOT_SAMPLE_SLOTS = 1024;
         uint32_t arm7HotSamplePc[ARM7_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm7HotSampleScore[ARM7_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm7HotSampleDivider = 0;

@@ -266,6 +266,9 @@ class Gpu2D
         uint8_t windowAllMask = 0x3F;
         bool windowMaskReady = false;
         bool textFrontToBack = false;
+        uint16_t textOrderKey = 0xFFFFu;
+        uint8_t textOrder[4] = {};
+        uint8_t textOrderCount = 0;
         bool textTopOnly = false;
         bool textBlendFast = false;
 #ifdef NOODS_PS2_PORTABLE_TEST

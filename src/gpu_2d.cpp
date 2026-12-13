@@ -450,19 +450,26 @@ void Gpu2D::drawScanline(int line)
             // Visit the strongest layers first so an opaque tile can hide
             // later tile fetch/decode work. Resolve equal priorities by BG ID
             // explicitly instead of relying on the old 3,2,1,0 draw order.
-            uint8_t order[4];
-            int count = 0;
-            for (int bg = 0; bg < 4; bg++)
+            const uint16_t orderKey = ((dispCnt >> 8) & 15) |
+                ((bgCnt[0] & 3) << 4) | ((bgCnt[1] & 3) << 6) |
+                ((bgCnt[2] & 3) << 8) | ((bgCnt[3] & 3) << 10);
+            if (textOrderKey != orderKey)
             {
-                if (!(dispCnt & BIT(8 + bg))) continue;
-                int at = count++;
-                while (at && (bgCnt[order[at - 1]] & 3) > (bgCnt[bg] & 3))
+                textOrderKey = orderKey;
+                textOrderCount = 0;
+                for (int bg = 0; bg < 4; bg++)
                 {
-                    order[at] = order[at - 1];
-                    at--;
+                    if (!(dispCnt & BIT(8 + bg))) continue;
+                    int at = textOrderCount++;
+                    while (at && (bgCnt[textOrder[at - 1]] & 3) > (bgCnt[bg] & 3))
+                    {
+                        textOrder[at] = textOrder[at - 1];
+                        at--;
+                    }
+                    textOrder[at] = bg;
                 }
-                order[at] = bg;
             }
+            const int count = textOrderCount;
             // Sorting pays when there are more BGs than observable slots.
             // Keep the original compact path when neither layer can be hidden.
             textFrontToBack = textTopOnly || textBlendFast || count > (bldCnt != 0 ? 2 : 1);
@@ -471,7 +478,7 @@ void Gpu2D::drawScanline(int line)
                 for (int i = 0; i < count; i++)
                 {
                     textFirstBackground = i == 0;
-                    drawText(order[i], line, bgMosaicLine);
+                    drawText(textOrder[i], line, bgMosaicLine);
                 }
             }
             else
@@ -563,7 +570,7 @@ void Gpu2D::drawScanline(int line)
                 GPU2D_DETAIL_INC(composeDetail, directWrites, 256);
                 // All pixels in the specialized text pass are RGB5;
                 // no per-pair 3D flag test or fallback can be necessary.
-                if (textTopOnly && !has3D)
+                if (!has3D)
                 {
                     GPU2D_DETAIL_INC(composeDetail, rgbConversions, 256);
                     gpu2dConvertRgb5Line(layers[0], output, 256);
@@ -3097,7 +3104,9 @@ void Gpu2D::writeBldAlpha(uint16_t mask, uint16_t value)
 {
     // Write to the BLDALPHA register
     mask &= 0x1F1F;
-    bldAlpha = (bldAlpha & ~mask) | (value & mask);
+    const uint16_t next = (bldAlpha & ~mask) | (value & mask);
+    if (next == bldAlpha) return;
+    bldAlpha = next;
 
     const uint8_t eva = std::min<uint16_t>(bldAlpha & 0x1F, 16);
     const uint8_t evb = std::min<uint16_t>((bldAlpha >> 8) & 0x1F, 16);
