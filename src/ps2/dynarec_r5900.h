@@ -105,6 +105,8 @@ struct R5900DynarecProfile
     uint64_t activeCompileMisses = 0;
     uint64_t activeCompileThrottled = 0;
     uint64_t activeCompileCooldown = 0;
+    uint64_t activeCompileTicks = 0;
+    uint64_t activeCompileTimeDefers = 0;
     uint64_t activeBudgetFallbacks = 0;
     uint64_t activeWriteFallbacks = 0;
     uint64_t activeVerifyFallbacks = 0;
@@ -268,7 +270,7 @@ class DynarecR5900
             size_t maxInstructions = R5900_ANALYSIS_MAX_INSTRUCTIONS);
         bool isDirectArmHalfwordAccess(uint32_t opcode, uint32_t address) const;
         bool isDirectArmWordAccess(uint32_t opcode, uint32_t address) const;
-        void beginFrame() { compileThrottle.beginFrame(targetCpuId ? 16u : 24u); }
+        void beginFrame();
         void resetProfile() { profile = R5900DynarecProfile(); }
         const R5900DynarecProfile &getProfile() const { return profile; }
 

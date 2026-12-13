@@ -8,6 +8,7 @@
 */
 
 #include <cctype>
+#include <cstdarg>
 #include <cstdint>
 #include <ctime>
 #include <cstdio>
@@ -2064,12 +2065,16 @@ int main(int argc, char **argv)
         core->setProfileEnabled(true);
         core->resetProfile();
         dynarec.resetProfile();
+        if (arm7ShadowDynarec) arm7ShadowDynarec->resetProfile();
+        core->cartridgeNds.resetRomIoProfile();
 
         clock_t profCoreTicks = 0;
         clock_t profGetFrameTicks = 0;
         clock_t profUploadTicks = 0;
         clock_t profPresentTicks = 0;
         clock_t profWindowStart = clock();
+        clock_t profLastReportTicks = 0;
+        clock_t profMaxReportTicks = 0;
         int profFrames = 0;
         uint32_t profLastRomHits = core->cartridgeNds.getRomCacheHits();
         uint32_t profLastRomMisses = core->cartridgeNds.getRomCacheMisses();
@@ -2087,6 +2092,12 @@ int main(int argc, char **argv)
             uint64_t arm9JitGuest = 0;
             uint64_t arm7JitGuest = 0;
             uint64_t taskCount = 0;
+            uint64_t jitTicks = 0;
+            uint64_t jitCompiles = 0;
+            uint64_t jitResets = 0;
+            uint64_t jitTimeDefers = 0;
+            uint64_t romTicks = 0;
+            uint64_t gpuTicks = 0;
             uint64_t gpu2dACalls = 0;
             uint64_t gpu2dBCalls = 0;
             uint64_t gpu3dCalls = 0;
@@ -2100,6 +2111,10 @@ int main(int argc, char **argv)
             uint16_t polygonCount = 0;
         };
         SlowFrameSample profSlowFrames[3] = {};
+        SlowFrameSample profSessionSlowFrames[3] = {};
+        uint64_t profPrevJitTicks = 0, profPrevJitCompiles = 0;
+        uint64_t profPrevJitResets = 0, profPrevJitTimeDefers = 0;
+        uint64_t profPrevRomTicks = 0, profPrevGpuTicks = 0;
         uint64_t profPrevArm9Instr = 0;
         uint64_t profPrevArm7Instr = 0;
         uint64_t profPrevArm9JitGuest = 0;
@@ -2109,15 +2124,15 @@ int main(int argc, char **argv)
         uint64_t profPrevGpu2dBCalls = 0;
         uint64_t profPrevGpu3dCalls = 0;
 
-        auto recordSlowFrame = [&](const SlowFrameSample &sample)
+        auto recordSlowFrame = [](SlowFrameSample (&samples)[3], const SlowFrameSample &sample)
         {
             for (int rank = 0; rank < 3; rank++)
             {
-                if (sample.coreTicks <= profSlowFrames[rank].coreTicks)
+                if (sample.coreTicks <= samples[rank].coreTicks)
                     continue;
                 for (int move = 2; move > rank; move--)
-                    profSlowFrames[move] = profSlowFrames[move - 1];
-                profSlowFrames[rank] = sample;
+                    samples[move] = samples[move - 1];
+                samples[rank] = sample;
                 break;
             }
         };
@@ -2186,7 +2201,37 @@ int main(int argc, char **argv)
                 sample.polygonCount =
                     static_cast<uint16_t>(
                         core->gpu3D.getPolygonCount());
-                recordSlowFrame(sample);
+                uint64_t jitTicks = frameArm9Jit.activeCompileTicks;
+                uint64_t jitCompiles = frameArm9Jit.activeCompileMisses;
+                uint64_t jitResets = frameArm9Jit.activeCacheResets;
+                uint64_t jitTimeDefers = frameArm9Jit.activeCompileTimeDefers;
+                if (arm7ShadowDynarec && arm7ActiveExecutorEnabled)
+                {
+                    const auto &j = arm7ShadowDynarec->getProfile();
+                    jitTicks += j.activeCompileTicks;
+                    jitCompiles += j.activeCompileMisses;
+                    jitResets += j.activeCacheResets;
+                    jitTimeDefers += j.activeCompileTimeDefers;
+                }
+                const auto &rom = core->cartridgeNds.getRomIoProfile();
+                uint64_t romTicks = rom.seekTicks + rom.readTicks;
+                uint64_t gpuTicks = frameGpuProfile.phaseTicks[GPU_PROFILE_2D_A] +
+                    frameGpuProfile.phaseTicks[GPU_PROFILE_2D_B] +
+                    frameGpuProfile.phaseTicks[GPU_PROFILE_3D_RENDER];
+                sample.jitTicks = jitTicks - profPrevJitTicks;
+                sample.jitCompiles = jitCompiles - profPrevJitCompiles;
+                sample.jitResets = jitResets - profPrevJitResets;
+                sample.jitTimeDefers = jitTimeDefers - profPrevJitTimeDefers;
+                sample.romTicks = romTicks - profPrevRomTicks;
+                sample.gpuTicks = gpuTicks - profPrevGpuTicks;
+                profPrevJitTicks = jitTicks;
+                profPrevJitCompiles = jitCompiles;
+                profPrevJitResets = jitResets;
+                profPrevJitTimeDefers = jitTimeDefers;
+                profPrevRomTicks = romTicks;
+                profPrevGpuTicks = gpuTicks;
+                recordSlowFrame(profSlowFrames, sample);
+                recordSlowFrame(profSessionSlowFrames, sample);
 
                 profPrevArm9Instr = frameRunProfile.arm9Opcodes;
                 profPrevArm7Instr = frameRunProfile.arm7Opcodes;
@@ -2548,7 +2593,7 @@ int main(int argc, char **argv)
                 // latest-window snapshot without doing file I/O every frame.
                 if (frameNo == 60 || (frameNo % 300) == 0)
                 {
-                    char report[4608];
+                    char report[6144];
 #ifdef NOODS_VU1
                     const auto vu = VU1G3D::stats();
 #else
@@ -2569,6 +2614,38 @@ int main(int argc, char **argv)
                         static_cast<unsigned long long>(runProfile.arm7Opcodes),
                         jitCoverage, arm7JitCoverage, vu.status, vu.qualified, vu.rejected,
                         vu.accelerated, vu.checked);
+                    auto appendReport = [&](const char *fmt, ...)
+                    {
+                        if (length < 0 || length >= static_cast<int>(sizeof(report))) return;
+                        va_list args;
+                        va_start(args, fmt);
+                        int n = vsnprintf(report + length, sizeof(report) - length, fmt, args);
+                        va_end(args);
+                        if (n < 0) { length = -1; return; }
+                        length += n;
+                    };
+                    auto ticksToMs = [](uint64_t ticks)
+                    {
+                        return static_cast<double>(ticks) * 1000.0 / CLOCKS_PER_SEC;
+                    };
+                    appendReport("previousReportMs=%.2f maxReportMs=%.2f\n",
+                        ticksToMs(profLastReportTicks), ticksToMs(profMaxReportTicks));
+#if NOODS_PROFILE_LEVEL >= 2
+                    for (int rank = 0; rank < 6; ++rank)
+                    {
+                        const auto &slow = rank < 3 ? profSessionSlowFrames[rank] : profSlowFrames[rank - 3];
+                        if (!slow.coreTicks) continue;
+                        appendReport("hitch scope=%s rank=%d frame=%d coreMs=%.2f jitMs=%.2f romMs=%.2f gpuMs=%.2f "
+                            "compiles=%llu resets=%llu timeDefers=%llu arm9Instr=%llu arm7Instr=%llu "
+                            "arm9Pc=%08lX arm7Pc=%08lX\n", rank < 3 ? "session" : "window", rank % 3 + 1, slow.frame,
+                            ticksToMs(slow.coreTicks), ticksToMs(slow.jitTicks),
+                            ticksToMs(slow.romTicks), ticksToMs(slow.gpuTicks),
+                            (unsigned long long)slow.jitCompiles, (unsigned long long)slow.jitResets,
+                            (unsigned long long)slow.jitTimeDefers, (unsigned long long)slow.arm9Instr,
+                            (unsigned long long)slow.arm7Instr, (unsigned long)slow.arm9Pc,
+                            (unsigned long)slow.arm7Pc);
+                    }
+#endif
                     // Include the actual fallback reasons even when guest stdout
                     // is suppressed. All counters refer to this same window.
                     auto appendJit = [&](const char *name, const DynarecR5900 &backend,
@@ -2584,7 +2661,8 @@ int main(int argc, char **argv)
                             "%s cacheBytes=%lu/%lu blocks=%lu resets=%llu mapReset=%llu vramRefresh=%llu "
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
-                            "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n",
+                            "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
+                            "%s compileMs=%.2f timeDefers=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
                             (unsigned long long)j.activeExecutions,
@@ -2621,7 +2699,8 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeNativeTraces,
                             (unsigned long long)j.activeNativePrefixes,
                             (unsigned long long)j.activeNativeVariants,
-                            (unsigned long long)j.activeSelectiveRetired);
+                            (unsigned long long)j.activeSelectiveRetired, name,
+                            ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers);
                         if (n < 0) { length = -1; return; }
                         length += n;
                         for (unsigned i = 0; i < 16; ++i)
@@ -2723,10 +2802,16 @@ int main(int argc, char **argv)
                 profUploadTicks = 0;
                 profPresentTicks = 0;
                 profWindowStart = clock();
+                profLastReportTicks = profWindowStart - now;
+                if (profLastReportTicks > profMaxReportTicks)
+                    profMaxReportTicks = profLastReportTicks;
                 profFrames = 0;
 #if NOODS_PROFILE_LEVEL >= 2
                 for (int i = 0; i < 3; i++)
                     profSlowFrames[i] = SlowFrameSample();
+                profPrevJitTicks = profPrevJitCompiles = 0;
+                profPrevJitResets = profPrevJitTimeDefers = 0;
+                profPrevRomTicks = profPrevGpuTicks = 0;
                 profPrevArm9Instr = 0;
                 profPrevArm7Instr = 0;
                 profPrevArm9JitGuest = 0;

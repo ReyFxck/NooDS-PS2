@@ -280,6 +280,23 @@ int main()
     assert(throttle.canRetry(failedPc));
     assert(throttle.acquire());
 
+    throttle.beginFrame(16, 100);
+    assert(throttle.acquire());
+    throttle.chargeTicks(40);
+    assert(throttle.acquire());
+    throttle.chargeTicks(60);
+    assert(throttle.timeLimited() && !throttle.acquire());
+    throttle.chargeTicks(UINT64_MAX); // Saturates instead of overflowing.
+    assert(!throttle.acquire());
+    throttle.beginFrame(2, 100);
+    assert(!throttle.timeLimited() && throttle.acquire());
+    throttle.chargeTicks(1);
+    assert(throttle.acquire() && !throttle.acquire());
+    throttle.beginFrame(1, 100);
+    assert(throttle.acquire());
+    throttle.chargeTicks(150); // Atomic validation may cross the allowance.
+    assert(throttle.timeLimited() && !throttle.acquire());
+
     uint32_t registers[16] = {};
     registers[0] = 0x12345678u;
     registers[1] = 0x01020304u;

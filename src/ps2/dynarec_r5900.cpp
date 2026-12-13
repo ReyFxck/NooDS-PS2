@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <type_traits>
 
 #ifdef NOODS_PROFILE
@@ -27,6 +28,27 @@
 
 namespace
 {
+// Only cold compilation/validation paths read the clock. The existing
+// instruction-count and scheduler guards remain independent of this quota.
+class CompileWorkScope
+{
+public:
+    CompileWorkScope(JitCompileThrottle &throttle, R5900DynarecProfile &profile):
+        throttle(throttle), profile(profile), start(clock()) {}
+    ~CompileWorkScope()
+    {
+        const clock_t end = clock();
+        if (start == static_cast<clock_t>(-1) || end == static_cast<clock_t>(-1) ||
+            end < start) return;
+        const uint64_t ticks = static_cast<uint64_t>(end) - static_cast<uint64_t>(start);
+        throttle.chargeTicks(ticks);
+        DYNAREC_PROFILE(profile.activeCompileTicks += ticks);
+    }
+private:
+    JitCompileThrottle &throttle;
+    R5900DynarecProfile &profile;
+    clock_t start;
+};
 #ifdef NOODS_PROFILE
 void recordFallback(R5900DynarecProfile &profile, uint32_t pc, uint32_t opcode)
 {
@@ -142,6 +164,16 @@ DynarecR5900::ActiveRejectKind DynarecR5900::findActiveReject(
     return ACTIVE_REJECT_NONE;
 }
 
+void DynarecR5900::beginFrame()
+{
+    // Cap cold work without penalizing already verified blocks. ARM7 keeps
+    // its own allowance so ARM9 scene loads cannot starve it.
+    const uint64_t ticks = static_cast<uint64_t>(CLOCKS_PER_SEC) *
+        (targetCpuId ? 6u : 12u) / 1000u;
+    compileThrottle.beginFrame(targetCpuId ? 16u : 24u,
+        std::max<uint64_t>(1, ticks));
+}
+
 bool DynarecR5900::allowCompileAttempt(uint32_t key)
 {
     if (!compileThrottle.canRetry(key))
@@ -151,7 +183,8 @@ bool DynarecR5900::allowCompileAttempt(uint32_t key)
     }
     if (!compileThrottle.acquire())
     {
-        DYNAREC_PROFILE(profile.activeCompileThrottled++);
+        DYNAREC_PROFILE(profile.activeCompileThrottled++;
+            if (compileThrottle.timeLimited()) profile.activeCompileTimeDefers++);
         return false;
     }
     return true;
@@ -11637,7 +11670,12 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         return 0;
     if (!variant->code || variant->count != count || variant->successor != successor)
     {
-        if (!compileThrottle.acquire()) return 0;
+        if (!compileThrottle.acquire())
+        {
+            DYNAREC_PROFILE(if (compileThrottle.timeLimited()) profile.activeCompileTimeDefers++);
+            return 0;
+        }
+        CompileWorkScope work(compileThrottle, profile);
         NativeAluTrace::Plan plan;
         auto append = [&](const R5900CompiledBlock *candidate, unsigned limit)
         {
@@ -11790,6 +11828,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
 
         if (!allowCompileAttempt(rejectKey))
             return ARM9_BLOCK_RUNNER_FRAME_DEFER;
+        CompileWorkScope work(compileThrottle, profile);
 
         if (blocks.size() >= 2048 ||
             cache.usedBytes() >= cache.capacity() - cache.capacity() / 8)
@@ -11867,6 +11906,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         {
             if (!allowCompileAttempt(rejectKey))
                 return ARM9_BLOCK_RUNNER_FRAME_DEFER;
+            CompileWorkScope work(compileThrottle, profile);
             int differential = thumb
                 ? runArm7ThumbDifferentialSelfTest(cpu)
                 : runArm7AluBranchDifferentialSelfTest(cpu);
@@ -12384,6 +12424,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     {
         if (!allowCompileAttempt(rejectKey))
             return ARM9_BLOCK_RUNNER_FRAME_DEFER;
+        CompileWorkScope work(compileThrottle, profile);
         // Keep enough room for realistic game code while still placing a hard
         // ceiling on metadata growth. The 2 MiB code cache remains the actual
         // generated-code capacity guard.
@@ -12472,6 +12513,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         {
             if (!allowCompileAttempt(rejectKey))
                 return ARM9_BLOCK_RUNNER_FRAME_DEFER;
+            CompileWorkScope work(compileThrottle, profile);
             int differential = thumb
                 ? runArm9ThumbDifferentialSelfTest(cpu)
                 : runArm9InterpreterDifferentialSelfTest(cpu);

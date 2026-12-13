@@ -9,10 +9,12 @@
 class JitCompileThrottle
 {
 public:
-    void beginFrame(unsigned limit)
+    void beginFrame(unsigned limit, uint64_t tickBudget = 0)
     {
         ++frame;
         remaining = limit;
+        budget = tickBudget;
+        spent = 0;
     }
     bool canRetry(uint32_t key) const
     {
@@ -22,9 +24,17 @@ public:
     }
     bool acquire()
     {
-        if (!remaining) return false;
+        if (!remaining || timeLimited()) return false;
         --remaining;
         return true;
+    }
+    // A single validation is atomic; defer subsequent offers rather than
+    // interrupting transactional guest execution midway through it.
+    bool timeLimited() const { return budget && spent >= budget; }
+    void chargeTicks(uint64_t ticks)
+    {
+        if (budget && spent < budget)
+            spent += ticks > budget - spent ? budget - spent : ticks;
     }
     void defer(uint32_t key)
     {
@@ -47,5 +57,7 @@ private:
     Slot failed[1024] = {};
     uint32_t frame = 0;
     unsigned remaining = 0;
+    uint64_t budget = 0;
+    uint64_t spent = 0;
 };
 #endif
