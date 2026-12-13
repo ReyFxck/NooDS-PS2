@@ -33,6 +33,8 @@
 #include "../src/ps2/arm9_copy_loop.h"
 #include "../src/ps2/arm9_poll_loop.h"
 #include "../src/ps2/arm_pc_ops.h"
+#include "../src/ps2/arm_extra_mem.h"
+#include "../src/ps2/arm_system_ops.h"
 #include "../src/ps2/thumb_alu.h"
 
 namespace
@@ -199,6 +201,110 @@ namespace
         assert(!ArmPcOps::decode(0xE8B48010u).kind); // base/list writeback collision
         std::puts("ARM9/ARM7 PC-relative and terminal transfers: OK");
 
+        // Compare the newly admitted direct-memory and system instructions
+        // against the actual ARM7/ARM9 interpreters, including skipped conditions.
+        for (bool arm7 : {false,true})
+        {
+            auto &targetCpu=core->interpreter[arm7];
+            std::vector<uint32_t> ops={0xE584F004u,0xE5C4F001u,0xE1C4F0B2u,
+                0xE5DF1010u,0xE1DF10B2u,0xE7941062u,0xE7841062u,
+                0xE59F1001u,0xE5D4F000u,0xE1D4F0B0u,0xE1D4F0D0u,0xE1D4F0F0u};
+            for (unsigned flags=0;flags<16;++flags)
+                for (unsigned list : {0x10u,0x12u,0x50u,0x52u,0x7FFFu,0xFFFFu,0x8003u,0x8011u})
+                {
+                    uint32_t op=0xE8040000u | ((flags&1)<<24) | ((flags&2)<<22) |
+                        ((flags&4)<<19) | ((flags&8)<<17) | list;
+                    if (ArmExtraMem::decode(op).kind) ops.push_back(op);
+                }
+            auto read=[&](uint32_t a,unsigned w,uint32_t *v) {
+                *v=w==4?core->memory.read<uint32_t>(arm7,a):w==2?
+                    core->memory.read<uint16_t>(arm7,a):core->memory.read<uint8_t>(arm7,a);
+                return true;
+            };
+            auto write=[&](uint32_t a,unsigned w,uint32_t v) {
+                if(w==4) core->memory.write<uint32_t>(arm7,a,v);
+                else if(w==2) core->memory.write<uint16_t>(arm7,a,v);
+                else core->memory.write<uint8_t>(arm7,a,v);
+                return true;
+            };
+            for (uint32_t opcode:ops)
+                for(unsigned trial=0;trial<8;++trial)
+                {
+                    uint32_t op=(opcode&0x0FFFFFFFu)|((trial<4?14u:trial&1u)<<28);
+                    auto d=ArmExtraMem::decode(op);
+                    assert(d.kind);
+                    uint32_t regs[16]={};
+                    for(unsigned i=0;i<15;++i) regs[i]=rnd();
+                    regs[4]=ram+128+(trial&3); regs[2]=4;
+                    uint32_t cpsr=(rnd()&0xD8000000u)|0xDFu, nextPc=pc+4;
+                    uint32_t expectedMem[64];
+                    auto resetMem=[&]() {
+                        for(unsigned i=0;i<64;++i) write(ram+i*4,4,pc+0x100+(i&3));
+                    };
+                    resetMem();
+                    write(pc+16,4,0xDEADBEEF); write(pc+8,4,0x89ABCDEF);
+                    write(pc,4,op);
+                    CpuBackendAccess::writeCpsr(targetCpu,cpsr);
+                    for(unsigned i=0;i<15;++i) CpuBackendAccess::writeReg(targetCpu,i,regs[i]);
+                    CpuBackendAccess::branchTo(targetCpu,pc,false);
+                    unsigned actual=targetCpu.runOpcode();
+                    for(unsigned i=0;i<64;++i) read(ram+i*4,4,&expectedMem[i]);
+                    resetMem();
+                    unsigned cycles=ArmExtraMem::execute(d,pc,regs,cpsr,nextPc,arm7,read,write);
+                    bool ok=cycles==actual && cpsr==CpuBackendAccess::readCpsr(targetCpu) &&
+                        nextPc==CpuBackendAccess::nextInstructionAddress(targetCpu);
+                    for(unsigned i=0;i<15;++i) ok &= regs[i]==CpuBackendAccess::readReg(targetCpu,i);
+                    for(unsigned i=0;i<64;++i) { uint32_t v; read(ram+i*4,4,&v); ok &= v==expectedMem[i]; }
+                    if(!ok) std::fprintf(stderr,"extra mem %08X cpu %u trial %u cycles %u/%u pc %08X/%08X\n",op,arm7,trial,cycles,actual,nextPc,CpuBackendAccess::nextInstructionAddress(targetCpu));
+                    assert(ok);
+                }
+            for (unsigned op : {0xCC10u,0xCC12u,0xCC50u,0xCC52u,0xC410u,0xC412u,0xC450u,0xC452u})
+            {
+                Ps2Thumb::Decoded thumb;
+                assert(Ps2Thumb::decode(op,pc,&thumb));
+                auto d=ArmExtraMem::decode(thumb.armOpcode);
+                assert(d.kind==ArmExtraMem::BLOCK);
+                uint32_t regs[16]={}, expectedMem[64], cpsr=0xFFu, nextPc=pc+2;
+                for(unsigned i=0;i<15;++i) regs[i]=rnd();
+                regs[4]=ram+129;
+                auto resetMem=[&]() {for(unsigned i=0;i<64;++i) write(ram+i*4,4,pc+i*4);};
+                resetMem();
+                write(pc,2,op);
+                CpuBackendAccess::writeCpsr(targetCpu,cpsr);
+                for(unsigned i=0;i<15;++i) CpuBackendAccess::writeReg(targetCpu,i,regs[i]);
+                CpuBackendAccess::branchTo(targetCpu,pc,true);
+                unsigned actual=targetCpu.runOpcode();
+                for(unsigned i=0;i<64;++i) read(ram+i*4,4,&expectedMem[i]);
+                resetMem();
+                assert(ArmExtraMem::execute(d,pc,regs,cpsr,nextPc,arm7,read,write)==actual);
+                assert(CpuBackendAccess::nextInstructionAddress(targetCpu)==nextPc);
+                for(unsigned i=0;i<15;++i) assert(regs[i]==CpuBackendAccess::readReg(targetCpu,i));
+                for(unsigned i=0;i<64;++i) {uint32_t v;read(ram+i*4,4,&v);assert(v==expectedMem[i]);}
+            }
+            for (unsigned mode : {0xD3u,0xDFu})
+            for(uint32_t op : {0xE14F1000u,0xE16FF002u,0xE368F4A5u,0xEE101F10u,0xEE071F15u})
+            {
+                auto d=ArmSystemOps::decode(op,arm7);
+                if (!d.kind) { assert(arm7); continue; }
+                uint32_t regs[16]={}, saved=0xA12345DFu;
+                regs[1]=0xBEEF; regs[2]=0xFEDCBA98;
+                CpuBackendAccess::writeCpsr(targetCpu,mode);
+                CpuBackendAccess::writeSpsr(targetCpu,saved);
+                bool valid=CpuBackendAccess::readSpsr(targetCpu,saved);
+                for(unsigned i=0;i<15;++i) CpuBackendAccess::writeReg(targetCpu,i,regs[i]);
+                write(pc,4,op);
+                CpuBackendAccess::branchTo(targetCpu,pc,false);
+                unsigned cycles=ArmSystemOps::execute(d,regs,mode,saved,valid,arm7,
+                    [&](int cn,int cm,int cp,uint32_t *v){*v=core->cp15.read(cn,cm,cp);return true;});
+                assert(cycles==static_cast<unsigned>(targetCpu.runOpcode()));
+                uint32_t actualSaved;
+                assert(CpuBackendAccess::readSpsr(targetCpu,actualSaved)==valid && actualSaved==saved);
+                for(unsigned i=0;i<15;++i) assert(regs[i]==CpuBackendAccess::readReg(targetCpu,i));
+            }
+        }
+        assert(!ArmSystemOps::decode(0xEE070F90u).kind); // WFI
+        assert(!ArmSystemOps::decode(0xEE010F10u).kind); // CP15 control write
+        std::puts("ARM9/ARM7 extra memory and system operations: OK");
         // Replay the precise LDRH/ANDS/BNE loop that dominates the game log.
         const uint32_t pollOps[] = {0xE1D123B6u, 0xE0122000u, 0x1AFFFFFCu};
         const auto poll = Arm9PollLoop::decode(pollOps, 3, pc);

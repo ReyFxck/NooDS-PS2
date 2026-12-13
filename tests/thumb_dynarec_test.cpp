@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "../src/ps2/arm_alu.h"
+#include "../src/ps2/arm_extra_mem.h"
 #include "../src/ps2/thumb_alu.h"
 
 static void requireArm(uint16_t thumb, uint32_t pc,
@@ -219,7 +220,8 @@ int main()
         assert(load.writesFlags);
         assert(load.terminal && load.minCycles == 5 && load.maxCycles == 5);
 
-        assert(!Ps2Thumb::decode(0xCB08u, 0x1000u, &load)); // LDM base in list
+        assert(Ps2Thumb::decode(0xCB08u, 0x1000u, &load)); // LDM base in list
+        assert(ArmExtraMem::decode(load.armOpcode).kind == ArmExtraMem::BLOCK);
 
         assert(Ps2Thumb::decode(0xC313u, 0x1000u, &load)); // STMIA r3!,{r0,r1,r4}
         assert(load.kind == Ps2Thumb::ARM_STORE);
@@ -245,7 +247,8 @@ int main()
         assert(!stmiaSingle.load && stmiaSingle.writeBack &&
             stmiaSingle.rn == 2 && stmiaSingle.reg == 0);
 
-        assert(!Ps2Thumb::decode(0xC308u, 0x1000u, &load)); // STM base in list
+        assert(Ps2Thumb::decode(0xC308u, 0x1000u, &load)); // STM base in list
+        assert(ArmExtraMem::decode(load.armOpcode).stores == 1);
     }
 
     // Scalar and stack/multiple stores now translate to the transactional ARM

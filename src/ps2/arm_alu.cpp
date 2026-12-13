@@ -4,6 +4,8 @@
 #include "arm9_memory_ops.h"
 #include "arm9_branch.h"
 #include "arm_pc_ops.h"
+#include "arm_extra_mem.h"
+#include "arm_system_ops.h"
 
 #include <cstdio>
 
@@ -356,7 +358,7 @@ bool Ps2ArmAlu::decodePsrTransfer(uint32_t opcode,
 
     // MSR CPSR_<fields>,#imm. ARM immediates use the normal imm8 ROR(2*n)
     // encoding. SPSR (R bit) is excluded by the fixed mask.
-    if ((opcode & 0x0FB0F000u) == 0x0320F000u)
+    if ((opcode & 0x0FF0F000u) == 0x0320F000u)
     {
         decoded->write = true;
         decoded->immediate = true;
@@ -1191,6 +1193,24 @@ void Ps2ArmAlu::inspect(uint32_t opcode, uint32_t pc, InstructionInfo *info)
     info->condition = static_cast<uint8_t>(opcode >> 28);
     info->readsFlags = info->condition != 0xEu;
 
+    auto sys = ArmSystemOps::decode(opcode);
+    if (sys.kind)
+    {
+        info->kind = KIND_SYSTEM;
+        info->readMask = sys.reads;
+        info->writeMask = sys.writes;
+        return;
+    }
+    auto extra = ArmExtraMem::decode(opcode);
+    if (extra.kind)
+    {
+        info->kind = extra.kind == ArmExtraMem::BLOCK ? KIND_MULTI_MEMORY : KIND_MEMORY;
+        info->readMask = extra.reads;
+        info->writeMask = extra.writes;
+        info->readsFlags = true;
+        info->terminatesBlock = extra.terminal;
+        return;
+    }
     auto pcOp = ArmPcOps::decode(opcode);
     if (pcOp.kind)
     {
@@ -1411,6 +1431,8 @@ void Ps2ArmAlu::inspect(uint32_t opcode, uint32_t pc, InstructionInfo *info)
 
 Ps2ArmAlu::RejectReason Ps2ArmAlu::rejectionReason(uint32_t opcode)
 {
+    if (ArmSystemOps::decode(opcode).kind) return REJECT_NONE;
+    if (ArmExtraMem::decode(opcode).kind) return REJECT_NONE;
     if (ArmPcOps::decode(opcode).kind) return REJECT_NONE;
     if (Arm9Branch::isBlxImmediate(opcode)) return REJECT_NONE;
     if (Arm9MemoryOps::decode(opcode).kind != Arm9MemoryOps::NONE) return REJECT_NONE;

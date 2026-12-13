@@ -502,16 +502,14 @@ namespace Ps2Thumb
             return true;
         }
 
-        // Format 15 LDMIA/STMIA Rb!,{rlist}. Keep base-in-list outside
-        // the generated subset because NooDS models CPU-specific writeback
-        // ordering there. With Rb excluded, the existing ARM block-transfer
-        // emitter has identical register ordering and writeback semantics.
+        // Format 15: ordinary lists use the native ARM emitter; base-in-list
+        // forms use the CPU-specific transactional extra-memory helper.
         if ((opcode & 0xF000u) == 0xC000u)
         {
             const bool load = (opcode & 0x0800u) != 0;
             const uint8_t rb = static_cast<uint8_t>((opcode >> 8) & 7u);
             const uint16_t list = static_cast<uint16_t>(opcode & 0x00FFu);
-            if (!list || (list & (1u << rb)))
+            if (!list)
                 return false;
 
             uint8_t count = 0;

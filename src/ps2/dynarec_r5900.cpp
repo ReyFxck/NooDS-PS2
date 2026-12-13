@@ -1,10 +1,13 @@
 #include "../memory.h"
+#include "../core.h"
 #include "../cpu_backend.h"
 #include "arm_alu.h"
 #include "arm9_dsp.h"
 #include "arm9_memory_ops.h"
 #include "arm9_branch.h"
 #include "arm_pc_ops.h"
+#include "arm_extra_mem.h"
+#include "arm_system_ops.h"
 #include "dynarec_r5900.h"
 #include "r5900_emitter.h"
 #include "r5900_alu_flags.h"
@@ -478,7 +481,8 @@ bool DynarecR5900::analyzeArmBlock(uint32_t pc, R5900BlockAnalysis *analysis,
         Ps2ArmAlu::DecodedSingleTransfer singleTransfer;
         Ps2ArmAlu::DecodedSingleBlockTransfer blockTransfer;
         Ps2ArmAlu::DecodedMultiBlockTransfer multiBlockTransfer;
-        if ((Ps2ArmAlu::decodeHalfwordTransfer(instruction.opcode,
+        if (ArmExtraMem::decode(instruction.opcode).stores ||
+            (Ps2ArmAlu::decodeHalfwordTransfer(instruction.opcode,
                 &halfTransfer) && !halfTransfer.load) ||
             (Ps2ArmAlu::decodeByteTransfer(instruction.opcode,
                 &byteTransfer) && !byteTransfer.load) ||
@@ -653,6 +657,10 @@ struct ArmAluState
     // Kept after the generated-code ABI payload so every existing R5900
     // offset remains unchanged. 0 = ARM9, 1 = ARM7.
     uint32_t cpuId;
+    // Appended after the native payload; existing assembly offsets unchanged.
+    uint32_t spsr = 0;
+    bool spsrValid = false;
+    Cp15 *cp15 = nullptr;
 };
 static_assert(offsetof(ArmAluState, cpsr) == 64,
     "R5900 ARM-state CPSR ABI offset");
@@ -678,6 +686,12 @@ static_assert(offsetof(ArmAluState, cpuId) == 368,
     "R5900 ARM-state CPU-ID ABI offset");
 static_assert(sizeof(ArmMemoryWrite) == 16,
     "R5900 ARM write-journal entry ABI size");
+
+void initArmSystemState(ArmAluState &state, const Interpreter &cpu)
+{
+    state.spsrValid = CpuBackendAccess::readSpsr(cpu, state.spsr);
+    state.cp15 = CpuBackendAccess::isArm9(cpu) ? &CpuBackendAccess::getCore(cpu)->cp15 : nullptr;
+}
 
 bool applyArmAlu(uint32_t opcode, ArmAluState *state)
 {
@@ -726,18 +740,18 @@ bool applyArmPsrTransfer(ArmAluState *state, uint32_t opcode)
     {
         const uint32_t oldCpsr = state->cpsr;
         uint32_t nextCpsr = oldCpsr;
-        if (!Ps2ArmAlu::executePsrTransfer(
-            opcode, state->r, &nextCpsr))
+        if (!Ps2ArmAlu::executePsrTransfer(opcode, state->r, &nextCpsr))
             return false;
 
-        // ArmAluState has no banked-register ABI. Let the interpreter own
-        // actual mode switches; same-mode CPSR control/IRQ/flag updates are
-        // safe to commit at this terminal block boundary.
-        if ((nextCpsr ^ oldCpsr) & 0x1Fu)
+        // Mode/T switches need the interpreter's bank/pipeline semantics.
+        // A low-byte write with IRQs still enabled can schedule an IRQ even
+        // when unchanged, so do not speculate it in a differential block.
+        if (((nextCpsr ^ oldCpsr) & 0x3Fu) ||
+            ((decoded.fieldMask & 1u) && !(nextCpsr & 0x80u)))
         {
             state->memoryFault = 1u;
             state->cycles += 1u;
-            return true;
+            return false;
         }
         state->cpsr = nextCpsr;
         state->cycles += 1u;
@@ -4718,6 +4732,37 @@ bool applyArmPcOp(ArmAluState *state, uint32_t opcode, uint32_t pc)
     return cycles != 0;
 }
 
+bool applyArmExtraMem(ArmAluState *state, uint32_t opcode, uint32_t pc)
+{
+    unsigned cycles = ArmExtraMem::execute(ArmExtraMem::decode(opcode), pc,
+        state->r, state->cpsr, state->nextPc, state->cpuId != 0,
+        [&](uint32_t addr, unsigned width, uint32_t *value) {
+            if (width == 4) return readDirectArm9Word(state, addr, value);
+            if (width == 2) { uint16_t v; if (!readDirectArm9Halfword(state,addr,&v)) return false; *value=v; return true; }
+            uint8_t v; if (!readDirectArm9Byte(state,addr,&v)) return false; *value=v; return true;
+        }, [&](uint32_t addr, unsigned width, uint32_t value) {
+            if (width == 4) return writeDirectArm9Word(state,addr,value);
+            if (width == 2) return writeDirectArm9Halfword(state,addr,static_cast<uint16_t>(value));
+            return writeDirectArm9Byte(state,addr,static_cast<uint8_t>(value));
+        });
+    state->cycles += cycles;
+    if (!cycles) state->memoryFault = 1;
+    return cycles != 0;
+}
+
+bool applyArmSystemOp(ArmAluState *state, uint32_t op)
+{
+    unsigned cycles = ArmSystemOps::execute(ArmSystemOps::decode(op,state->cpuId != 0),
+        state->r,state->cpsr,state->spsr,state->spsrValid,state->cpuId != 0,
+        [&](int cn,int cm,int cp,uint32_t *value) {
+            if (!state->cp15) return false;
+            *value=state->cp15->read(cn,cm,cp); return true;
+        });
+    state->cycles += cycles;
+    if (!cycles) state->memoryFault=1;
+    return cycles != 0;
+}
+
 template<typename Helper>
 size_t emitArmStateHelper(uint32_t opcode, uint32_t *code,
     bool registerCycles, bool registerCpsr,
@@ -4793,6 +4838,11 @@ size_t emitArmInstruction(uint32_t opcode, uint32_t pc, uint32_t *code,
     bool suppressResultStore = false, uint8_t forwardedCondition = 0xEu,
     bool reuseCondition = false, uint8_t targetCpuId = 0)
 {
+    if (ArmSystemOps::decode(opcode,targetCpuId != 0).kind)
+        return emitArmStateHelper(opcode,code,registerCycles,registerCpsr,&applyArmSystemOp);
+    if (ArmExtraMem::decode(opcode).kind)
+        return emitArmStateHelper(opcode, code, registerCycles, registerCpsr,
+            &applyArmExtraMem, pc, true);
     auto pcOp = ArmPcOps::decode(opcode);
     if (pcOp.kind == ArmPcOps::ADR || pcOp.kind == ArmPcOps::MOV_FROM_PC)
     {
@@ -4963,6 +5013,10 @@ bool DynarecR5900::emitArmAluBlock(uint32_t opcode, uint32_t **entry, uint8_t *r
 
 uint32_t maxArmInstructionCycles(uint32_t opcode, uint8_t targetCpuId = 0)
 {
+    auto sys = ArmSystemOps::decode(opcode,targetCpuId != 0);
+    if (sys.kind) return ArmSystemOps::cycles(sys,targetCpuId != 0);
+    auto extra = ArmExtraMem::decode(opcode);
+    if (extra.kind) return ArmExtraMem::cycles(extra,targetCpuId != 0);
     auto pcOp = ArmPcOps::decode(opcode);
     if (pcOp.kind) return pcOp.cycles;
     if (!targetCpuId && Arm9Branch::isBlxImmediate(opcode)) return 3;
@@ -5039,6 +5093,10 @@ uint32_t maxArmInstructionCycles(uint32_t opcode, uint8_t targetCpuId = 0)
 
 uint32_t minArmInstructionCycles(uint32_t opcode, uint8_t targetCpuId = 0)
 {
+    auto sys = ArmSystemOps::decode(opcode,targetCpuId != 0);
+    if (sys.kind) return sys.cond == 14 ? ArmSystemOps::cycles(sys,targetCpuId != 0) : 1;
+    auto extra = ArmExtraMem::decode(opcode);
+    if (extra.kind) return extra.cond == 14 ? ArmExtraMem::cycles(extra,targetCpuId != 0) : 1;
     auto pcOp = ArmPcOps::decode(opcode);
     if (pcOp.kind) return pcOp.cond == 14 ? pcOp.cycles : 1;
     if (!targetCpuId && Arm9Branch::isBlxImmediate(opcode)) return 3;
@@ -5149,6 +5207,7 @@ bool armSequenceIsReadOnlySelfLoop(const uint32_t *opcodes, size_t count,
 
     for (size_t i = 0; i < count; i++)
     {
+        if (ArmExtraMem::decode(opcodes[i]).stores) return false;
         if (Arm9MemoryOps::decode(opcodes[i]).stores) return false;
         Ps2ArmAlu::DecodedHalfwordTransfer half;
         Ps2ArmAlu::DecodedByteTransfer byte;
@@ -5197,6 +5256,16 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     bool writesRegisterCpsr = false;
     for (size_t i = 0; i < count; i++)
     {
+        if (ArmSystemOps::decode(opcodes[i],targetCpuId != 0).kind)
+        {
+            registerCpsr = true;
+            continue;
+        }
+        if (ArmExtraMem::decode(opcodes[i]).kind)
+        {
+            registerCpsr = writesRegisterCpsr = true;
+            continue;
+        }
         if (ArmPcOps::decode(opcodes[i]).kind)
         {
             registerCpsr = writesRegisterCpsr = true;
@@ -5610,6 +5679,28 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
 
     for (size_t i = 0; i < count; i++)
     {
+        auto sys = ArmSystemOps::decode(opcodes[i],targetCpuId != 0);
+        if (sys.kind)
+        {
+            block.readMask |= sys.reads;
+            block.writeMask |= sys.writes;
+            block.readsFlags |= sys.cond != 14;
+            continue;
+        }
+        auto extra = ArmExtraMem::decode(opcodes[i]);
+        if (extra.kind)
+        {
+            if (extra.terminal && i + 1 != count) return false;
+            block.readMask |= extra.reads;
+            block.writeMask |= extra.writes;
+            block.readsFlags = true;
+            block.writesFlags |= extra.terminal;
+            if (extra.stores) {
+                block.writesMemory = true;
+                block.maxMemoryWrites += extra.stores;
+            }
+            continue;
+        }
         auto pcOp = ArmPcOps::decode(opcodes[i]);
         if (pcOp.kind)
         {
@@ -5896,6 +5987,14 @@ void thumbInstructionCycleRange(const Ps2Thumb::Decoded &decoded,
     uint32_t minValue = decoded.minCycles;
     uint32_t maxValue = decoded.maxCycles;
 
+    auto extra = ArmExtraMem::decode(decoded.armOpcode);
+    if ((decoded.kind == Ps2Thumb::ARM_LOAD || decoded.kind == Ps2Thumb::ARM_STORE) && extra.kind)
+    {
+        minValue = maxValue = ArmExtraMem::cycles(extra,targetCpuId != 0);
+        if (minCycles) *minCycles = minValue;
+        if (maxCycles) *maxCycles = maxValue;
+        return;
+    }
     if (targetCpuId == 0)
     {
         switch (decoded.kind)
@@ -6381,6 +6480,8 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
             block.writesMemory = true;
 
             uint32_t writes = 1;
+            auto extra = ArmExtraMem::decode(decoded.armOpcode);
+            if (extra.stores) writes = extra.stores;
             Ps2ArmAlu::DecodedMultiBlockTransfer multi;
             if (Ps2ArmAlu::decodeMultiBlockTransfer(
                 decoded.armOpcode, &multi))
@@ -6870,8 +6971,8 @@ bool DynarecR5900::runArmAluSelfTest()
     stage = "ARM PSR transfer";
     caseNumber = 0;
     // Gate the hot ARM7 CPSR MRS/MSR pair in generated R5900 code.
-    // Mode-changing MSR must fault out before commit; same-mode control writes
-    // and MRS execute with the exact interpreter timing.
+    // Mode/T changes or IRQ-enabling control MSR fault before commit.
+    // Same-mode IRQ-masked writes, flag-only writes and MRS are safe.
     {
         struct PsrCase
         {
@@ -6891,11 +6992,11 @@ bool DynarecR5900::runArmAluSelfTest()
             { 0xE10F1000u, 0u, 0x60000013u, 0u,
               0x60000013u, 0x60000013u, 2u, 0u }, // ARM9 MRS
             { 0xE121F002u, 1u, 0x60000092u, 0xA5A50092u,
-              0x60000092u, 0u, 1u, 0u }, // same-mode MSR CPSR_c
+              0x60000092u, 0u, 1u, 0u }, // same-mode masked IRQ write
             { 0xE121F002u, 1u, 0x60000092u, 0x00000013u,
               0x60000092u, 0u, 1u, 1u }, // mode change -> fallback
             { 0xE321F092u, 1u, 0x60000092u, 0u,
-              0x60000092u, 0u, 1u, 0u }, // immediate same-mode CPSR_c
+              0x60000092u, 0u, 1u, 0u }, // immediate same-mode masked IRQ write
             { 0xE321F013u, 1u, 0x60000092u, 0u,
               0x60000092u, 0u, 1u, 1u }, // immediate mode change -> fallback
             { 0xE328F4A5u, 1u, 0x00000013u, 0u,
@@ -10098,6 +10199,20 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
             opcodes[count++] = opcode;
             break;
         }
+        if (ArmSystemOps::decode(opcode,false).kind)
+        {
+            opcodes[count++] = opcode;
+            continue;
+        }
+        auto extra = ArmExtraMem::decode(opcode);
+        if (extra.kind)
+        {
+            if (journalDemand + extra.stores > 16) break;
+            journalDemand += extra.stores;
+            opcodes[count++] = opcode;
+            if (extra.terminal) break;
+            continue;
+        }
         auto pcOp = ArmPcOps::decode(opcode);
         if (pcOp.kind)
         {
@@ -10227,6 +10342,8 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
     source.cpsr = expected.cpsr = CpuBackendAccess::readCpsr(cpu);
     source.nextPc = expected.nextPc = guestPc + static_cast<uint32_t>(count * 4);
     source.memory = expected.memory = memory;
+    initArmSystemState(source,cpu);
+    initArmSystemState(expected,cpu);
     ArmMemoryWriteGuard expectedWrites(&expected);
 
     auto retryPrefix = [&](size_t count) -> int {
@@ -10238,6 +10355,17 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
 
     for (size_t i = 0; i < count; i++)
     {
+        if (ArmSystemOps::decode(opcodes[i],false).kind)
+        {
+            if (!applyArmSystemOp(&expected,opcodes[i])) return retryPrefix(i);
+            continue;
+        }
+        if (ArmExtraMem::decode(opcodes[i]).kind)
+        {
+            if (!applyArmExtraMem(&expected, opcodes[i], guestPc + static_cast<uint32_t>(i*4)))
+                return retryPrefix(i);
+            continue;
+        }
         if (ArmPcOps::decode(opcodes[i]).kind)
         {
             if (!applyArmPcOp(&expected, opcodes[i], guestPc + static_cast<uint32_t>(i*4)))
@@ -10341,7 +10469,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodePsrTransfer(opcodes[i], &psrTransfer))
         {
             if (!applyArmPsrTransfer(&expected, opcodes[i]))
-                return -1;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10375,6 +10503,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
     function(&actual);
     if (actual.memoryFault)
         return 0;
+    if (actual.spsr != expected.spsr || actual.spsrValid != expected.spsrValid) return -1;
 
     if (actual.writeCount != expected.writeCount)
         return -1;
@@ -10471,6 +10600,20 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
 
         // Keep all possible stores within the rollback journal, including
         // conditional STM. Stop before a later instruction can overflow it.
+        if (ArmSystemOps::decode(opcode,true).kind)
+        {
+            opcodes[count++] = opcode;
+            continue;
+        }
+        auto extra = ArmExtraMem::decode(opcode);
+        if (extra.kind)
+        {
+            if (journalDemand + extra.stores > 16) break;
+            journalDemand += extra.stores;
+            opcodes[count++] = opcode;
+            if (extra.terminal) break;
+            continue;
+        }
         auto pcOp = ArmPcOps::decode(opcode);
         if (pcOp.kind)
         {
@@ -10621,6 +10764,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
     source.memory = memory;
     source.cpuId = 1;
 
+    initArmSystemState(source,cpu);
     ArmAluState expected = source;
     ArmMemoryWriteGuard expectedWrites(&expected);
     auto retryPrefix = [&](size_t count) -> int {
@@ -10632,6 +10776,17 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
 
     for (size_t i = 0; i < count; i++)
     {
+        if (ArmSystemOps::decode(opcodes[i],true).kind)
+        {
+            if (!applyArmSystemOp(&expected,opcodes[i])) return retryPrefix(i);
+            continue;
+        }
+        if (ArmExtraMem::decode(opcodes[i]).kind)
+        {
+            if (!applyArmExtraMem(&expected, opcodes[i], guestPc + static_cast<uint32_t>(i*4)))
+                return retryPrefix(i);
+            continue;
+        }
         if (ArmPcOps::decode(opcodes[i]).kind)
         {
             if (!applyArmPcOp(&expected, opcodes[i], guestPc + static_cast<uint32_t>(i*4)))
@@ -10724,7 +10879,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodePsrTransfer(opcodes[i], &psrTransfer))
         {
             if (!applyArmPsrTransfer(&expected, opcodes[i]))
-                return -1;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10763,6 +10918,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
 
     if (actual.memoryFault)
         return 0;
+    if (actual.spsr != expected.spsr || actual.spsrValid != expected.spsrValid) return -1;
     if (actual.writeCount != expected.writeCount)
         return -1;
     for (uint32_t i = 0; i < actual.writeCount; i++)
@@ -10871,6 +11027,8 @@ bool DynarecR5900::compileThumbBlock(const Interpreter &cpu,
             Ps2ArmAlu::DecodedMultiBlockTransfer multi;
             unsigned stores = Ps2ArmAlu::decodeMultiBlockTransfer(decoded.armOpcode, &multi)
                 ? multi.count : 1;
+            auto extra = ArmExtraMem::decode(decoded.armOpcode);
+            if (extra.stores) stores = extra.stores;
             if (journalDemand + stores > 16) break;
             journalDemand += stores;
         }
@@ -10942,6 +11100,8 @@ int DynarecR5900::runArm7ThumbDifferentialSelfTest(Interpreter &cpu,
         if (deadEntry & (1u << reg))
             generated.r[reg] = 0xA5A50000u ^ (reg * 0x11111111u);
     generated.cpsr = savedCpsr;
+    initArmSystemState(generated,cpu);
+    const uint32_t savedSpsr = generated.spsr;
     generated.nextPc = block->guestEndPc;
     generated.memory = memory;
     generated.cpuId = 1;
@@ -11031,7 +11191,10 @@ int DynarecR5900::runArm7ThumbDifferentialSelfTest(Interpreter &cpu,
 
     if (block->writesMemory) cyclesMatch = cyclesMatch && interpreterCycles == generated.cycles;
 
-    bool match = interpreterOk && writesMatch &&
+    uint32_t actualSpsr=0;
+    const bool actualSpsrValid=CpuBackendAccess::readSpsr(cpu,actualSpsr);
+    bool savedStatusMatch = actualSpsrValid==generated.spsrValid && actualSpsr==generated.spsr;
+    bool match = savedStatusMatch && interpreterOk && writesMatch &&
         CpuBackendAccess::readCpsr(cpu) == generated.cpsr &&
         CpuBackendAccess::nextInstructionAddress(cpu) ==
             generated.nextPc &&
@@ -11065,6 +11228,7 @@ int DynarecR5900::runArm7ThumbDifferentialSelfTest(Interpreter &cpu,
     }
 
     memory->rollbackWriteJournal(interpreterWrites);
+    CpuBackendAccess::writeSpsr(cpu,savedSpsr);
     CpuBackendAccess::restoreStraightLineState(cpu, savedRegs,
         savedCpsr, savedPipeline0, savedPipeline1);
 
@@ -11131,6 +11295,8 @@ int DynarecR5900::runArm9ThumbDifferentialSelfTest(Interpreter &cpu,
         if (deadEntry & (1u << reg))
             generated.r[reg] = 0xA5A50000u ^ (reg * 0x11111111u);
     generated.cpsr = savedCpsr;
+    initArmSystemState(generated,cpu);
+    const uint32_t savedSpsr = generated.spsr;
     generated.nextPc = block->guestEndPc;
     generated.memory = memory;
     generated.cpuId = 0;
@@ -11210,7 +11376,10 @@ int DynarecR5900::runArm9ThumbDifferentialSelfTest(Interpreter &cpu,
         }
     }
 
-    bool match = interpreterOk && writesMatch &&
+    uint32_t actualSpsr=0;
+    const bool actualSpsrValid=CpuBackendAccess::readSpsr(cpu,actualSpsr);
+    bool savedStatusMatch = actualSpsrValid==generated.spsrValid && actualSpsr==generated.spsr;
+    bool match = savedStatusMatch && interpreterOk && writesMatch &&
         CpuBackendAccess::readCpsr(cpu) == generated.cpsr &&
         CpuBackendAccess::nextInstructionAddress(cpu) ==
             generated.nextPc &&
@@ -11244,6 +11413,7 @@ int DynarecR5900::runArm9ThumbDifferentialSelfTest(Interpreter &cpu,
     }
 
     memory->rollbackWriteJournal(interpreterWrites);
+    CpuBackendAccess::writeSpsr(cpu,savedSpsr);
     CpuBackendAccess::restoreStraightLineState(cpu, savedRegs,
         savedCpsr, savedPipeline0, savedPipeline1);
 
@@ -11297,6 +11467,8 @@ int DynarecR5900::runArm7AluBranchDifferentialSelfTest(Interpreter &cpu,
         if (deadEntry & (1u << reg))
             generated.r[reg] = 0xA5A50000u ^ (reg * 0x11111111u);
     generated.cpsr = savedCpsr;
+    initArmSystemState(generated,cpu);
+    const uint32_t savedSpsr = generated.spsr;
     generated.nextPc = block->guestEndPc;
     generated.memory = memory;
     generated.cpuId = 1;
@@ -11370,7 +11542,10 @@ int DynarecR5900::runArm7AluBranchDifferentialSelfTest(Interpreter &cpu,
 
     if (block->writesMemory) cyclesMatch = cyclesMatch && interpreterCycles == generated.cycles;
 
-    bool match = interpreterOk && writesMatch &&
+    uint32_t actualSpsr=0;
+    const bool actualSpsrValid=CpuBackendAccess::readSpsr(cpu,actualSpsr);
+    bool savedStatusMatch = actualSpsrValid==generated.spsrValid && actualSpsr==generated.spsr;
+    bool match = savedStatusMatch && interpreterOk && writesMatch &&
         CpuBackendAccess::readCpsr(cpu) == generated.cpsr &&
         CpuBackendAccess::nextInstructionAddress(cpu) == generated.nextPc &&
         cyclesMatch;
@@ -11401,6 +11576,7 @@ int DynarecR5900::runArm7AluBranchDifferentialSelfTest(Interpreter &cpu,
     }
 
     memory->rollbackWriteJournal(interpreterWrites);
+    CpuBackendAccess::writeSpsr(cpu,savedSpsr);
     CpuBackendAccess::restoreStraightLineState(cpu, savedRegs, savedCpsr,
         savedPipeline0, savedPipeline1);
 
@@ -11423,7 +11599,8 @@ bool usefulActiveGuestBlock(const R5900CompiledBlock *block)
 {
     if (!block || !block->guestInstructions) return false;
     if (block->guestInstructions >= 2) return true;
-    if (!block->thumb) return ArmPcOps::decode(block->entryOpcode0).terminal;
+    if (!block->thumb) return ArmPcOps::decode(block->entryOpcode0).terminal ||
+        ArmExtraMem::decode(block->entryOpcode0).terminal;
     Ps2Thumb::Decoded d;
     return Ps2Thumb::decode(static_cast<uint16_t>(block->entryOpcode0), block->guestPc, &d) &&
         (d.kind == Ps2Thumb::POP_PC || d.kind == Ps2Thumb::BRANCH_EXCHANGE ||
@@ -11599,6 +11776,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
 
     uint32_t liveCpsr = CpuBackendAccess::readCpsr(cpu);
     state.cpsr = liveCpsr;
+    initArmSystemState(state,cpu);
     state.memory = memory;
     state.memoryFault = 0;
     state.writeCount = 0;
@@ -11810,6 +11988,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         return 0;
     }
 
+    if (state.spsrValid) CpuBackendAccess::writeSpsr(cpu,state.spsr);
     liveWrites.dismiss();
 
     DYNAREC_PROFILE(profile.activeCommittedWrites += state.writeCount);
@@ -11860,6 +12039,8 @@ int DynarecR5900::runArm9InterpreterDifferentialSelfTest(Interpreter &cpu,
     }
 
     dynarecState.cpsr = savedCpsr;
+    initArmSystemState(dynarecState,cpu);
+    const uint32_t savedSpsr = dynarecState.spsr;
     dynarecState.nextPc = block->guestEndPc;
     dynarecState.memory = memory;
 
@@ -11937,7 +12118,10 @@ int DynarecR5900::runArm9InterpreterDifferentialSelfTest(Interpreter &cpu,
     }
 
     uint32_t hash = 2166136261u;
-    bool match = interpreterOk && writesMatch &&
+    uint32_t actualSpsr=0;
+    const bool actualSpsrValid=CpuBackendAccess::readSpsr(cpu,actualSpsr);
+    bool savedStatusMatch = actualSpsrValid==dynarecState.spsrValid && actualSpsr==dynarecState.spsr;
+    bool match = savedStatusMatch && interpreterOk && writesMatch &&
         CpuBackendAccess::readCpsr(cpu) == dynarecState.cpsr &&
         CpuBackendAccess::nextInstructionAddress(cpu) == dynarecState.nextPc &&
         interpreterCycles == dynarecState.cycles;
@@ -11973,6 +12157,7 @@ int DynarecR5900::runArm9InterpreterDifferentialSelfTest(Interpreter &cpu,
     // Restore both temporary memory writes and the architectural CPU snapshot
     // before returning on every differential path.
     memory->rollbackWriteJournal(interpreterWrites);
+    CpuBackendAccess::writeSpsr(cpu,savedSpsr);
     CpuBackendAccess::restoreStraightLineState(cpu, savedRegs, savedCpsr,
         savedPipeline0, savedPipeline1);
 
@@ -12195,6 +12380,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     uint32_t liveCpsr = CpuBackendAccess::readCpsr(cpu);
     state.cpsr = liveCpsr;
+    initArmSystemState(state,cpu);
     state.memory = memory;
     state.memoryFault = 0;
     state.writeCount = 0;
@@ -12528,6 +12714,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         return 0;
     }
 
+    if (state.spsrValid) CpuBackendAccess::writeSpsr(cpu,state.spsr);
     liveWrites.dismiss();
 
     DYNAREC_PROFILE(profile.activeExecutions += executedBlocks);

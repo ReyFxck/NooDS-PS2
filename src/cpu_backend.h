@@ -32,6 +32,19 @@ class CpuBackendAccess
             return cpu.cpsr;
         }
 
+        static bool readSpsr(const Interpreter &cpu, uint32_t &value)
+        {
+            value = cpu.spsr ? *cpu.spsr : 0;
+            return cpu.spsr != nullptr;
+        }
+
+        static void writeSpsr(Interpreter &cpu, uint32_t value)
+        {
+            if (cpu.spsr) *cpu.spsr = value;
+        }
+
+        static Core *getCore(const Interpreter &cpu) { return cpu.core; }
+
         static uint32_t readReg(const Interpreter &cpu, int index)
         {
             return *cpu.registers[index & 15];
