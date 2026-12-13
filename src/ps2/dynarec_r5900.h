@@ -86,6 +86,8 @@ struct R5900DynarecProfile
     uint64_t activeNativePrefixes = 0;
     uint64_t activeNativeVariants = 0;
     uint64_t activeSelectiveRetired = 0;
+    uint64_t activeMetadataCompactions = 0;
+    uint64_t activeMetadataReclaimed = 0;
     uint64_t longMultiplyRejects = 0;
     uint64_t signedLoadRejects = 0;
 
@@ -181,7 +183,8 @@ struct R5900CompiledBlock
     bool activeReady = false;
     bool usesVramMap = false;
     bool nativeAlu = false;
-    R5900NativeVariant nativePrefixes[2];
+    uint8_t nativePrefixLength = 0;
+    R5900NativeVariant nativePrefixes[3];
     R5900NativeVariant nativeTrace;
 
     uint32_t *hostCode = nullptr;
@@ -326,8 +329,10 @@ class DynarecR5900
         bool arm7StoreTouchesCode(const R5900CompiledBlock *block,
             uint32_t address, uint8_t size);
         bool blockCodeMatches(const R5900CompiledBlock *candidate) const;
-        void rememberCompiledCodePages(const R5900CompiledBlock &block);
+        void rememberCompiledCodePages(const R5900CompiledBlock &block, uint32_t id);
+        bool compactRetiredBlocks();
         bool writeOverlapsCompiledCode(uint32_t address, uint8_t size);
+        bool writeRangeOverlapsCode(uint32_t address, uint8_t size, const uint8_t *page);
         void retireWrittenCode(uint32_t address, uint8_t size);
         int runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *block,
             uint32_t budget, uint32_t *guestInstructions);

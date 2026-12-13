@@ -50,6 +50,37 @@ void Dma::transfer(int channel)
                 srcAddrs[channel] -= 4;
         }
     }
+    else if (!core->isGbaMode() && mode != 7 && srcAddrCnt == 0 &&
+        (dstAddrCnt == 0 || dstAddrCnt == 3) &&
+        (srcAddrs[channel] >> 24) == 2 && (dstAddrs[channel] >> 24) == 2 &&
+        static_cast<uint64_t>(srcAddrs[channel]) + static_cast<uint64_t>(wordCounts[channel]) *
+            ((dmaCnt[channel] & BIT(26)) ? 4 : 2) <= 0x03000000u &&
+        static_cast<uint64_t>(dstAddrs[channel]) + static_cast<uint64_t>(wordCounts[channel]) *
+            ((dmaCnt[channel] & BIT(26)) ? 4 : 2) <= 0x03000000u)
+    {
+        // Restrict bulk copies to ordinary incrementing main RAM. No
+        // change to scheduling, repeat/reload, interrupt or FIFO behavior.
+        const unsigned width = (dmaCnt[channel] & BIT(26)) ? 4 : 2;
+        unsigned remaining = wordCounts[channel];
+        while (remaining)
+        {
+            unsigned copied = core->memory.copyMainRamDma(cpu,
+                srcAddrs[channel], dstAddrs[channel], remaining, width);
+            if (!copied)
+            {
+                if (width == 4)
+                    core->memory.write<uint32_t>(cpu, dstAddrs[channel],
+                        core->memory.read<uint32_t>(cpu, srcAddrs[channel]));
+                else
+                    core->memory.write<uint16_t>(cpu, dstAddrs[channel],
+                        core->memory.read<uint16_t>(cpu, srcAddrs[channel]));
+                copied = 1;
+            }
+            srcAddrs[channel] += copied * width;
+            dstAddrs[channel] += copied * width;
+            remaining -= copied;
+        }
+    }
     else if (dmaCnt[channel] & BIT(26)) // Whole word transfer
     {
         for (unsigned int i = 0; i < wordCounts[channel]; i++)

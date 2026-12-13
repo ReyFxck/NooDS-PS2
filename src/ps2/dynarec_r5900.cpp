@@ -145,6 +145,12 @@ void DynarecR5900::clearActiveLookups()
 
 void DynarecR5900::cacheActiveBlock(uint32_t key, uint16_t indexPlusOne)
 {
+    // Only the newest compiled version is reachable from the directory.
+    // Retire the superseded metadata so writes to old ranges do not trigger
+    // invalidation and cold-boundary compaction can reclaim its slot.
+    const uint16_t previous = blockDirectory.find(key);
+    if (previous && previous != indexPlusOne && previous <= blocks.size())
+        blocks[previous - 1].mapGeneration = 0;
     blockDirectory.insert(key, indexPlusOne);
 }
 
@@ -248,10 +254,16 @@ bool DynarecR5900::synchronizeMemoryMap()
 // Retire all versions of this key, without throwing away unrelated code.
 void DynarecR5900::invalidateBlockKey(uint32_t pc, bool thumb)
 {
-    for (auto &block : blocks)
-        if (block.guestPc == pc && block.thumb == thumb)
-            block.mapGeneration = 0;
     uint32_t key = pc | (thumb ? 1u : 0u);
+    if (!blockDirectory.overflowed())
+    {
+        const uint16_t id = blockDirectory.find(key);
+        if (id && id <= blocks.size()) blocks[id - 1].mapGeneration = 0;
+    }
+    else
+        for (auto &block : blocks)
+            if (block.guestPc == pc && block.thumb == thumb)
+                block.mapGeneration = 0;
     size_t slot = activeLookupSlot(key);
     if (activeRejectedPc[slot] == key) activeRejectedKind[slot] = 0;
     DYNAREC_PROFILE(profile.activeEntryInvalidations++);
@@ -283,11 +295,10 @@ R5900CompiledBlock *DynarecR5900::findMutableBlock(uint32_t pc, bool thumb)
     return const_cast<R5900CompiledBlock *>(findBlock(pc, thumb));
 }
 
-void DynarecR5900::rememberCompiledCodePages(const R5900CompiledBlock &block)
+void DynarecR5900::rememberCompiledCodePages(const R5900CompiledBlock &block, uint32_t id)
 {
     if (!memory || block.guestEndPc <= block.guestPc || blocks.empty())
         return;
-    const uint32_t id = static_cast<uint32_t>(blocks.size() - 1);
     uint32_t address = block.guestPc;
     while (address < block.guestEndPc)
     {
@@ -298,6 +309,31 @@ void DynarecR5900::rememberCompiledCodePages(const R5900CompiledBlock &block)
             static_cast<uint16_t>(offset), static_cast<uint16_t>(offset + count), id);
         address += count;
     }
+}
+
+bool DynarecR5900::compactRetiredBlocks()
+{
+    // Called only on a cold dispatch before acquiring a block pointer for
+    // execution. The executable addresses do not change; rebuild both
+    // metadata indices because their stable vector IDs are being reassigned.
+    const auto retired = [&](const R5900CompiledBlock &b) {
+        return b.mapGeneration != mappedGeneration;
+    };
+    const size_t count = std::count_if(blocks.begin(), blocks.end(), retired);
+    if (count < 64) return false; // Don't repeatedly compact a nearly all-live cache.
+    blocks.erase(std::remove_if(blocks.begin(), blocks.end(), retired), blocks.end());
+    blockDirectory.clear();
+    codePageIndex.clear();
+    for (size_t i = 0; i < blocks.size(); ++i)
+    {
+        const auto &b = blocks[i];
+        blockDirectory.insert(b.guestPc | (b.thumb ? 1u : 0u),
+            static_cast<uint16_t>(i + 1));
+        rememberCompiledCodePages(b, static_cast<uint32_t>(i));
+    }
+    DYNAREC_PROFILE(profile.activeMetadataCompactions++;
+        profile.activeMetadataReclaimed += count);
+    return true;
 }
 
 bool DynarecR5900::blockCodeMatches(const R5900CompiledBlock *candidate) const
@@ -328,14 +364,16 @@ bool DynarecR5900::arm7StoreTouchesCode(const R5900CompiledBlock *block,
     uint32_t address, uint8_t size)
 {
     if (!block || !memory) return true;
-    const uint8_t *writePage = memory->getDirectWritePage(1, address);
+    const uint8_t *writePage = memory->getDirectWritePageCached(1, address);
     if (!writePage) return true;
-    if (writeOverlapsCompiledCode(address, size)) return true;
+    if ((address & 0xFFFu) + size > 4096u
+        ? writeOverlapsCompiledCode(address, size)
+        : writeRangeOverlapsCode(address, size, writePage)) return true;
     const uint32_t width = block->thumb ? 2u : 4u;
     for (unsigned i = 0; i < 2; ++i)
     {
         uint32_t fetch = block->guestEndPc + i * width;
-        const uint8_t *readPage = memory->getDirectReadPage(1, fetch);
+        const uint8_t *readPage = memory->getDirectReadPageCached(1, fetch);
         if (readPage == writePage &&
             (address & 0xFFFu) < (fetch & 0xFFFu) + width &&
             (fetch & 0xFFFu) < (address & 0xFFFu) + size)
@@ -344,37 +382,43 @@ bool DynarecR5900::arm7StoreTouchesCode(const R5900CompiledBlock *block,
     return false;
 }
 
-bool DynarecR5900::writeOverlapsCompiledCode(uint32_t address, uint8_t size)
+bool DynarecR5900::writeRangeOverlapsCode(uint32_t address, uint8_t size,
+    const uint8_t *page)
 {
-    if (!memory || !size || blocks.empty()) return false;
+    if (!size || blocks.empty()) return false;
     DYNAREC_PROFILE(profile.activeCodeWriteChecks++);
-    uint32_t remaining = size;
+    const uint16_t offset = address & 0xFFFu;
 #ifdef NOODS_PROFILE
     uint32_t probes = 0;
 #endif
+    const bool hit = codePageIndex.overlaps(address >> 12,
+        reinterpret_cast<uintptr_t>(page), offset, offset + size,
+        [&](uint32_t id) { return id < blocks.size() &&
+            blocks[id].mapGeneration == mappedGeneration; },
+#ifdef NOODS_PROFILE
+        &probes
+#else
+        nullptr
+#endif
+        );
+    DYNAREC_PROFILE(profile.activeCodeWriteProbes += probes;
+        if (hit) profile.activeCodeWriteHits++);
+    return hit;
+}
+
+bool DynarecR5900::writeOverlapsCompiledCode(uint32_t address, uint8_t size)
+{
+    if (!memory || !size || blocks.empty()) return false;
+    uint32_t remaining = size;
     while (remaining)
     {
-        uint32_t offset = address & 0xFFFu;
-        uint32_t count = std::min<uint32_t>(4096 - offset, remaining);
+        const uint32_t count = std::min<uint32_t>(4096 - (address & 0xFFFu), remaining);
         auto *page = memory->getDirectWritePageCached(targetCpuId != 0, address);
-        if (codePageIndex.overlaps(address >> 12, reinterpret_cast<uintptr_t>(page),
-                static_cast<uint16_t>(offset), static_cast<uint16_t>(offset + count),
-                [&](uint32_t id) { return id < blocks.size() &&
-                    blocks[id].mapGeneration == mappedGeneration; },
-#ifdef NOODS_PROFILE
-                &probes
-#else
-                nullptr
-#endif
-                ))
-        {
-            DYNAREC_PROFILE(profile.activeCodeWriteProbes += probes; profile.activeCodeWriteHits++);
+        if (writeRangeOverlapsCode(address, static_cast<uint8_t>(count), page))
             return true;
-        }
         address += count;
         remaining -= count;
     }
-    DYNAREC_PROFILE(profile.activeCodeWriteProbes += probes);
     return false;
 }
 
@@ -5338,15 +5382,14 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     // A single 14-register STM expands into journal bookkeeping for every
     // word. Keep enough headroom for that worst admitted instruction while
     // commitWords still advances by the exact generated size.
-    const size_t maxWords = count * 384 + (internalSelfLoop ? 128 : 16);
+    NativeAluTrace::Plan nativePlan;
+    for (size_t i = 0; i < count; ++i)
+        if (!NativeAluTrace::append(nativePlan, opcodes[i])) break;
+    const bool nativeAlu = count >= 2 && nativePlan.count == count;
+    const size_t maxWords = nativeAlu ? NativeAluTrace::MAX_WORDS : count * 384 + (internalSelfLoop ? 128 : 16);
     uint32_t *code = cache.reserveWords(maxWords);
     if (!code)
         return false;
-
-    NativeAluTrace::Plan nativePlan;
-    bool nativeAlu = count >= 2;
-    for (size_t i = 0; nativeAlu && i < count; ++i)
-        nativeAlu = NativeAluTrace::append(nativePlan, opcodes[i]);
     size_t words = 0;
     if (nativeAlu)
         words = NativeAluTrace::emit(nativePlan, guestPc, 4, code);
@@ -5649,6 +5692,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
 
     R5900CompiledBlock block = {};
     block.nativeAlu = nativeAlu;
+    block.nativePrefixLength = static_cast<uint8_t>(nativePlan.count);
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 4);
     block.mapGeneration = mappedGeneration;
@@ -5964,7 +6008,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     }
 
     blocks.push_back(block);
-    rememberCompiledCodePages(blocks.back());
+    rememberCompiledCodePages(blocks.back(), static_cast<uint32_t>(blocks.size() - 1));
 
     // Prefer the newest compilation for active dispatch. A PC may have been
     // compiled earlier as a shorter shadow/gate sequence; publishing the new
@@ -6110,15 +6154,14 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
             internalSelfLoop = true;
     }
 
-    const size_t maxWords = count * 384 + 16;
+    NativeAluTrace::Plan nativePlan;
+    for (size_t i = 0; i < count; ++i)
+        if (!NativeAluTrace::appendThumb(nativePlan, opcodes[i], guestPc + i * 2)) break;
+    const bool nativeAlu = count >= 2 && nativePlan.count == count;
+    const size_t maxWords = nativeAlu ? NativeAluTrace::MAX_WORDS : count * 384 + 16;
     uint32_t *code = cache.reserveWords(maxWords);
     if (!code)
         return false;
-
-    NativeAluTrace::Plan nativePlan;
-    bool nativeAlu = count >= 2;
-    for (size_t i = 0; nativeAlu && i < count; ++i)
-        nativeAlu = NativeAluTrace::appendThumb(nativePlan, opcodes[i], guestPc + i * 2);
     size_t words = 0;
     if (nativeAlu)
         words = NativeAluTrace::emit(nativePlan, guestPc, 2, code);
@@ -6466,6 +6509,7 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
 
     R5900CompiledBlock block = {};
     block.nativeAlu = nativeAlu;
+    block.nativePrefixLength = static_cast<uint8_t>(nativePlan.count);
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 2);
     block.mapGeneration = mappedGeneration;
@@ -6545,7 +6589,7 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     }
 
     blocks.push_back(block);
-    rememberCompiledCodePages(blocks.back());
+    rememberCompiledCodePages(blocks.back(), static_cast<uint32_t>(blocks.size() - 1));
 
     // Publish Thumb blocks to the same live direct lookup as ARM. The mode bit
     // in the key prevents an ARM block at the same aligned PC from aliasing it.
@@ -11638,23 +11682,27 @@ bool usefulActiveGuestBlock(const R5900CompiledBlock *block)
 int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *block,
     uint32_t budget, uint32_t *guestInstructions)
 {
-    if (!block || !block->nativeAlu || !block->activeReady) return 0;
+    if (!block || block->nativePrefixLength < 2 || !block->activeReady) return 0;
     const unsigned stride = block->thumb ? 2u : 4u;
     R5900NativeVariant *variant = nullptr;
     R5900CompiledBlock *next = nullptr;
     unsigned count = block->guestInstructions;
     unsigned firstCount = count;
-    if (budget < count)
+    if (budget < count || !block->nativeAlu)
     {
-        if (budget < 2 || count <= 2) return 0;
-        const unsigned half = count / 2;
-        const unsigned slot = half > 2 && budget >= half ? 1 : 0;
-        firstCount = count = slot ? half : 2;
+        // Also salvage a pure ALU prefix of a mixed block when its full
+        // instruction/cycle count cannot fit. It is separately differential
+        // checked below, so no suffix memory/branch side effect is skipped.
+        const unsigned fit = std::min<unsigned>(budget, block->nativePrefixLength);
+        if (fit < 2 || count <= 2) return 0;
+        const unsigned longPrefix = std::max(4u, count / 2);
+        const unsigned slot = fit >= longPrefix ? 2u : (fit >= 3 ? 1u : 0u);
+        firstCount = count = slot == 2 ? longPrefix : (slot == 1 ? 3u : 2u);
         variant = &block->nativePrefixes[slot];
     }
     else
     {
-        if (budget - count < 2) return 0;
+        if (!block->nativeAlu || budget - count < 2) return 0;
         next = findMutableBlock(block->guestEndPc, block->thumb);
         if (!next || !next->activeReady || !next->nativeAlu ||
             (targetCpuId && !next->arm7TimingSafe) ||
@@ -11830,6 +11878,10 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             return ARM9_BLOCK_RUNNER_FRAME_DEFER;
         CompileWorkScope work(compileThrottle, profile);
 
+        if (blocks.size() >= 2048 &&
+            cache.usedBytes() < cache.capacity() - cache.capacity() / 8 &&
+            compactRetiredBlocks())
+            block = nullptr;
         if (blocks.size() >= 2048 ||
             cache.usedBytes() >= cache.capacity() - cache.capacity() / 8)
         {
@@ -11875,7 +11927,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
 
     if (!block->activeReady && !entryMatches(block)) return 0;
 
-    if (block->activeReady && block->nativeAlu)
+    if (block->activeReady && block->nativePrefixLength >= 2 &&
+        (block->nativeAlu || cycleBudget < (block->minCycles ? block->minCycles : block->guestInstructions)))
     {
         int native = runNativeAluVariant(cpu, block, cycleBudget, guestInstructions);
         if (native > 0) return native;
@@ -11884,10 +11937,10 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
         : block->guestInstructions;
-    if (minimumCycles > cycleBudget && (!block->nativeAlu || block->activeReady))
+    if (minimumCycles > cycleBudget && (block->nativePrefixLength < 2 || block->activeReady))
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
-        return -static_cast<int>(block->nativeAlu && block->activeReady ? 2u : minimumCycles);
+        return -static_cast<int>(block->nativePrefixLength >= 2 && block->activeReady ? 2u : minimumCycles);
     }
 
     if (!block->activeReady)
@@ -11929,7 +11982,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         }
 
         block->activeReady = true;
-        if (block->nativeAlu && minimumCycles > cycleBudget)
+        if (block->nativePrefixLength >= 2 && minimumCycles > cycleBudget)
         {
             int native=runNativeAluVariant(cpu,block,cycleBudget,guestInstructions);
             return native>0?native:-2;
@@ -12063,7 +12116,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             // Roll back self-modifying code before the interpreter executes
             // it. Commit ordinary data stores before any later guest block.
             for (uint32_t i = writesBefore; i < state.writeCount; ++i)
-                if (arm7StoreTouchesCode(current, state.writes[i].address,
+                if (state.writes[i].before != state.writes[i].after &&
+                    arm7StoreTouchesCode(current, state.writes[i].address,
                         state.writes[i].size))
                 {
                     compileThrottle.defer(rejectKey);
@@ -12428,6 +12482,10 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         // Keep enough room for realistic game code while still placing a hard
         // ceiling on metadata growth. The 2 MiB code cache remains the actual
         // generated-code capacity guard.
+        if (blocks.size() >= 2048 &&
+            cache.usedBytes() < cache.capacity() - cache.capacity() / 16 &&
+            compactRetiredBlocks())
+            block = nullptr;
         if (blocks.size() >= 2048 ||
             cache.usedBytes() >= cache.capacity() - cache.capacity() / 16)
         {
@@ -12479,7 +12537,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // cannot fit before the next ARM7/task deadline. The Core learns this
     // value from the negative return and avoids subsequent backend calls in
     // equally short slots.
-    if (block->activeReady && block->nativeAlu)
+    if (block->activeReady && block->nativePrefixLength >= 2 &&
+        (block->nativeAlu || cycleBudget < (block->minCycles ? block->minCycles : block->guestInstructions)))
     {
         int native = runNativeAluVariant(cpu, block, cycleBudget, guestInstructions);
         if (native > 0) return native;
@@ -12489,10 +12548,10 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         ? block->minCycles
         : block->guestInstructions;
     if (block->pollLoop.valid || block->copyLoop.valid) minimumCycles = 2;
-    if (minimumCycles > cycleBudget && (!block->nativeAlu || block->activeReady))
+    if (minimumCycles > cycleBudget && (block->nativePrefixLength < 2 || block->activeReady))
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
-        return -static_cast<int>(block->nativeAlu && block->activeReady ? 2u : minimumCycles);
+        return -static_cast<int>(block->nativePrefixLength >= 2 && block->activeReady ? 2u : minimumCycles);
     }
 
     if (!block->activeReady)
@@ -12536,7 +12595,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         }
 
         block->activeReady = true;
-        if (block->nativeAlu && minimumCycles > cycleBudget)
+        if (block->nativePrefixLength >= 2 && minimumCycles > cycleBudget)
         {
             int native=runNativeAluVariant(cpu,block,cycleBudget,guestInstructions);
             return native>0?native:-2;
@@ -12720,7 +12779,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         if (!copyExecuted)
         {
             for (uint32_t i = writesBefore; i < state.writeCount; ++i)
-                if (writeOverlapsCompiledCode(state.writes[i].address,
+                if (state.writes[i].before != state.writes[i].after &&
+                    writeOverlapsCompiledCode(state.writes[i].address,
                     state.writes[i].size))
                 {
                     invalidatesCompiledCode = true;
@@ -12871,7 +12931,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         // The already committed journal identifies exact guest and mirrored
         // physical code intervals. Only those blocks need to be retired.
         for (uint32_t i=0;i<state.writeCount;++i)
-            retireWrittenCode(state.writes[i].address,state.writes[i].size);
+            if (state.writes[i].before != state.writes[i].after)
+                retireWrittenCode(state.writes[i].address,state.writes[i].size);
     }
     return committedCycles;
 }

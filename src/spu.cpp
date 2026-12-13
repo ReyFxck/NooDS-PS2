@@ -741,14 +741,17 @@ void Spu::stepSampleInternal()
         // The sample now has 11 fractional bits
         int mulFactor = (soundCnt[i] & 0x0000007F);
         if (mulFactor == 127) mulFactor++;
+        if (!mulFactor) continue; // Channel state already advanced; contribution is zero.
         data *= mulFactor; // Exact cancellation of the previous x128 /128.
 
         // Apply panning
         // The samples are now rounded to 8 fractional bits
         int panValue = (soundCnt[i] & 0x007F0000) >> 16;
         if (panValue == 127) panValue++;
-        int64_t dataLeft  = (data * (128 - panValue) / 128) >> 3;
-        int64_t dataRight = (data *        panValue  / 128) >> 3;
+        int64_t dataLeft  = panValue == 0 ? data >> 3 :
+            (panValue == 128 ? 0 : (data * (128 - panValue) / 128) >> 3);
+        int64_t dataRight = panValue == 128 ? data >> 3 :
+            (panValue == 0 ? 0 : (data * panValue / 128) >> 3);
 
         // Redirect channels 1 and 3 if enabled
         if (i == 1 || i == 3)

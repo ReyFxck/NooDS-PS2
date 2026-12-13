@@ -62,6 +62,7 @@ public:
     void clear()
     {
         std::memset(heads, 0, sizeof(heads));
+        std::memset(coverage, 0, sizeof(coverage));
         entries.clear();
     }
     void add(uint32_t guestPage, uintptr_t physicalPage,
@@ -100,6 +101,15 @@ private:
         bool physical;
     };
     uint32_t heads[SLOTS] = {};
+    // Each bit covers 64 bytes. This is an over-approximation of all
+    // entries in a hash bucket, including retired blocks and collisions.
+    // A negative test is exact; positives still use full alias + byte checks.
+    uint64_t coverage[SLOTS] = {};
+    static uint64_t regionMask(uint16_t begin, uint16_t end)
+    {
+        return (~uint64_t(0) << (begin >> 6)) &
+            (~uint64_t(0) >> (63u - ((end - 1u) >> 6)));
+    }
     std::vector<Entry> entries;
     static size_t slot(uintptr_t key, bool physical)
     {
@@ -117,6 +127,7 @@ private:
         uint32_t block)
     {
         size_t h = slot(key, physical);
+        coverage[h] |= regionMask(begin, end);
         entries.push_back({key, block, heads[h], begin, end, physical});
         heads[h] = static_cast<uint32_t>(entries.size());
     }
@@ -124,7 +135,9 @@ private:
     void visitKey(uintptr_t key, bool physical, uint16_t begin,
         uint16_t end, Visit visitor) const
     {
-        for (uint32_t link=heads[slot(key,physical)];link;)
+        const size_t h = slot(key, physical);
+        if (!(coverage[h] & regionMask(begin, end))) return;
+        for (uint32_t link=heads[h];link;)
         {
             const Entry &e=entries[link-1];
             if(e.key==key && e.physical==physical && begin<e.end && end>e.begin)
@@ -136,7 +149,9 @@ private:
     bool query(uintptr_t key, bool physical, uint16_t begin, uint16_t end,
         Live live, uint32_t *probes) const
     {
-        for (uint32_t link = heads[slot(key, physical)]; link; )
+        const size_t h = slot(key, physical);
+        if (!(coverage[h] & regionMask(begin, end))) return false;
+        for (uint32_t link = heads[h]; link; )
         {
             const Entry &e = entries[link - 1];
             if (probes) ++*probes;

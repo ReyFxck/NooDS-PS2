@@ -227,6 +227,12 @@ int main()
         assert(!index.overlaps(13, 0x1010, 24, 28, live));
         assert(index.overlaps(14, 0, 1, 2, live));
         assert(index.overlaps(13, 0, 4095, 4096, live));
+        uint32_t probes = 0;
+        assert(!index.overlaps(13, 0x1010, 1024, 1028, live, &probes));
+        assert(probes == 0);
+        index.add(13, 0x1010, 63, 65, 4);
+        assert(index.overlaps(99, 0x1010, 64, 65, live));
+        assert(index.overlaps(13, 0, 63, 64, live));
         index.clear();
         assert(!index.overlaps(13, 0x1010, 12, 16, live));
         struct Region { uint32_t guest; uintptr_t physical; uint16_t begin, end; };

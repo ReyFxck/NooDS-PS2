@@ -136,19 +136,27 @@ class Cartridge
         struct RomCacheEntry
         {
             uint32_t tag = 0;
-            uint32_t stamp = 0;
+            int32_t hashNext = -1;
+            int32_t prev = -1, next = -1;
             bool valid = false;
         };
 
         uint8_t *romCache = nullptr;
         RomCacheEntry *romCacheEntries = nullptr;
+        int32_t *romCacheHeads = nullptr;
+        int32_t romCacheOldest = -1, romCacheNewest = -1;
         // 16 KiB is the measured PS2 sweet spot for the file-backed ROM path.
         // Larger 64 KiB reads reduced miss count but took ~0.8-1.0 s each on
         // CDVD, making streaming materially slower. Keep the 2 MiB cache budget
         // and favor lower per-miss latency instead.
         uint32_t romCachePageSize = 0x4000;
         uint32_t romCachePageCount = 0;
-        uint32_t romCacheClock = 0;
+        uint32_t romCacheBucket(uint32_t tag) const
+        {
+            return (romCachePageCount & (romCachePageCount - 1)) == 0
+                ? tag & (romCachePageCount - 1) : tag % romCachePageCount;
+        }
+        void touchRomCache(int32_t slot);
         uint32_t romCacheHits = 0;
         uint32_t romCacheMisses = 0;
         uint32_t romCacheBytes = 0;

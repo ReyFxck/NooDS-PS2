@@ -366,7 +366,12 @@ namespace
         assert(!ArmSystemOps::decode(0xEE010F10u).kind); // CP15 control write
         std::puts("ARM9/ARM7 extra memory and system operations: OK");
         // Replay the precise LDRH/ANDS/BNE loop that dominates the game log.
-        const uint32_t pollOps[] = {0xE1D123B6u, 0xE0122000u, 0x1AFFFFFCu};
+        for (bool testOnly : {false, true})
+        for (bool branchOnZero : {false, true})
+        {
+        const uint32_t pollOps[] = {0xE1D123B6u,
+            testOnly ? 0xE1120000u : 0xE0122000u,
+            branchOnZero ? 0x0AFFFFFCu : 0x1AFFFFFCu};
         const auto poll = Arm9PollLoop::decode(pollOps, 3, pc);
         assert(poll.valid);
         for (unsigned trial = 0; trial < 1000; ++trial)
@@ -402,6 +407,7 @@ namespace
         assert(!Arm9PollLoop::run(poll, noReadRegs, flags, pc, nextPoll,
             pollCycles, 100, [](uint32_t, uint16_t *) { return false; }));
         assert(flags == 0x1F && nextPoll == pc && !pollCycles);
+        }
         std::puts("ARM9 polling loop differential: OK");
 
         for (bool arm7 : {false, true})

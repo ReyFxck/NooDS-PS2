@@ -26,6 +26,37 @@
 #include "ps2/ps2_file.h"
 #endif
 
+unsigned Memory::copyMainRamDma(bool cpu, uint32_t src, uint32_t dst,
+    unsigned words, unsigned width)
+{
+    if (!words || (width != 2 && width != 4) ||
+        ((src | dst) & (width - 1)) ||
+        (src >> 24) != 2 || (dst >> 24) != 2) return 0;
+#ifdef NOODS_PS2
+    if (activeWriteJournal) return 0;
+#endif
+    unsigned span = std::min(4096u - (src & 4095u), 4096u - (dst & 4095u));
+    unsigned count = std::min(words, span / width);
+    if (!count) return 0;
+    const auto *from = getDirectReadPageCached(cpu, src);
+    auto *to = getDirectWritePageCached(cpu, dst);
+    if (!from || !to) return 0;
+    from += src & 4095u;
+    to += dst & 4095u;
+    const uintptr_t a = reinterpret_cast<uintptr_t>(from);
+    const uintptr_t b = reinterpret_cast<uintptr_t>(to);
+    const size_t bytes = count * width;
+    // Mirrored addresses may point to the same storage. A forward
+    // overlapping DMA has different semantics from memmove, so fall back.
+    if (a < b + bytes && b < a + bytes) return 0;
+#ifdef NOODS_PROFILE
+    // CPU-attributed sampled accesses retain their existing semantics.
+    if (profileEnabled && profileCpuContext >= 0) return 0;
+#endif
+    std::memcpy(to, from, bytes);
+    return count;
+}
+
 #ifdef NOODS_PS2
 void Memory::beginWriteJournal(MemoryWriteJournal *journal, bool cpu)
 {

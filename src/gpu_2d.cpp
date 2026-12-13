@@ -413,6 +413,29 @@ void Gpu2D::drawScanline(int line)
         return;
     }
 
+    // Engine B never supplies display capture; mode 0 replaces the
+    // entire scanline with white. Text backgrounds have no affine state
+    // to advance, so no layer/window/OBJ work can survive this output.
+    if (engine && plainTextMode && ((dispCnt >> 16) & 3u) == 0)
+    {
+#ifdef NOODS_PS2_PORTABLE_TEST
+        if (!referenceTextRenderer)
+#endif
+        {
+#ifdef NOODS_PROFILE
+            ProfileScope profile(this, GPU2D_PROFILE_OUTPUT);
+#endif
+            uint32_t color = 0xFFFFFFFFu;
+            if (masterBrightFactor && (masterBrightMode == 1 || masterBrightMode == 2))
+            {
+                const uint32_t component = masterBrightMode == 1 ? 63u : masterBrightDown[63];
+                color = component | (component << 6) | (component << 12);
+            }
+            gpu2dFill32(&framebuffer[line * 256], 256, color);
+            return;
+        }
+    }
+
     {
 #ifdef NOODS_PROFILE
         ProfileScope profile(this, GPU2D_PROFILE_CLEAR);
@@ -477,6 +500,7 @@ void Gpu2D::drawScanline(int line)
             {
                 for (int i = 0; i < count; i++)
                 {
+                    if (textCoveredPixels == 256) break;
                     textFirstBackground = i == 0;
                     drawText(textOrder[i], line, bgMosaicLine);
                 }
@@ -874,8 +898,19 @@ void Gpu2D::drawScanline(int line)
             {
                 // Draw raw bitmap data from a VRAM block
                 uint32_t address = 0x6800000 + ((dispCnt & 0x000C0000) >> 18) * 0x20000 + line * 256 * 2;
-                for (int i = 0; i < 256; i++)
-                    framebuffer[line * 256 + i] = rgb5ToRgb6(core->memory.read<uint16_t>(0, address + i * 2));
+                // A raw display line is at most 512 bytes, aligned within
+                // the 4 KiB page. Only use mapped VRAM; bank overlaps or
+                // unmapped LCDC still use the ordinary memory semantics.
+                const auto *page = core->memory.getDirectReadPage(0, address);
+                if (page && (address & 4095u) <= 4096u - 512u)
+                {
+                    const auto *pixels = page + (address & 4095u);
+                    for (int i = 0; i < 256; i++)
+                        framebuffer[line * 256 + i] = rgb5ToRgb6(gpu2dLoad16(pixels, i * 2));
+                }
+                else
+                    for (int i = 0; i < 256; i++)
+                        framebuffer[line * 256 + i] = rgb5ToRgb6(core->memory.read<uint16_t>(0, address + i * 2));
                 break;
             }
 

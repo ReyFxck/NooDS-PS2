@@ -2630,6 +2630,12 @@ int main(int argc, char **argv)
                     };
                     appendReport("previousReportMs=%.2f maxReportMs=%.2f\n",
                         ticksToMs(profLastReportTicks), ticksToMs(profMaxReportTicks));
+                    appendReport("rom pageBytes=%lu cacheBytes=%lu hits=%lu misses=%lu seeks=%lu readBytes=%llu maxReadMs=%.2f shortReads=%llu\n",
+                        (unsigned long)core->cartridgeNds.getRomCachePageSize(),
+                        (unsigned long)core->cartridgeNds.getRomCacheBytes(),
+                        (unsigned long)windowHits, (unsigned long)windowMisses,
+                        (unsigned long)windowSeeks, (unsigned long long)windowReadBytes,
+                        ticksToMs(romIo.maxReadTicks), (unsigned long long)romIo.shortReads);
 #if NOODS_PROFILE_LEVEL >= 2
                     for (int rank = 0; rank < 6; ++rank)
                     {
@@ -2662,7 +2668,7 @@ int main(int argc, char **argv)
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
-                            "%s compileMs=%.2f timeDefers=%llu\n",
+                            "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
                             (unsigned long long)j.activeExecutions,
@@ -2700,7 +2706,8 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeNativePrefixes,
                             (unsigned long long)j.activeNativeVariants,
                             (unsigned long long)j.activeSelectiveRetired, name,
-                            ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers);
+                            ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
+                            (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed);
                         if (n < 0) { length = -1; return; }
                         length += n;
                         for (unsigned i = 0; i < 16; ++i)

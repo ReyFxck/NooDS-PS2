@@ -46,8 +46,11 @@ inline uint32_t coreBlockBudget(uint32_t taskBudget, bool otherRuns,
 {
     if (!otherRuns)
         return taskBudget;
-    const uint64_t limit = static_cast<uint64_t>(otherDue) + quantum;
-    return (limit < taskBudget) ? static_cast<uint32_t>(limit) : taskBudget;
+    // Check against the deadline before adding, avoiding overflow and
+    // 64-bit work on the EE without changing the synchronization quantum.
+    if (otherDue >= taskBudget || quantum >= taskBudget - otherDue)
+        return taskBudget;
+    return otherDue + quantum;
 }
 
 #endif // CORE_BUDGET_H

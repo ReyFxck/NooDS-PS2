@@ -66,6 +66,7 @@ Cartridge::~Cartridge()
     if (save) delete[] save;
     if (romCache) delete[] romCache;
     if (romCacheEntries) delete[] romCacheEntries;
+    delete[] romCacheHeads;
 }
 
 void Cartridge::loadRom(std::string path)
@@ -231,12 +232,14 @@ void Cartridge::configureRomCache(uint32_t bytes)
 {
     if (romCache) delete[] romCache;
     if (romCacheEntries) delete[] romCacheEntries;
+    delete[] romCacheHeads;
 
     romCache = nullptr;
     romCacheEntries = nullptr;
+    romCacheHeads = nullptr;
+    romCacheOldest = romCacheNewest = -1;
     romCachePageCount = 0;
     romCacheBytes = 0;
-    romCacheClock = 0;
     romCacheHits = 0;
     romCacheMisses = 0;
     romCacheReadBytes = 0;
@@ -254,17 +257,41 @@ void Cartridge::configureRomCache(uint32_t bytes)
     uint8_t *data = new (std::nothrow) uint8_t[bytes];
     RomCacheEntry *entries = new (std::nothrow) RomCacheEntry[pages];
 
-    if (!data || !entries)
+    int32_t *heads = new (std::nothrow) int32_t[pages];
+    if (!data || !entries || !heads)
     {
         delete[] data;
         delete[] entries;
+        delete[] heads;
         return;
     }
 
     romCache = data;
     romCacheEntries = entries;
+    romCacheHeads = heads;
+    romCacheOldest = 0;
+    romCacheNewest = static_cast<int32_t>(pages - 1);
+    for (uint32_t i = 0; i < pages; ++i)
+    {
+        heads[i] = -1;
+        entries[i].prev = static_cast<int32_t>(i) - 1;
+        entries[i].next = i + 1 < pages ? static_cast<int32_t>(i + 1) : -1;
+    }
     romCachePageCount = pages;
     romCacheBytes = bytes;
+}
+
+void Cartridge::touchRomCache(int32_t slot)
+{
+    if (slot == romCacheNewest) return;
+    RomCacheEntry &entry = romCacheEntries[slot];
+    if (entry.prev >= 0) romCacheEntries[entry.prev].next = entry.next;
+    else romCacheOldest = entry.next;
+    if (entry.next >= 0) romCacheEntries[entry.next].prev = entry.prev;
+    entry.prev = romCacheNewest;
+    entry.next = -1;
+    romCacheEntries[romCacheNewest].next = slot;
+    romCacheNewest = slot;
 }
 
 void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
@@ -289,7 +316,12 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
 #endif
         if (seekNeeded)
         {
-            seekRomFile(offset, SEEK_SET);
+            if (seekRomFile(offset, SEEK_SET) != 0)
+            {
+                romFilePosition = -1;
+                std::memset(rom, 0xFF, size);
+                return;
+            }
             romFilePosition = offset;
         }
 #ifdef NOODS_PROFILE
@@ -299,6 +331,7 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
 #endif
         size_t got = readRomFile(rom, size, caller, seekNeeded, seekTicks, false);
         romFilePosition += static_cast<long>(got);
+        if (got < size) std::memset(rom + got, 0xFF, size - got);
         return;
     }
 
@@ -310,16 +343,11 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
         uint32_t inPage = absolute % romCachePageSize;
         uint32_t chunk = std::min(size - copied, romCachePageSize - inPage);
 
-        int slot = -1;
-        for (uint32_t i = 0; i < romCachePageCount; i++)
-        {
-            if (romCacheEntries[i].valid && romCacheEntries[i].tag == tag)
-            {
-                slot = static_cast<int>(i);
-                romCacheHits++;
-                break;
-            }
-        }
+        const uint32_t bucket = romCacheBucket(tag);
+        int32_t slot = romCacheHeads[bucket];
+        while (slot >= 0 && romCacheEntries[slot].tag != tag)
+            slot = romCacheEntries[slot].hashNext;
+        if (slot >= 0) romCacheHits++;
 
         if (slot < 0)
         {
@@ -339,32 +367,24 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
             if (romCacheSequentialRun > romCacheSequentialRunMax)
                 romCacheSequentialRunMax = romCacheSequentialRun;
 
-            // Pick an unused slot first, otherwise the least-recently-used one.
-            uint32_t victim = 0;
-            uint32_t oldest = 0xFFFFFFFFu;
-            for (uint32_t i = 0; i < romCachePageCount; i++)
+            // Invalid slots start at the head of the LRU list. Eviction
+            // needs no linear age scan and does not depend on a wrapping clock.
+            const int32_t victim = romCacheOldest;
+            RomCacheEntry &entry = romCacheEntries[victim];
+            if (entry.valid)
             {
-                if (!romCacheEntries[i].valid)
-                {
-                    victim = i;
-                    oldest = 0;
-                    break;
-                }
-
-                if (romCacheEntries[i].stamp < oldest)
-                {
-                    oldest = romCacheEntries[i].stamp;
-                    victim = i;
-                }
+                int32_t *link = &romCacheHeads[romCacheBucket(entry.tag)];
+                while (*link != victim) link = &romCacheEntries[*link].hashNext;
+                *link = entry.hashNext;
             }
-
-            slot = static_cast<int>(victim);
+            slot = victim;
             uint32_t pageOffset = tag * romCachePageSize;
             uint32_t readable = (pageOffset < static_cast<uint32_t>(romSize))
                 ? std::min(romCachePageSize, static_cast<uint32_t>(romSize) - pageOffset)
                 : 0;
 
             uint8_t *page = &romCache[victim * romCachePageSize];
+            const uint32_t expected = readable;
             if (readable)
             {
                 bool seekNeeded = romFilePosition != static_cast<long>(pageOffset);
@@ -374,8 +394,8 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
                 if (seekNeeded)
                 {
                     romCacheSeekCount++;
-                    seekRomFile(pageOffset, SEEK_SET);
-                    romFilePosition = pageOffset;
+                    romFilePosition = seekRomFile(pageOffset, SEEK_SET) == 0 ?
+                        static_cast<long>(pageOffset) : -1;
                 }
 
 #ifdef NOODS_PROFILE
@@ -383,20 +403,26 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
 #else
                 uint64_t seekTicks = 0;
 #endif
-                size_t got = readRomFile(page, readable, caller,
-                    seekNeeded, seekTicks, true);
+                size_t got = romFilePosition >= 0
+                    ? readRomFile(page, readable, caller, seekNeeded, seekTicks, true) : 0;
                 romCacheReadBytes += got;
-                romFilePosition += static_cast<long>(got);
+                if (romFilePosition >= 0) romFilePosition += static_cast<long>(got);
                 readable = static_cast<uint32_t>(got);
             }
             if (readable < romCachePageSize)
                 memset(page + readable, 0xFF, romCachePageSize - readable);
 
-            romCacheEntries[victim].tag = tag;
-            romCacheEntries[victim].valid = true;
+            entry.tag = tag;
+            entry.valid = readable == expected;
+            entry.hashNext = -1;
+            if (entry.valid)
+            {
+                entry.hashNext = romCacheHeads[bucket];
+                romCacheHeads[bucket] = victim;
+            }
         }
 
-        romCacheEntries[slot].stamp = ++romCacheClock;
+        if (romCacheEntries[slot].valid) touchRomCache(slot);
         memcpy(rom + copied,
             &romCache[slot * romCachePageSize + inPage], chunk);
         copied += chunk;

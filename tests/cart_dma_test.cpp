@@ -113,6 +113,27 @@ int main()
         return 0;
     }
 
+    // Contiguous DMA is page bounded and must reject physical aliases.
+    for (int cpu = 0; cpu < 2; ++cpu)
+    {
+        uint32_t src = 0x02000FF0, dst = 0x02002FF0;
+        for (unsigned i = 0; i < 24; ++i)
+            core->memory.write<uint32_t>(cpu, src + i * 4, 0x12345678u + i);
+        assert(core->memory.copyMainRamDma(cpu, src, dst, 24, 4) == 4);
+        assert(core->memory.copyMainRamDma(cpu, src + 16, dst + 16, 20, 4) == 20);
+        for (unsigned i = 0; i < 24; ++i)
+            assert(core->memory.read<uint32_t>(cpu, dst + i * 4) == 0x12345678u + i);
+        assert(!core->memory.copyMainRamDma(cpu, 0x02000000, 0x02400004, 8, 4));
+        assert(!core->memory.copyMainRamDma(cpu, 0x02000000, 0x04000000, 8, 4));
+        assert(!core->memory.copyMainRamDma(cpu, src + 1, dst, 8, 4));
+        core->dma[cpu].writeDmaSad(0, ~0u, src);
+        core->dma[cpu].writeDmaDad(0, ~0u, 0x02004000);
+        core->dma[cpu].writeDmaCnt(0, ~0u, 0x84000000u | 24);
+        core->runFrame();
+        for (unsigned i = 0; i < 24; ++i)
+            assert(core->memory.read<uint32_t>(cpu, 0x02004000 + i * 4) == 0x12345678u + i);
+    }
+
     // Oracle uses readable register state, independent of the cached masks.
     uint32_t rng = 0x12345678;
     for (int cpu = 0; cpu < 2; cpu++)

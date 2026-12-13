@@ -4,6 +4,8 @@
     This file is part of NooDS-PS2 and is distributed under GPLv3 or later.
 */
 
+#include <algorithm>
+#include <cstring>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -89,6 +91,34 @@ int main()
         for (uint32_t i = 0; i < 64; i++)
             assert(cartridge.data()[i] == expected[pageSize - 32 + i]);
         assert(cartridge.getRomIoProfile().readCalls == 2);
+    }
+
+    // Model exact LRU over repeated hash collisions and reconfiguration.
+    // Pages 0/2 and 1/3 collide with two buckets.
+    for (uint32_t capacity = 1; capacity <= 4; ++capacity)
+    {
+        TestCartridge cartridge;
+        cartridge.loadRom(path);
+        cartridge.configure(pageSize * capacity);
+        std::vector<uint32_t> lru;
+        uint32_t misses = 0, hits = 0, rng = 17;
+        for (unsigned i = 0; i < 512; ++i)
+        {
+            rng = rng * 1664525u + 1013904223u;
+            uint32_t tag = (rng >> 16) % 4;
+            auto it = std::find(lru.begin(), lru.end(), tag);
+            if (it == lru.end())
+            {
+                ++misses;
+                if (lru.size() == capacity) lru.erase(lru.begin());
+            }
+            else { ++hits; lru.erase(it); }
+            lru.push_back(tag);
+            cartridge.read(tag * pageSize + 31, 32);
+            assert(std::memcmp(cartridge.data(), &expected[tag * pageSize + 31], 32) == 0);
+            assert(cartridge.getRomCacheMisses() == misses);
+            assert(cartridge.getRomCacheHits() == hits);
+        }
     }
 
     std::remove(path);

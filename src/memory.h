@@ -218,6 +218,10 @@ class Memory
 
         template <typename T> T read(bool cpu, uint32_t address);
         template <typename T> void write(bool cpu, uint32_t address, T value);
+        // Copy one contiguous, non-aliasing main RAM DMA span. Zero means the
+        // ordinary per-transfer path must handle it (MMIO, mirrors, overlap).
+        unsigned copyMainRamDma(bool cpu, uint32_t src, uint32_t dst,
+            unsigned words, unsigned width);
 
         uint8_t  *getPalette()    { return palette;    }
         uint8_t  *getOam()        { return oam;        }
