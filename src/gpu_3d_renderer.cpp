@@ -86,6 +86,8 @@ uint32_t Gpu3DRenderer::rgba5ToRgba6(uint32_t color)
 
 uint32_t *Gpu3DRenderer::getLine(int line)
 {
+    // The single-threaded PS2 renderer is synchronous.
+    if (!activeThreads) return &framebuffer[0][256 * line];
     // If a thread is falling behind, see if this thread can help out instead of waiting around
     // Threads go back for the final pass after drawing their next scanline, so check 2 scanlines ahead
     if (ready[line].load() < 3 && line + activeThreads * 2 < 192)
@@ -174,6 +176,17 @@ void Gpu3DRenderer::drawScanline(int line)
                 if (vertex->y < polygonTop[i]) polygonTop[i] = vertex->y;
                 if (vertex->y > polygonBot[i]) polygonBot[i] = vertex->y;
             }
+
+            int topVertex = 0;
+            auto vertexY = [&](int j) {
+                if (polygon->crossed && (j == 2 || j == 3)) j ^= 1;
+                return polygon->vertices[j].y;
+            };
+            for (int j = 1; j < polygon->size; ++j)
+                if (vertexY(j) < vertexY(topVertex)) topVertex = j;
+            polygonStartVertex[i] = static_cast<uint8_t>(topVertex);
+            polygonTextureShift[i] = polygon->sizeS > 0
+                ? static_cast<uint8_t>(__builtin_ctz(static_cast<unsigned>(polygon->sizeS))) : 0;
 
             // Allow horizontal line polygons to be drawn
             if (polygonTop[i] == polygonBot[i]) polygonBot[i]++;
@@ -888,10 +901,9 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
     const bool profileSampled = false;
 #endif
 
-    const uint8_t textureSizeShiftS = polygon->sizeS > 0
-        ? static_cast<uint8_t>(
-            __builtin_ctz(static_cast<unsigned>(polygon->sizeS)))
-        : 0;
+    const uint8_t textureSizeShiftS = fastRasterizer
+        ? polygonTextureShift[polygonIndex] : (polygon->sizeS > 0
+            ? static_cast<uint8_t>(__builtin_ctz(static_cast<unsigned>(polygon->sizeS))) : 0);
 
     // Formats 1/2/3/4/6 use one fixed palette base for the whole polygon.
     // Resolve it once instead of indexing the palette-slot table for every
@@ -917,12 +929,10 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
         SWAP(vertices[2], vertices[3]);
 
     // Find the starting (top) vertex
-    int start = 0;
-    for (int i = 0; i < polygon->size; i++)
-    {
-        if (vertices[start]->y > vertices[i]->y)
-            start = i;
-    }
+    int start = fastRasterizer ? polygonStartVertex[polygonIndex] : 0;
+    if (!fastRasterizer)
+        for (int i = 0; i < polygon->size; i++)
+            if (vertices[start]->y > vertices[i]->y) start = i;
 
     // Set the starting edges. Avoid variable modulo in this per-polygon,
     // per-scanline walk; polygon size is tiny and explicit wrap is exact.
@@ -1359,7 +1369,8 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
         polygon->alpha != 0 && (!(disp3DCnt & BIT(3)) ||
             (polygon->alpha == 63 && polygon->textureFmt == 0));
     const uint32_t beginX = trimHidden ? std::max(x1, x1e) : x1;
-    const uint32_t endX = trimHidden ? std::min(x4, x4e) : x4;
+    const uint32_t endX = std::min<uint32_t>(256u,
+        trimHidden ? std::min(x4, x4e) : x4);
     const bool flatColor = fastRasterizer && r1 == r2 && g1 == g2 && b1 == b2;
     const uint32_t alphaBits = (polygon->alpha ? polygon->alpha : 63) << 18;
     const uint32_t baseColor = alphaBits | ((b1 >> 3) << 12) | ((g1 >> 3) << 6) | (r1 >> 3);

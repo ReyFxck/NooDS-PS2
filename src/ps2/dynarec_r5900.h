@@ -7,6 +7,7 @@
 
 #include "arm_alu.h"
 #include "arm9_copy_loop.h"
+#include "arm9_poll_loop.h"
 #include "jit_compile_throttle.h"
 #include "r5900_code_cache.h"
 
@@ -92,6 +93,12 @@ struct R5900DynarecProfile
     uint64_t activeWriteFallbacks = 0;
     uint64_t activeVerifyFallbacks = 0;
     uint64_t activeStateFallbacks = 0;
+    uint64_t activeMemoryFaults = 0;
+    uint64_t activeModeFaults = 0;
+    uint64_t activeJournalFaults = 0;
+    uint64_t activeZeroCycleFaults = 0;
+    uint64_t activeRejectedState = 0;
+    uint32_t lastStateFaultPc = 0;
 
     // Mode split for the new CPU0 Thumb live path. Keep these aggregated so
     // PROFILE L2 can measure coverage without tracing individual opcodes.
@@ -124,6 +131,7 @@ struct R5900CompiledBlock
     // Store ARM words or packed Thumb halfwords in the same byte array.
     uint8_t codeOpcodes[R5900_ANALYSIS_MAX_INSTRUCTIONS * sizeof(uint32_t)] = {};
     Arm9CopyLoop::Decoded copyLoop;
+    Arm9PollLoop::Decoded pollLoop;
     uint32_t cachedReadTag = 0;
     uint8_t *cachedReadPage = nullptr;
     uint32_t cachedWriteTag = 0;

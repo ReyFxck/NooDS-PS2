@@ -532,6 +532,13 @@ void Spu::runSample()
 
 void Spu::stepSample()
 {
+    if (needsOutput()) stepSampleInternal<true>();
+    else if (enabled) stepSampleInternal<false>();
+}
+
+template<bool NeedOutput>
+void Spu::stepSampleInternal()
+{
     int64_t mixerLeft = 0, mixerRight = 0;
     int64_t channelsLeft[2] = {}, channelsRight[2] = {};
 
@@ -540,20 +547,18 @@ void Spu::stepSample()
     // capture is running) the channel state machines still have to advance
     // exactly as before, because games observe them through the busy flags,
     // but the PCM fetch and the volume/pan arithmetic can be skipped.
-    const bool needOutput = needsOutput();
+    constexpr bool needOutput = NeedOutput;
 
     // Mix the sound channels
-    for (uint32_t remaining = enabled; remaining; )
+    // Avoid a trailing-zero helper call on R5900, and stop once no
+    // enabled channels remain above the current one.
+    uint32_t remaining = enabled;
+    for (int i = 0; remaining; ++i, remaining >>= 1)
     {
-        const int i = __builtin_ctz(remaining);
-        remaining &= remaining - 1;
-        // A channel may stop itself while its timer advances.
-        if (!(enabled & BIT(i))) continue;
+        if (!(remaining & 1u) || !(enabled & BIT(i))) continue;
 
         int format = (soundCnt[i] & 0x60000000) >> 29;
         int64_t data = 0;
-        const uint32_t loopAddress = soundSad[i] + soundPnt[i] * 4;
-        const uint32_t endAddress = soundSad[i] + (soundPnt[i] + soundLen[i]) * 4;
 
         // Read the sample data
         if (needOutput) switch (format)
@@ -599,6 +604,27 @@ void Spu::stepSample()
         soundTimers[i] += 512;
         bool overflow = (soundTimers[i] < 512);
 
+        // PCM does not read sample data in the silent path. When several
+        // timer reloads fit before the end of the buffer, advance them in
+        // one exact step. The existing loop handles all wraps/end cases.
+        if (!needOutput && overflow && format < 2)
+        {
+            const uint32_t period = 0x10000u - soundTmr[i];
+            const uint32_t elapsed = soundTimers[i];
+            if (elapsed >= period)
+            {
+                const uint32_t steps = 1 + elapsed / period;
+                const uint32_t end = soundSad[i] + (soundPnt[i] + soundLen[i]) * 4;
+                const uint32_t advance = steps * (1 + format);
+                if (soundCurrent[i] < end && advance < end - soundCurrent[i])
+                {
+                    soundCurrent[i] += advance;
+                    soundTimers[i] = soundTmr[i] + elapsed % period;
+                    continue;
+                }
+            }
+        }
+
         // Handle timer overflow
         while (overflow)
         {
@@ -618,7 +644,7 @@ void Spu::stepSample()
                 case 2: // ADPCM
                 {
                     // Save the ADPCM values at the loop position
-                    if (soundCurrent[i] == loopAddress && !adpcmToggle[i])
+                    if (soundCurrent[i] == soundSad[i] + soundPnt[i] * 4 && !adpcmToggle[i])
                     {
                         adpcmLoopValue[i] = adpcmValue[i];
                         adpcmLoopIndex[i] = adpcmIndex[i];
@@ -678,11 +704,11 @@ void Spu::stepSample()
             }
 
             // Repeat or end the sound if the end of the data is reached
-            if (format != 3 && soundCurrent[i] >= endAddress)
+            if (format != 3 && soundCurrent[i] >= soundSad[i] + (soundPnt[i] + soundLen[i]) * 4)
             {
                 if ((soundCnt[i] & 0x18000000) >> 27 == 1) // Loop infinite
                 {
-                    soundCurrent[i] = loopAddress;
+                    soundCurrent[i] = soundSad[i] + soundPnt[i] * 4;
 
                     // Restore the ADPCM values from the loop position
                     if (format == 2)
@@ -737,6 +763,8 @@ void Spu::stepSample()
         mixerLeft  += dataLeft;
         mixerRight += dataRight;
     }
+
+    if (!needOutput) return; // No capture is active in this specialization.
 
     // Capture sound
     for (int i = 0; i < 2; i++)

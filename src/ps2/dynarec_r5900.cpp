@@ -5548,7 +5548,11 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     block.entryOpcode1 = (count > 1) ? opcodes[1] : 0;
     for (size_t i = 0; i < count && i < R5900_ANALYSIS_MAX_INSTRUCTIONS; ++i)
         std::memcpy(block.codeOpcodes + i * sizeof(opcodes[i]), &opcodes[i], sizeof(opcodes[i]));
-    if (!targetCpuId) block.copyLoop = Arm9CopyLoop::decode(opcodes, count, guestPc);
+    if (!targetCpuId)
+    {
+        block.copyLoop = Arm9CopyLoop::decode(opcodes, count, guestPc);
+        block.pollLoop = Arm9PollLoop::decode(opcodes, count, guestPc);
+    }
     block.thumb = false;
     block.internalSelfLoop = internalSelfLoop;
     block.hostCode = code;
@@ -11406,6 +11410,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             ((block->readMask | block->writeMask) & 0x8000u))
         {
             cacheActiveReject(rejectKey, ACTIVE_REJECT_STATE);
+            DYNAREC_PROFILE(profile.activeRejectedState++; profile.lastStateFaultPc = guestPc);
             DYNAREC_PROFILE(profile.activeStateFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_STATE));
             return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
         }
@@ -11521,8 +11526,21 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
                 return -static_cast<int>(minimumCycles);
             }
 
-            DYNAREC_PROFILE(profile.activeStateFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_STATE));
-            return 0;
+            // The journal guard restores all writes, and CPU registers have
+            // not been committed. Cool down the precise failing successor,
+            // not a potentially useful earlier block in the chain.
+            const uint32_t faultKey = current->guestPc | (current->thumb ? 1u : 0u);
+            compileThrottle.defer(faultKey);
+            DYNAREC_PROFILE(
+                profile.lastStateFaultPc = current->guestPc;
+                if (state.memoryFault) profile.activeMemoryFaults++;
+                else if (state.writeCount < writesBefore || state.writeCount > WRITE_JOURNAL_CAPACITY)
+                    profile.activeJournalFaults++;
+                else if ((state.cpsr ^ liveCpsr) & 0x1Fu) profile.activeModeFaults++;
+                else if (!blockCycles) profile.activeZeroCycleFaults++;
+            );
+            DYNAREC_PROFILE(profile.activeStateFallbacks++; recordActiveFallback(profile, current->guestPc, R5900_ACTIVE_FALLBACK_STATE));
+            return faultKey == rejectKey ? ARM9_BLOCK_RUNNER_PERMANENT_REJECT : 0;
         }
 
         totalCycles += blockCycles;
@@ -12133,7 +12151,17 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         typedef void (*ArmAluBlockFunction)(ArmAluState *);
         ArmAluBlockFunction function =
             reinterpret_cast<ArmAluBlockFunction>(current->hostCode);
-        if (current->copyLoop.valid)
+        if (current->pollLoop.valid)
+        {
+            state.guestExecuted = Arm9PollLoop::run(current->pollLoop,
+                state.r, state.cpsr, current->guestPc, state.nextPc,
+                state.cycles, remainingBudget,
+                [&](uint32_t address, uint16_t *value) {
+                    // Only side-effect-free mapped pages qualify; no MMIO.
+                    return readDirectArm9Halfword(&state, address, value);
+                });
+        }
+        if (!state.guestExecuted && current->copyLoop.valid)
         {
             // The journal and deadline bound real iterations. Never batch
             // writes into code, including RAM mirror aliases.

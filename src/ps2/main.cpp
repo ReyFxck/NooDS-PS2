@@ -2481,6 +2481,13 @@ int main(int argc, char **argv)
                         static_cast<unsigned long long>(arm7Jit.activeBudgetFallbacks),
                         static_cast<unsigned long long>(arm7Jit.activeVerifyFallbacks),
                         static_cast<unsigned long long>(arm7Jit.activeStateFallbacks));
+                    PS2_LOG("[PS2][ARM7JIT_STATE] memory=%llu mode=%llu journal=%llu zeroCycles=%llu rejected=%llu lastPc=%08lX\n",
+                        static_cast<unsigned long long>(arm7Jit.activeMemoryFaults),
+                        static_cast<unsigned long long>(arm7Jit.activeModeFaults),
+                        static_cast<unsigned long long>(arm7Jit.activeJournalFaults),
+                        static_cast<unsigned long long>(arm7Jit.activeZeroCycleFaults),
+                        static_cast<unsigned long long>(arm7Jit.activeRejectedState),
+                        static_cast<unsigned long>(arm7Jit.lastStateFaultPc));
                     logActiveFallbackPcs("ARM7", arm7Jit);
                 }
                 double jitCoverage = runProfile.arm9Opcodes
@@ -2523,6 +2530,13 @@ int main(int argc, char **argv)
                     arm7JitCoverage,
                     static_cast<unsigned long long>(arm7JitGuest),
                     arm7JitGuestPerExec);
+
+#ifdef NOODS_VU1
+                const auto vuStats = VU1G3D::stats();
+                PS2_LOG("[PS2][VU1] status=%s qualified=%u rejected=%u accelerated=%u checked=%u\n",
+                    vuStats.status, vuStats.qualified, vuStats.rejected,
+                    vuStats.accelerated, vuStats.checked);
+#endif
 
                 // ARMSX2's host log may omit guest stdout. Save a compact
                 // latest-window snapshot without doing file I/O every frame.

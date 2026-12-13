@@ -240,7 +240,7 @@ class Core
         Arm9BlockRunner arm9BlockRunner = nullptr;
         uint32_t syncQuantum = NOODS_SYNC_QUANTUM_DEFAULT;
 
-        static constexpr size_t ARM9_BLOCK_FILTER_SLOTS = 1024;
+        static constexpr size_t ARM9_BLOCK_FILTER_SLOTS = 2048;
         uint32_t arm9BlockHotPc[ARM9_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm9BlockHotFailures[ARM9_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm9BlockMinCycles[ARM9_BLOCK_FILTER_SLOTS] = {};
@@ -263,8 +263,19 @@ class Core
 
         size_t arm9BlockFilterSlot(uint32_t key) const
         {
-            return ((key >> 1) ^ (key >> 11) ^ key) &
-                (ARM9_BLOCK_FILTER_SLOTS - 1);
+            constexpr size_t ways = ARM9_BLOCK_FILTER_SLOTS / 2;
+            const size_t primary = ((key >> 1) ^ (key >> 11) ^ key) & (ways - 1);
+            const size_t secondary = primary + ways;
+            if (arm9BlockHotPc[primary] == key)
+                return primary;
+            if (arm9BlockHotPc[secondary] == key)
+                return secondary;
+            if (!arm9BlockHotPc[primary])
+                return primary;
+            if (!arm9BlockHotPc[secondary])
+                return secondary;
+            // Evict the primary only when both ways are occupied.
+            return primary;
         }
 
         size_t arm9HotSampleSlot(uint32_t key) const
@@ -277,7 +288,7 @@ class Core
 
         void *arm7BlockRunnerContext = nullptr;
         Arm7BlockRunner arm7BlockRunner = nullptr;
-        static constexpr size_t ARM7_BLOCK_FILTER_SLOTS = 512;
+        static constexpr size_t ARM7_BLOCK_FILTER_SLOTS = 1024;
         uint32_t arm7BlockHotPc[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockHotFailures[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockMinCycles[ARM7_BLOCK_FILTER_SLOTS] = {};
@@ -296,8 +307,19 @@ class Core
         {
             // Thumb block entries are halfword aligned, so hash from >>1 and
             // retain bit 0 as the ARM/Thumb mode discriminator.
-            return ((key >> 1) ^ (key >> 10) ^ key) &
-                (ARM7_BLOCK_FILTER_SLOTS - 1);
+            constexpr size_t ways = ARM7_BLOCK_FILTER_SLOTS / 2;
+            const size_t primary = ((key >> 1) ^ (key >> 10) ^ key) & (ways - 1);
+            const size_t secondary = primary + ways;
+            if (arm7BlockHotPc[primary] == key)
+                return primary;
+            if (arm7BlockHotPc[secondary] == key)
+                return secondary;
+            if (!arm7BlockHotPc[primary])
+                return primary;
+            if (!arm7BlockHotPc[secondary])
+                return secondary;
+            // Evict the primary only when both ways are occupied.
+            return primary;
         }
         size_t arm7HotSampleSlot(uint32_t key) const
         {

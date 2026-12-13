@@ -1139,6 +1139,24 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
         if (TopOnly || FastBlend)
         {
             const bool objects = (dispCnt & BIT(12)) != 0;
+            if (!objects && layerUnmasked && textFirstBackground)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    GPU2D_DETAIL_INC(textDetail, pixelsVisited, 1);
+                    const uint32_t pixel = data[i];
+                    if (!(pixel & 0xFC0000u))
+                    {
+                        GPU2D_DETAIL_INC(textDetail, transparent, 1);
+                        continue;
+                    }
+                    layers[0][i] = pixel;
+                    blendBits[0][i] = 0;
+                    if (TopOnly) textCoveredPixels++;
+                    GPU2D_DETAIL_INC(textDetail, writes, 1);
+                }
+                return;
+            }
             for (int i = 0; i < 256; i++)
             {
                 GPU2D_DETAIL_INC(textDetail, pixelsVisited, 1);
@@ -2302,16 +2320,14 @@ void Gpu2D::drawObjects(int line, bool window)
         if (offset <= 0xFF8u && objectPageCache.lookup(address, page))
         {
             GPU2D_DETAIL_INC(objDetail, pageHits, 1);
-            return static_cast<uint64_t>(gpu2dLoad32(page, offset)) |
-                (static_cast<uint64_t>(gpu2dLoad32(page, offset + 4)) << 32);
+            return gpu2dLoad64(page, offset);
         }
         if (offset <= 0xFF8u &&
             (page = core->memory.getDirectReadPage(gba, address)))
         {
             GPU2D_DETAIL_INC(objDetail, pageMaps, 1);
             objectPageCache.store(address, page);
-            return static_cast<uint64_t>(gpu2dLoad32(page, offset)) |
-                (static_cast<uint64_t>(gpu2dLoad32(page, offset + 4)) << 32);
+            return gpu2dLoad64(page, offset);
         }
         GPU2D_DETAIL_INC(objDetail, fallbackReads, 2);
         return static_cast<uint64_t>(

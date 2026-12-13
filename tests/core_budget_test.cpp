@@ -31,6 +31,7 @@
 #include "../src/ps2/arm9_memory_ops.h"
 #include "../src/ps2/arm9_branch.h"
 #include "../src/ps2/arm9_copy_loop.h"
+#include "../src/ps2/arm9_poll_loop.h"
 #include "../src/ps2/thumb_alu.h"
 
 namespace
@@ -142,6 +143,63 @@ namespace
         unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
         auto &cpu = core->interpreter[0];
         constexpr uint32_t pc = 0x02008000, ram = 0x02009000;
+
+        // Replay the precise LDRH/ANDS/BNE loop that dominates the game log.
+        const uint32_t pollOps[] = {0xE1D123B6u, 0xE0122000u, 0x1AFFFFFCu};
+        const auto poll = Arm9PollLoop::decode(pollOps, 3, pc);
+        assert(poll.valid);
+        for (unsigned trial = 0; trial < 1000; ++trial)
+        {
+            uint32_t regs[16] = {};
+            for (unsigned i = 0; i < 15; ++i) regs[i] = rnd();
+            regs[0] = trial % 3 ? rnd() : 0;
+            regs[1] = ram + (trial & 1);
+            uint16_t value = static_cast<uint16_t>(rnd());
+            uint32_t cpsr = (rnd() & 0xF8000000u) | 0x1Fu;
+            uint32_t cycles = 0, nextPC = pc, budget = trial % 400;
+            CpuBackendAccess::writeCpsr(cpu, cpsr);
+            for (unsigned i = 0; i < 15; ++i) CpuBackendAccess::writeReg(cpu,i,regs[i]);
+            core->memory.write<uint16_t>(0, ram + 0x36, value);
+            for (unsigned i = 0; i < 3; ++i)
+                core->memory.write<uint32_t>(0, pc + i*4, pollOps[i]);
+            CpuBackendAccess::branchTo(cpu, pc, false);
+            unsigned instructions = Arm9PollLoop::run(poll, regs, cpsr, pc,
+                nextPC, cycles, budget, [&](uint32_t address, uint16_t *out) {
+                    assert(address == ram + 0x36);
+                    *out = core->memory.read<uint16_t>(0,address);
+                    return true;
+                });
+            unsigned actualCycles = 0;
+            for (unsigned i = 0; i < instructions; ++i) actualCycles += cpu.runOpcode();
+            assert(cycles == actualCycles && cycles <= budget);
+            assert(CpuBackendAccess::readCpsr(cpu) == cpsr);
+            assert(CpuBackendAccess::nextInstructionAddress(cpu) == nextPC);
+            for (unsigned i = 0; i < 15; ++i)
+                assert(CpuBackendAccess::readReg(cpu,i) == regs[i]);
+        }
+        uint32_t noReadRegs[16] = {}, flags = 0x1F, nextPoll = pc, pollCycles = 0;
+        assert(!Arm9PollLoop::run(poll, noReadRegs, flags, pc, nextPoll,
+            pollCycles, 100, [](uint32_t, uint16_t *) { return false; }));
+        assert(flags == 0x1F && nextPoll == pc && !pollCycles);
+        std::puts("ARM9 polling loop differential: OK");
+
+        for (bool arm7 : {false, true})
+        {
+            auto slotFor = [&](uint32_t key) {
+                return arm7 ? core->arm7BlockFilterSlot(key) : core->arm9BlockFilterSlot(key);
+            };
+            uint32_t *slots = arm7 ? core->arm7BlockHotPc : core->arm9BlockHotPc;
+            const uint32_t key = 0x02001234;
+            const size_t first = slotFor(key);
+            uint32_t collision = key + 4;
+            while (slotFor(collision) != first) collision += 4;
+            slots[first] = key;
+            const size_t second = slotFor(collision);
+            assert(second != first);
+            slots[second] = collision;
+            assert(slotFor(key) == first && slotFor(collision) == second);
+            slots[first] = slots[second] = 0;
+        }
 
         // Known-pipeline commits must match real memory refills on both
         // processors and both modes, including a 4KB page boundary.

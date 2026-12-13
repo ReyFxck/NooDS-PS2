@@ -36,11 +36,16 @@ namespace VU1G3D
                      : : "r"(dst), "r"(src) : "$8", "memory");
     }
 
-    static void copyToVU(void* dst, const void* src, unsigned bytes)
+    static void copyToVUUnfenced(void* dst, const void* src, unsigned bytes)
     {
         for (unsigned i = 0; i < bytes; i += STRIDE)
             copyQuadword(static_cast<unsigned char*>(dst) + i,
                          static_cast<const unsigned char*>(src) + i);
+    }
+
+    static void copyToVU(void* dst, const void* src, unsigned bytes)
+    {
+        copyToVUUnfenced(dst, src, bytes);
         asm volatile("sync" ::: "memory");
     }
 
@@ -88,11 +93,20 @@ namespace VU1G3D
         alignas(16) uint32_t n[4] = { static_cast<uint32_t>(count), 0, 0, 0 };
         // No transpose in memory: a DS row is a column of the transposed
         // matrix, so VU computes exactly the intended row-vector operation.
-        for (int i = 0; i < 16; ++i) m[i] = ms < 0 ? matrix[i] / 4096.0f : static_cast<float>(matrix[i] >> ms);
-        for (int i = 0; i < count * 4; ++i) v[i] = vs < 0 ? input[i] / 4096.0f : static_cast<float>(input[i] >> vs);
-        copyToVU(reinterpret_cast<void*>(DATA_BASE + MATRIX), m, sizeof(m));
-        copyToVU(reinterpret_cast<void*>(DATA_BASE + COUNT), n, sizeof(n));
-        copyToVU(reinterpret_cast<void*>(DATA_BASE + VERTICES_IN), v, count * STRIDE);
+        if (ms < 0)
+            for (int i = 0; i < 16; ++i) m[i] = matrix[i] / 4096.0f;
+        else
+            for (int i = 0; i < 16; ++i) m[i] = static_cast<float>(matrix[i] >> ms);
+        if (vs < 0)
+            for (int i = 0; i < count * 4; ++i) v[i] = input[i] / 4096.0f;
+        else
+            for (int i = 0; i < count * 4; ++i) v[i] = static_cast<float>(input[i] >> vs);
+        // VIF is idle: all three non-overlapping writes can share one
+        // ordering barrier before the packet that starts the microprogram.
+        copyToVUUnfenced(reinterpret_cast<void*>(DATA_BASE + MATRIX), m, sizeof(m));
+        copyToVUUnfenced(reinterpret_cast<void*>(DATA_BASE + COUNT), n, sizeof(n));
+        copyToVUUnfenced(reinterpret_cast<void*>(DATA_BASE + VERTICES_IN), v, count * STRIDE);
+        asm volatile("sync" ::: "memory");
 
         // MSCAL takes an instruction-pair address. This program starts at 0.
         // FLUSHE waits for its E bit to complete; MARK distinguishes completion

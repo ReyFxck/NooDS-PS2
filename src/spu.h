@@ -165,6 +165,7 @@ class Spu
         void runGbaSample();
         void runSample();
         void stepSample();
+        template<bool NeedOutput> void stepSampleInternal();
         void catchUp();
         bool needsOutput() const;
 
