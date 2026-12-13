@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "arm_alu.h"
+#include "arm9_copy_loop.h"
 #include "r5900_code_cache.h"
 
 constexpr size_t R5900_ANALYSIS_MAX_INSTRUCTIONS = 32;
@@ -116,6 +117,8 @@ struct R5900CompiledBlock
     uint32_t cycles = 0;
     uint32_t entryOpcode0 = 0;
     uint32_t entryOpcode1 = 0;
+    uint32_t codeOpcodes[R5900_ANALYSIS_MAX_INSTRUCTIONS] = {};
+    Arm9CopyLoop::Decoded copyLoop;
     uint32_t cachedReadTag = 0;
     uint8_t *cachedReadPage = nullptr;
     uint32_t cachedWriteTag = 0;

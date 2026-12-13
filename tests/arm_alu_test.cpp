@@ -3,6 +3,8 @@
 #include <cstring>
 
 #include "../src/ps2/arm_alu.h"
+#include "../src/ps2/arm9_copy_loop.h"
+#include "../src/ps2/arm9_dsp.h"
 
 namespace
 {
@@ -511,6 +513,125 @@ int main()
     assert(info.readMask == ((1u << 2) | (1u << 3)));
     assert(info.writeMask == ((1u << 0) | (1u << 1)));
     assert(Ps2ArmAlu::rejectionReason(0x01A02001u) == Ps2ArmAlu::REJECT_NONE);
+
+    // ARMv5TE-specific integer DSP/CLZ, including sticky saturation flag.
+    {
+        uint32_t r[16] = {}, psr = 0x60000013u;
+        auto exec = [&](uint32_t op) {
+            auto d = Arm9Dsp::decode(op);
+            assert(d.kind != Arm9Dsp::NONE);
+            assert(Ps2ArmAlu::rejectionReason(op) == Ps2ArmAlu::REJECT_NONE);
+            return Arm9Dsp::execute(d, r, psr);
+        };
+        r[1] = 0; assert(exec(0xE16F0F11u) == 1 && r[0] == 32);
+        r[1] = 0x00100000; exec(0xE16F0F11u); assert(r[0] == 11);
+        exec(0x116F0F11u); assert(r[0] == 11); // NE fails
+        r[1] = 0x7FFFFFFFu; r[2] = 1;
+        exec(0xE1020051u); assert(r[0]==0x7FFFFFFF && (psr & (1u<<27)));
+        r[1] = 10; r[2] = 3;
+        exec(0xE1220051u); assert(r[0]==7);
+        exec(0xE1420051u); assert(r[0]==16);
+        exec(0xE1620051u); assert(r[0]==4 && (psr & (1u<<27)));
+        psr = 0x13; r[1] = 0x80000000; r[2] = 1;
+        exec(0xE1220051u); assert(r[0]==0x80000000 && (psr & (1u<<27)));
+        r[1] = 0xFFFD0002u; r[2] = 0x0004FFFEu;
+        exec(0xE1600281u); assert(r[0] == uint32_t(-4));
+        exec(0xE16002A1u); assert(r[0] == 6);
+        exec(0xE16002C1u); assert(r[0] == 8);
+        exec(0xE16002E1u); assert(r[0] == uint32_t(-12));
+        r[1] = 0x00020000; r[2] = 0x0004FFFE;
+        exec(0xE12002A1u); assert(r[0] == uint32_t(-4));
+        exec(0xE12002E1u); assert(r[0] == 8);
+        r[1] = 2; r[2] = 3; r[3] = 0x7FFFFFFF; psr = 0x13;
+        exec(0xE1003281u); assert(r[0] == 0x80000005 && (psr & (1u<<27)));
+        r[1] = 2; r[2] = 3; r[3] = uint32_t(-7); psr = 0x13;
+        exec(0xE1003281u); assert(r[0] == uint32_t(-1) && !(psr & (1u<<27)));
+        r[0]=0xFFFFFFFFu; r[3]=0;
+        assert(exec(0xE1430281u) == 2 && r[0] == 5 && r[3] == 1);
+        assert(Arm9Dsp::decode(0xE16FFF11u).kind == Arm9Dsp::NONE);
+        assert(Arm9Dsp::decode(0xF16F0F11u).kind == Arm9Dsp::NONE);
+        assert(Arm9Dsp::decode(0xE0800001u).kind == Arm9Dsp::NONE);
+    }
+
+    // All four addressing modes, both load/store, single and multi-register
+    // cases. In IA single-register transfers retain their dedicated emitter.
+    for (unsigned p = 0; p < 2; ++p)
+        for (unsigned u = 0; u < 2; ++u)
+            for (unsigned n = 1; n <= 4; ++n)
+            {
+                if (n == 1 && !p && u) continue;
+                const uint32_t mask = ((1u << n) - 1) << 1;
+                uint32_t opcode = 0xE8200000u | (p << 24) | (u << 23) | mask;
+                uint32_t base = 128;
+                uint32_t start = u ? base + (p ? 4 : 0) : base - n*4 + (p ? 0 : 4);
+                uint32_t regs[16] = {base, 0x1111, 0x2222, 0x3333, 0x4444};
+                HalfwordMemory ram = {};
+                uint32_t cpsr = 0x13;
+                assert(Ps2ArmAlu::executeMultiBlockTransfer(opcode, regs, &cpsr,
+                    &ram, readWord, writeWord));
+                assert(regs[0] == (u ? base+n*4 : base-n*4));
+                for (unsigned i = 0; i < n; ++i)
+                {
+                    uint32_t word;
+                    assert(readWord(&ram, start+i*4, &word));
+                    assert(word == (i+1)*0x1111u);
+                    regs[i+1] = 0;
+                }
+                regs[0] = base;
+                assert(Ps2ArmAlu::executeMultiBlockTransfer(opcode | (1u<<20),
+                    regs, &cpsr, &ram, readWord, writeWord));
+                for (unsigned i = 0; i < n; ++i) assert(regs[i+1] == (i+1)*0x1111u);
+                // A failed EQ must not access memory or write back.
+                regs[0] = base;
+                assert(Ps2ArmAlu::executeMultiBlockTransfer(opcode & 0x0FFFFFFFu,
+                    regs, &cpsr, &ram, readWord, writeWord));
+                assert(regs[0] == base);
+            }
+
+    // The former game-specific shortcut must perform every real copy, including
+    // the terminal failed condition and its four cycles. Compare against the
+    // portable instruction implementations for varied deadlines and conditions.
+    for (unsigned cond = 0; cond < 14; ++cond)
+        for (unsigned trial = 0; trial < 200; ++trial)
+        {
+            uint32_t ops[4] = {0xE150000Cu, (cond<<28)|0x08B00004u,
+                (cond<<28)|0x08A10004u, (cond<<28)|0x0AFFFFFBu};
+            auto d = Arm9CopyLoop::decode(ops, 4, 0x02000100);
+            assert(d.valid);
+            uint32_t a[16] = {}, b[16] = {}, flagsA = nextRandom(), flagsB = flagsA;
+            a[0] = nextRandom() % 16 * 4; a[1] = 128;
+            a[12] = nextRandom() % 16 * 4;
+            std::memcpy(b, a, sizeof(a));
+            HalfwordMemory ma = {}, mb = {};
+            for (unsigned i=0; i<128; i+=4) writeWord(&ma,i,nextRandom());
+            mb = ma;
+            uint32_t pc = 0x02000100, nextA = pc, nextB = pc, cyclesA = 0, cyclesB = 0;
+            unsigned budget = nextRandom() % 80, stores = nextRandom() % 12;
+            unsigned ia = Arm9CopyLoop::run(d, a, flagsA, pc, nextA, cyclesA,
+                budget, stores, [&](uint32_t adr,uint32_t *v){return readWord(&ma,adr,v);},
+                [&](uint32_t adr,uint32_t v){return writeWord(&ma,adr,v);},
+                [](uint32_t){return false;});
+            unsigned ib = 0;
+            while (true)
+            {
+                uint32_t cmpFlags = flagsB;
+                assert(Ps2ArmAlu::execute(ops[0], b, &cmpFlags));
+                bool taken = Ps2ArmAlu::conditionPassed(cond, cmpFlags);
+                unsigned cost = taken ? 8 : 4;
+                if (cost > budget-cyclesB || (taken && !stores)) break;
+                flagsB = cmpFlags;
+                assert(Ps2ArmAlu::executeSingleBlockTransfer(ops[1], b, &flagsB,
+                    &mb, readWord, writeWord));
+                assert(Ps2ArmAlu::executeSingleBlockTransfer(ops[2], b, &flagsB,
+                    &mb, readWord, writeWord));
+                assert(Ps2ArmAlu::executeBranch(ops[3], pc+12, flagsB, &nextB, b));
+                cyclesB += cost; ib += 4;
+                if (!taken) break;
+                --stores;
+            }
+            assert(ia==ib && cyclesA==cyclesB && nextA==nextB && flagsA==flagsB);
+            assert(!std::memcmp(a,b,sizeof(a)) && !std::memcmp(&ma,&mb,sizeof(ma)));
+        }
 
     Ps2ArmAlu::DecodedMultiBlockTransfer multiBlock;
     assert(Ps2ArmAlu::decodeMultiBlockTransfer(

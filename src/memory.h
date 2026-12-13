@@ -226,6 +226,23 @@ class Memory
         uint8_t **getTex3D()      { return tex3D;      }
         uint8_t **getPal3D()      { return pal3D;      }
 
+#ifdef NOODS_PS2
+        // 2 KiB mirrored palette/OAM, not ordinary 4 KiB pages. Only use
+        // this for an already aligned access; never cache the returned
+        // pointer as a sparse-page base or run MMIO side effects here.
+        FORCE_INLINE uint8_t *getArm9SmallRegion(uint32_t address, unsigned size)
+        {
+            if ((size != 1 && size != 2 && size != 4) ||
+                (address & (size - 1)) || (address & 0x7FFu) + size > 0x800u) return nullptr;
+            switch (address & 0xFF000000u)
+            {
+                case 0x05000000u: return palette + (address & 0x7FFu);
+                case 0x07000000u: return oam + (address & 0x7FFu);
+                default: return nullptr;
+            }
+        }
+#endif
+
         // Direct-page helpers for CPU backends/dynarecs. A null result means
         // the access must use the normal fallback path.
         FORCE_INLINE uint8_t *getDirectReadPage(bool cpu, uint32_t address) const
@@ -651,6 +668,23 @@ template <typename T> FORCE_INLINE void Memory::write(bool cpu, uint32_t address
 #ifdef NOODS_PROFILE
             profileAccess(cpu, rawAddress, sizeof(T), true, true, false);
 #endif
+            // Differential tests must journal these mirrored writes too.
+            if (activeWriteJournal && activeWriteJournal->cpu == cpu)
+            {
+                if (activeWriteJournal->count >= MemoryWriteJournal::CAPACITY)
+                {
+                    activeWriteJournal->overflow = true;
+                    return;
+                }
+                MemoryWriteJournalEntry &entry =
+                    activeWriteJournal->entries[activeWriteJournal->count++];
+                entry.address = address;
+                entry.before = 0;
+                for (size_t i=0; i<sizeof(T); ++i)
+                    entry.before |= static_cast<uint32_t>(special[i]) << (i*8);
+                entry.after = static_cast<uint32_t>(value);
+                entry.size = sizeof(T);
+            }
 #if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
     (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
             std::memcpy(special, &value, sizeof(T));

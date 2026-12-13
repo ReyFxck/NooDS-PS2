@@ -54,8 +54,8 @@ memory_page_cache_test: memory_page_cache_test.cpp
 spu_state_test: spu_state_test.cpp $(wildcard ../src/*.cpp)
 	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -pthread -o $@
 
-core_budget_test: core_budget_test.cpp $(wildcard ../src/*.cpp)
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -pthread -o $@
+core_budget_test: core_budget_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/arm_alu.cpp
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -pthread -o $@
 
 spu_batch_test: spu_batch_test.cpp $(wildcard ../src/*.cpp)
 	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -pthread -o $@

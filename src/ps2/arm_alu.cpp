@@ -1,5 +1,8 @@
 #include "../defines.h"
 #include "arm_alu.h"
+#include "arm9_dsp.h"
+#include "arm9_memory_ops.h"
+#include "arm9_branch.h"
 
 #include <cstdio>
 
@@ -779,21 +782,24 @@ bool Ps2ArmAlu::decodeMultiBlockTransfer(uint32_t opcode,
 
     bool preIndex = (opcode & BIT(24)) != 0;
     bool addOffset = (opcode & BIT(23)) != 0;
-    if (preIndex == addOffset) // Safe subset: IA or DB only.
-        return false;
 
     uint16_t list = static_cast<uint16_t>(opcode);
     uint8_t count = static_cast<uint8_t>(__builtin_popcount(list));
     // PC remains outside the direct subset. With PC and Rn excluded below,
     // at most 14 general registers can participate; the generated journal has
     // room for all of them.
-    if (count < 2 || count > 14 || (list & BIT(15)))
+    if (!count || count > 14 || (list & BIT(15)) ||
+        (count == 1 && !preIndex && addOffset))
         return false;
 
     *decoded = DecodedMultiBlockTransfer();
     decoded->condition = static_cast<uint8_t>(opcode >> 28);
     decoded->load = (opcode & BIT(20)) != 0;
     decoded->decrementBefore = preIndex && !addOffset;
+    // Address of the lowest-numbered register, then ascending memory order.
+    decoded->firstOffset = addOffset ? (preIndex ? 4 : 0)
+        : -static_cast<int>(count * 4u) + (preIndex ? 0 : 4);
+    decoded->writeBackDelta = addOffset ? count * 4 : -static_cast<int>(count * 4u);
     decoded->writeBack = (opcode & BIT(21)) != 0;
     decoded->rn = static_cast<uint8_t>((opcode >> 16) & 0xFu);
     decoded->count = count;
@@ -853,9 +859,7 @@ bool Ps2ArmAlu::executeMultiBlockTransfer(uint32_t opcode,
         return true;
 
     uint32_t base = registers[decoded.rn];
-    uint32_t address = decoded.decrementBefore
-        ? base - static_cast<uint32_t>(decoded.count) * 4u
-        : base;
+    uint32_t address = base + static_cast<int32_t>(decoded.firstOffset);
     uint16_t mask = decoded.registerMask;
     while (mask)
     {
@@ -877,9 +881,7 @@ bool Ps2ArmAlu::executeMultiBlockTransfer(uint32_t opcode,
 
     if (decoded.writeBack)
     {
-        uint32_t delta = static_cast<uint32_t>(decoded.count) * 4u;
-        registers[decoded.rn] = decoded.decrementBefore
-            ? base - delta : base + delta;
+        registers[decoded.rn] = base + static_cast<int32_t>(decoded.writeBackDelta);
     }
     return true;
 }
@@ -1188,6 +1190,33 @@ void Ps2ArmAlu::inspect(uint32_t opcode, uint32_t pc, InstructionInfo *info)
     info->condition = static_cast<uint8_t>(opcode >> 28);
     info->readsFlags = info->condition != 0xEu;
 
+    if (Arm9Branch::isBlxImmediate(opcode))
+    {
+        info->kind = KIND_BRANCH;
+        info->branchTarget = Arm9Branch::blxTarget(opcode, pc);
+        info->writeMask = 1u << 14;
+        info->readsFlags = false;
+        info->terminatesBlock = true;
+        return;
+    }
+    auto memOp = Arm9MemoryOps::decode(opcode);
+    if (memOp.kind != Arm9MemoryOps::NONE)
+    {
+        info->kind = KIND_MEMORY;
+        info->readMask = memOp.reads;
+        info->writeMask = memOp.writes;
+        return;
+    }
+    auto dsp = Arm9Dsp::decode(opcode);
+    if (dsp.kind != Arm9Dsp::NONE)
+    {
+        info->kind = dsp.kind >= Arm9Dsp::SMLA ? KIND_MULTIPLY : KIND_DATA;
+        info->readMask = dsp.reads;
+        info->writeMask = dsp.writes;
+        info->readsFlags |= dsp.writesQ;
+        info->writesFlags = dsp.writesQ;
+        return;
+    }
     if ((opcode & 0x0FFFFFF0u) == 0x012FFF10u ||
         (opcode & 0x0FFFFFF0u) == 0x012FFF30u)
     {
@@ -1367,6 +1396,9 @@ void Ps2ArmAlu::inspect(uint32_t opcode, uint32_t pc, InstructionInfo *info)
 
 Ps2ArmAlu::RejectReason Ps2ArmAlu::rejectionReason(uint32_t opcode)
 {
+    if (Arm9Branch::isBlxImmediate(opcode)) return REJECT_NONE;
+    if (Arm9MemoryOps::decode(opcode).kind != Arm9MemoryOps::NONE) return REJECT_NONE;
+    if (Arm9Dsp::decode(opcode).kind != Arm9Dsp::NONE) return REJECT_NONE;
     Decoded decoded;
     if (decode(opcode, &decoded))
         return REJECT_NONE;
@@ -1446,6 +1478,27 @@ void Ps2ArmAlu::format(uint32_t opcode, uint32_t pc, char *buffer, uint32_t size
     if (!buffer || !size)
         return;
 
+    if (Arm9Branch::isBlxImmediate(opcode))
+    {
+        std::snprintf(buffer, size, "BLX 0x%08lX",
+            static_cast<unsigned long>(Arm9Branch::blxTarget(opcode, pc)));
+        return;
+    }
+    auto memOp = Arm9MemoryOps::decode(opcode);
+    if (memOp.kind != Arm9MemoryOps::NONE)
+    {
+        static const char *names[] = {"", "LDRD", "STRD", "SWP", "SWPB"};
+        std::snprintf(buffer, size, "%s r%u,[r%u]", names[memOp.kind], memOp.rd, memOp.rn);
+        return;
+    }
+    auto dsp = Arm9Dsp::decode(opcode);
+    if (dsp.kind != Arm9Dsp::NONE)
+    {
+        static const char *names[] = {"", "CLZ", "QADD", "QSUB", "QDADD", "QDSUB",
+            "SMLAxy", "SMLAWy", "SMLALxy", "SMULxy", "SMULWy"};
+        std::snprintf(buffer, size, "%s r%u,r%u", names[dsp.kind], dsp.rd, dsp.rm);
+        return;
+    }
     InstructionInfo info;
     inspect(opcode, pc, &info);
     static const char *conditions[16] =

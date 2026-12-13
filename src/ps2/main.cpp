@@ -2477,9 +2477,9 @@ int main(int argc, char **argv)
                         static_cast<unsigned long long>(arm7Jit.activeStateFallbacks));
                     logActiveFallbackPcs("ARM7", arm7Jit);
                 }
-                double jitCoverage = jitProfile.guestInstructions
-                    ? 100.0 * static_cast<double>(jitProfile.supportedInstructions) /
-                        static_cast<double>(jitProfile.guestInstructions)
+                double jitCoverage = runProfile.arm9Opcodes
+                    ? 100.0 * static_cast<double>(jitProfile.activeGuestInstructions) /
+                        static_cast<double>(runProfile.arm9Opcodes)
                     : 0.0;
                 double gpu2dAMs = sampledGpuUs(GPU_PROFILE_2D_A) *
                     static_cast<double>(gpuProfile.phaseCount[GPU_PROFILE_2D_A]) /

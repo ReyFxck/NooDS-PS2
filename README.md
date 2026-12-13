@@ -393,3 +393,22 @@ A regra é manter `src/ps2/` como backend/aceleração. O core NDS continua inde
   por subsistema, cobertura JIT e estado/calibração da VU1.
 - Testes de regressão: `make -C tests test` (ordem OBJ, geometria, pixels
   renderizados, transparência e brilho, também com NOODS_PS2 no host).
+
+### Dynarec ARM9 consolidado
+
+- O backend ativo R5900 mantém o interpretador como referência e fallback
+  para operações de sistema, MMIO, casos imprevisíveis e blocos que não
+  passam pela validação diferencial.
+- Suporte adicional: LDM/STM nos quatro modos de endereçamento, BLX
+  imediato, CLZ, DSP ARMv5TE (saturação e multiplicação), LDRD/STRD e
+  SWP/SWPB em memória direta e alinhada.
+- Loops CMP/LDMIA/STMIA/B são acelerados sem depender de PCs específicos
+  de jogos: todas as leituras, escritas, flags e ciclos são preservados.
+  O journal também suporta as regiões espelhadas de palette e OAM.
+- O cache confirma os opcodes reais antes de executar ou encadear blocos,
+  inclusive após escritas DMA, e é reciclado quando fica cheio.
+- O profiler informa a cobertura efetivamente executada pelo ARM9
+  (instruções guest do JIT / total ARM9), não a cobertura shadow.
+- Testes host: `make -C tests test`, incluindo comparação direta com
+  o interpretador de DSP, memória, BLX e loops. A validação de velocidade
+  e compatibilidade em hardware PS2 continua necessária.

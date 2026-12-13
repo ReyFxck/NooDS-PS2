@@ -195,6 +195,8 @@ namespace Ps2ArmAlu
         uint8_t condition = 0xE;
         bool load = false;
         bool decrementBefore = false;
+        int8_t firstOffset = 0;
+        int8_t writeBackDelta = 0;
         bool writeBack = false;
         uint8_t rn = 0;
         uint8_t count = 0;

@@ -817,7 +817,7 @@ void Core::runNdsFrame()
 
 void Core::sampleArm9HotPc(uint32_t pc, bool thumb)
 {
-    if (!pc || ++arm9HotSampleDivider != 64)
+    if (!arm9BlockRunner || !pc || ++arm9HotSampleDivider != 61)
         return;
     arm9HotSampleDivider = 0;
 
@@ -865,6 +865,8 @@ void Core::sampleArm9HotPc(uint32_t pc, bool thumb)
         arm9BlockHotPc[hotSlot] = key;
         arm9BlockHotFailures[hotSlot] = 0;
         arm9BlockMinCycles[hotSlot] = 1;
+        arm9BlockBackEdge[hotSlot] = 0;
+        arm9BlockIterCycles[hotSlot] = 0;
 #ifdef NOODS_PROFILE
         if (profileEnabled)
         {

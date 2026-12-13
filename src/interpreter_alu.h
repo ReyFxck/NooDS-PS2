@@ -1184,7 +1184,7 @@ FORCE_INLINE int Interpreter::smlabb(uint32_t opcode) // SMLABB Rd,Rm,Rs,Rn
     *op0 = res + op3;
 
     // Set the Q flag
-    if ((*op0 & BIT(31)) != (res & BIT(31))) cpsr |= BIT(27);
+    if ((~(res ^ op3) & (res ^ *op0)) & BIT(31)) cpsr |= BIT(27);
 
     return 1;
 }
@@ -1204,7 +1204,7 @@ FORCE_INLINE int Interpreter::smlabt(uint32_t opcode) // SMLABT Rd,Rm,Rs,Rn
     *op0 = res + op3;
 
     // Set the Q flag
-    if ((*op0 & BIT(31)) != (res & BIT(31))) cpsr |= BIT(27);
+    if ((~(res ^ op3) & (res ^ *op0)) & BIT(31)) cpsr |= BIT(27);
 
     return 1;
 }
@@ -1224,7 +1224,7 @@ FORCE_INLINE int Interpreter::smlatb(uint32_t opcode) // SMLATB Rd,Rm,Rs,Rn
     *op0 = res + op3;
 
     // Set the Q flag
-    if ((*op0 & BIT(31)) != (res & BIT(31))) cpsr |= BIT(27);
+    if ((~(res ^ op3) & (res ^ *op0)) & BIT(31)) cpsr |= BIT(27);
 
     return 1;
 }
@@ -1244,7 +1244,7 @@ FORCE_INLINE int Interpreter::smlatt(uint32_t opcode) // SMLATT Rd,Rm,Rs,Rn
     *op0 = res + op3;
 
     // Set the Q flag
-    if ((*op0 & BIT(31)) != (res & BIT(31))) cpsr |= BIT(27);
+    if ((~(res ^ op3) & (res ^ *op0)) & BIT(31)) cpsr |= BIT(27);
 
     return 1;
 }
@@ -1264,7 +1264,7 @@ FORCE_INLINE int Interpreter::smlawb(uint32_t opcode) // SMLAWB Rd,Rm,Rs,Rn
     *op0 = res + op3;
 
     // Set the Q flag
-    if ((*op0 & BIT(31)) != (res & BIT(31))) cpsr |= BIT(27);
+    if ((~(res ^ op3) & (res ^ *op0)) & BIT(31)) cpsr |= BIT(27);
 
     return 1;
 }
@@ -1284,7 +1284,7 @@ FORCE_INLINE int Interpreter::smlawt(uint32_t opcode) // SMLAWT Rd,Rm,Rs,Rn
     *op0 = res + op3;
 
     // Set the Q flag
-    if ((*op0 & BIT(31)) != (res & BIT(31))) cpsr |= BIT(27);
+    if ((~(res ^ op3) & (res ^ *op0)) & BIT(31)) cpsr |= BIT(27);
 
     return 1;
 }
@@ -1381,9 +1381,9 @@ FORCE_INLINE int Interpreter::qadd(uint32_t opcode) // QADD Rd,Rm,Rn
         res = 0x7FFFFFFF;
         cpsr |= BIT(27); // Q
     }
-    else if (res < -0x80000000)
+    else if (res < -2147483648ll)
     {
-        res = -0x80000000;
+        res = -2147483648ll;
         cpsr |= BIT(27); // Q
     }
 
@@ -1408,9 +1408,9 @@ FORCE_INLINE int Interpreter::qsub(uint32_t opcode) // QSUB Rd,Rm,Rn
         res = 0x7FFFFFFF;
         cpsr |= BIT(27); // Q
     }
-    else if (res < -0x80000000)
+    else if (res < -2147483648ll)
     {
-        res = -0x80000000;
+        res = -2147483648ll;
         cpsr |= BIT(27); // Q
     }
 
@@ -1435,9 +1435,9 @@ FORCE_INLINE int Interpreter::qdadd(uint32_t opcode) // QDADD Rd,Rm,Rn
         res = 0x7FFFFFFF;
         cpsr |= BIT(27); // Q
     }
-    else if (res < -0x80000000)
+    else if (res < -2147483648ll)
     {
-        res = -0x80000000;
+        res = -2147483648ll;
         cpsr |= BIT(27); // Q
     }
 
@@ -1447,9 +1447,9 @@ FORCE_INLINE int Interpreter::qdadd(uint32_t opcode) // QDADD Rd,Rm,Rn
         res = 0x7FFFFFFF;
         cpsr |= BIT(27); // Q
     }
-    else if (res < -0x80000000)
+    else if (res < -2147483648ll)
     {
-        res = -0x80000000;
+        res = -2147483648ll;
         cpsr |= BIT(27); // Q
     }
 
@@ -1474,21 +1474,21 @@ FORCE_INLINE int Interpreter::qdsub(uint32_t opcode) // QDSUB Rd,Rm,Rn
         res = 0x7FFFFFFF;
         cpsr |= BIT(27); // Q
     }
-    else if (res < -0x80000000)
+    else if (res < -2147483648ll)
     {
-        res = -0x80000000;
+        res = -2147483648ll;
         cpsr |= BIT(27); // Q
     }
 
-    res -= op1;
+    res = (int64_t)op1 - res;
     if (res > 0x7FFFFFFF)
     {
         res = 0x7FFFFFFF;
         cpsr |= BIT(27); // Q
     }
-    else if (res < -0x80000000)
+    else if (res < -2147483648ll)
     {
-        res = -0x80000000;
+        res = -2147483648ll;
         cpsr |= BIT(27); // Q
     }
 

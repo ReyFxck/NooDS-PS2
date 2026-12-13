@@ -27,6 +27,10 @@
 #undef private
 #include "../src/cpu_backend.h"
 #include "../src/settings.h"
+#include "../src/ps2/arm9_dsp.h"
+#include "../src/ps2/arm9_memory_ops.h"
+#include "../src/ps2/arm9_branch.h"
+#include "../src/ps2/arm9_copy_loop.h"
 
 namespace
 {
@@ -128,6 +132,159 @@ namespace
         return path;
     }
 
+    void testArm9Instructions()
+    {
+        const auto b9 = fixture(0x1000, true), b7 = fixture(0x4000, true), fw = fixture(0x40000, false);
+        Settings::setBios9Path(b9); Settings::setBios7Path(b7); Settings::setFirmwarePath(fw);
+        Settings::setThreaded2D(0); Settings::setThreaded3D(0);
+        std::unique_ptr<Core> core(new Core());
+        unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
+        auto &cpu = core->interpreter[0];
+        constexpr uint32_t pc = 0x02008000, ram = 0x02009000;
+
+        // Differential tests using the real NooDS interpreter, not just two
+        // copies of the same portable DSP helper implementation.
+        const uint32_t dspOps[] = {0xE16F0F11,0xE1020051,0xE1220051,0xE1420051,0xE1620051,
+            0xE1003281,0xE10032A1,0xE10032C1,0xE10032E1,0xE1203281,0xE12032C1,
+            0xE1430281,0xE14302A1,0xE14302C1,0xE14302E1,
+            0xE1600281,0xE16002A1,0xE16002C1,0xE16002E1,0xE12002A1,0xE12002E1};
+        for (uint32_t base : dspOps)
+            for (unsigned trial = 0; trial < 300; ++trial)
+            {
+                uint32_t op = (base & 0x0FFFFFFFu) | ((trial%15) << 28);
+                auto d = Arm9Dsp::decode(op);
+                assert(d.kind != Arm9Dsp::NONE);
+                uint32_t regs[16], cpsr = (rnd() & 0xF8000000u) | 0x1F;
+                CpuBackendAccess::writeCpsr(cpu, cpsr);
+                for (int i=0; i<15; ++i) CpuBackendAccess::writeReg(cpu,i,regs[i]=rnd());
+                regs[15] = pc;
+                core->memory.write<uint32_t>(0,pc,op);
+                CpuBackendAccess::branchTo(cpu,pc,false);
+                unsigned cycles = Arm9Dsp::execute(d,regs,cpsr);
+                assert(cpu.runOpcode() == static_cast<int>(cycles));
+                assert(CpuBackendAccess::readCpsr(cpu) == cpsr);
+                for (int i=0;i<15;++i) assert(CpuBackendAccess::readReg(cpu,i)==regs[i]);
+            }
+
+        // Register and memory semantics of ARMv5 doubleword and swap ops.
+        struct Buffer { uint32_t words[32]; };
+        auto rw = [](void *ctx, uint32_t a, uint32_t *v) {
+            if (a<ram || a>=ram+128 || (a&3)) return false;
+            *v=static_cast<Buffer*>(ctx)->words[(a-ram)/4]; return true;
+        };
+        auto ww = [](void *ctx, uint32_t a, uint32_t v) {
+            if (a<ram || a>=ram+128 || (a&3)) return false;
+            static_cast<Buffer*>(ctx)->words[(a-ram)/4]=v; return true;
+        };
+        auto rb = [](void *ctx, uint32_t a, uint8_t *v) {
+            if (a<ram || a>=ram+128) return false;
+            *v=reinterpret_cast<uint8_t*>(ctx)[a-ram]; return true;
+        };
+        auto wb = [](void *ctx, uint32_t a, uint8_t v) {
+            if (a<ram || a>=ram+128) return false;
+            reinterpret_cast<uint8_t*>(ctx)[a-ram]=v; return true;
+        };
+        const uint32_t memOps[] = {0xE1C200D8,0xE1C200F8,0xE1E200D8,0xE1E200F8,
+            0xE0C200D8,0xE0C200F8,0xE14200D8,0xE14200F8,
+            0xE18200D3,0xE18200F3,0xE1020093,0xE1420093};
+        for (uint32_t base : memOps)
+            for (unsigned trial=0;trial<60;++trial)
+            {
+                uint32_t op=(base&0x0FFFFFFFu)|((trial%15)<<28);
+                auto d=Arm9MemoryOps::decode(op);
+                assert(d.kind!=Arm9MemoryOps::NONE);
+                uint32_t regs[16]={}, cpsr=(rnd()&0xF8000000u)|0x1F;
+                regs[0]=rnd();regs[1]=rnd();regs[2]=ram+32;regs[3]=8;
+                CpuBackendAccess::writeCpsr(cpu,cpsr);
+                for(int i=0;i<15;++i) CpuBackendAccess::writeReg(cpu,i,regs[i]);
+                Buffer buf;
+                for(unsigned i=0;i<32;++i)
+                    core->memory.write<uint32_t>(0,ram+i*4,buf.words[i]=rnd());
+                core->memory.write<uint32_t>(0,pc,op);
+                CpuBackendAccess::branchTo(cpu,pc,false);
+                unsigned cycles=Arm9MemoryOps::execute(d,regs,cpsr,&buf,rw,ww,rb,wb);
+                assert(cycles && cpu.runOpcode()==static_cast<int>(cycles));
+                assert(CpuBackendAccess::readCpsr(cpu)==cpsr);
+                for(int i=0;i<15;++i) assert(CpuBackendAccess::readReg(cpu,i)==regs[i]);
+                for(unsigned i=0;i<32;++i) assert(core->memory.read<uint32_t>(0,ram+i*4)==buf.words[i]);
+            }
+
+        for (uint32_t opcode : {0xFA000003u,0xFB000003u,0xFAFFFFFEu,0xFBFFFFFEu})
+        {
+            CpuBackendAccess::writeCpsr(cpu,0x1Fu);
+            core->memory.write<uint32_t>(0,pc,opcode);
+            CpuBackendAccess::branchTo(cpu,pc,false);
+            assert(cpu.runOpcode()==3);
+            assert(CpuBackendAccess::isThumb(cpu));
+            assert(CpuBackendAccess::readReg(cpu,14)==pc+4);
+            assert(CpuBackendAccess::nextInstructionAddress(cpu)==Arm9Branch::blxTarget(opcode,pc));
+        }
+
+        // Actual hot loop: compare each deadline-bounded run with instruction
+        // stepping, checking the real copied data, flags, PC and writebacks.
+        const uint32_t ops[4]={0xE151000C,0xB8B00004,0xB8A10004,0xBAFFFFFB};
+        for(unsigned i=0;i<4;++i) core->memory.write<uint32_t>(0,pc+i*4,ops[i]);
+        auto loop=Arm9CopyLoop::decode(ops,4,pc);
+        assert(loop.valid);
+        for(unsigned budget=0;budget<=72;++budget)
+        {
+            uint32_t regs[16]={ram,ram+64,0}, cpsr=0x1F, nextPc=pc,cycles=0;
+            regs[12]=ram+64+5*4;
+            CpuBackendAccess::writeCpsr(cpu,cpsr);
+            for(int i=0;i<15;++i) CpuBackendAccess::writeReg(cpu,i,regs[i]);
+            CpuBackendAccess::branchTo(cpu,pc,false);
+            Buffer buf;
+            for(unsigned i=0;i<32;++i)
+                core->memory.write<uint32_t>(0,ram+i*4,buf.words[i]=rnd());
+            unsigned instructions=Arm9CopyLoop::run(loop,regs,cpsr,pc,nextPc,cycles,budget,16,
+                [&](uint32_t a,uint32_t *v){return rw(&buf,a,v);},
+                [&](uint32_t a,uint32_t v){return ww(&buf,a,v);},
+                [](uint32_t){return false;});
+            unsigned actualCycles=0;
+            for(unsigned i=0;i<instructions;++i) actualCycles+=cpu.runOpcode();
+            assert(actualCycles==cycles && CpuBackendAccess::readCpsr(cpu)==cpsr);
+            assert(CpuBackendAccess::nextInstructionAddress(cpu)==nextPc);
+            for(int i=0;i<15;++i) assert(CpuBackendAccess::readReg(cpu,i)==regs[i]);
+            for(unsigned i=0;i<32;++i) assert(core->memory.read<uint32_t>(0,ram+i*4)==buf.words[i]);
+        }
+#ifdef NOODS_PS2
+        // The hot game loop copies into OAM, not ordinary mapped RAM.
+        // Verify mirrored palette/OAM writes participate in rollback.
+        for (uint32_t region : {0x05000000u, 0x07000000u})
+        {
+            assert(core->memory.getDirectWritePage(0, region) == nullptr);
+            assert(core->memory.getArm9SmallRegion(region,4) ==
+                core->memory.getArm9SmallRegion(region+0x800,4));
+            assert(!core->memory.getArm9SmallRegion(region+0x7ff,4));
+            core->memory.write<uint32_t>(0,region+0x7fc,0xAABBCCDDu);
+            MemoryWriteJournal journal;
+            core->memory.beginWriteJournal(&journal, false);
+            core->memory.write<uint32_t>(0,region+0xffc,0x12345678u);
+            core->memory.write<uint16_t>(0,region+0x7fe,0x9999u);
+            core->memory.endWriteJournal(&journal);
+            assert(journal.count==2 && !journal.overflow);
+            assert(core->memory.read<uint32_t>(0,region+0x7fc)==0x99995678u);
+            core->memory.rollbackWriteJournal(journal);
+            assert(core->memory.read<uint32_t>(0,region+0xffc)==0xAABBCCDDu);
+        }
+        uint32_t regs[16]={ram,0x070003D0u,0}, cpsr=0x1F, next=pc, cycles=0;
+        regs[12]=regs[1]+20;
+        CpuBackendAccess::writeCpsr(cpu,cpsr);
+        for(int i=0;i<15;++i) CpuBackendAccess::writeReg(cpu,i,regs[i]);
+        CpuBackendAccess::branchTo(cpu,pc,false);
+        uint32_t copy[5];
+        for(unsigned i=0;i<5;++i) core->memory.write<uint32_t>(0,ram+i*4,copy[i]=rnd());
+        MemoryWriteJournal journal;
+        core->memory.beginWriteJournal(&journal,false);
+        for(unsigned i=0;i<24;++i) cycles+=cpu.runOpcode();
+        core->memory.endWriteJournal(&journal);
+        assert(journal.count==5 && cycles==44);
+        for(unsigned i=0;i<5;++i) assert(core->memory.read<uint32_t>(0,0x070003D0u+i*4)==copy[i]);
+        core->memory.rollbackWriteJournal(journal);
+#endif
+        std::puts("ARM9 opcode/loop differential: OK");
+    }
+
     Ctx runFrame(uint32_t quantum)
     {
         const std::string b9 = fixture(0x1000, true), b7 = fixture(0x4000, true), fw = fixture(0x40000, false);
@@ -159,6 +316,7 @@ namespace
 int main()
 {
     testPureFunction();
+    testArm9Instructions();
 
     Ctx base = runFrame(0);
     assert(!base.violation);
