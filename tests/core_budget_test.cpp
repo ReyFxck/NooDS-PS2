@@ -243,6 +243,22 @@ namespace
         }
         assert(!ArmPcOps::decode(0xE8FD8001u).kind); // SPSR/banked return
         assert(!ArmPcOps::decode(0xE8B48010u).kind); // base/list writeback collision
+        // High-register Thumb MOV from PC is unaligned PC+4, not ADR.
+        for (bool arm7 : {false,true})
+        {
+            auto &target=core->interpreter[arm7];
+            for (uint32_t address : {pc,pc+2})
+            {
+                Ps2Thumb::Decoded decoded;
+                assert(Ps2Thumb::decode(0x4678,address,&decoded));
+                core->memory.write<uint16_t>(arm7,address,0x4678);
+                CpuBackendAccess::writeCpsr(target,0x3Fu);
+                CpuBackendAccess::branchTo(target,address,true);
+                assert(target.runOpcode()==1);
+                assert(CpuBackendAccess::readReg(target,0)==decoded.target);
+                assert(CpuBackendAccess::nextInstructionAddress(target)==address+2);
+            }
+        }
         std::puts("ARM9/ARM7 PC-relative and terminal transfers: OK");
 
         // Compare the newly admitted direct-memory and system instructions

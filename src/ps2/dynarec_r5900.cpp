@@ -12,6 +12,7 @@
 #include "r5900_emitter.h"
 #include "r5900_alu_flags.h"
 #include "thumb_alu.h"
+#include "native_alu_trace.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -342,6 +343,31 @@ bool DynarecR5900::writeOverlapsCompiledCode(uint32_t address, uint8_t size)
     }
     DYNAREC_PROFILE(profile.activeCodeWriteProbes += probes);
     return false;
+}
+
+void DynarecR5900::retireWrittenCode(uint32_t address, uint8_t size)
+{
+    uint32_t remaining=size;
+    while(remaining)
+    {
+        uint32_t offset=address&0xFFFu;
+        uint32_t count=std::min<uint32_t>(4096-offset,remaining);
+        auto *page=memory->getDirectWritePageCached(targetCpuId!=0,address);
+        codePageIndex.visit(address>>12,reinterpret_cast<uintptr_t>(page),
+            static_cast<uint16_t>(offset),static_cast<uint16_t>(offset+count),
+            [&](uint32_t index) {
+                if(index>=blocks.size()) return;
+                auto &block=blocks[index];
+                if(block.mapGeneration!=mappedGeneration) return;
+                block.mapGeneration=0;
+                uint32_t key=block.guestPc|(block.thumb?1u:0u);
+                size_t slot=activeLookupSlot(key);
+                if(activeRejectedPc[slot]==key) activeRejectedKind[slot]=0;
+                DYNAREC_PROFILE(profile.activeSelectiveRetired++);
+            });
+        address+=count;
+        remaining-=count;
+    }
 }
 
 bool DynarecR5900::analyzeArmBlock(uint32_t pc, R5900BlockAnalysis *analysis,
@@ -4711,10 +4737,28 @@ size_t emitArmStateHelper(uint32_t opcode, uint32_t *code,
 }
 
 size_t emitArmPsrTransferInstruction(uint32_t opcode, uint32_t *code,
-    bool registerCycles, bool registerCpsr)
+    bool registerCycles, bool registerCpsr, uint8_t targetCpuId = 0)
 {
     Ps2ArmAlu::DecodedPsrTransfer decoded;
     if (!code || !Ps2ArmAlu::decodePsrTransfer(opcode, &decoded)) return 0;
+    if (!decoded.write)
+    {
+        size_t n = emitArmCycleAdd(1, code, registerCycles);
+        size_t skip = 0;
+        if (decoded.condition != 14)
+        {
+            n += emitArmCondition(decoded.condition, code + n, registerCpsr);
+            skip = n;
+            code[n++] = R5900::beq(R5900::R_T7, R5900::R_ZERO, 0);
+            code[n++] = R5900::nop();
+        }
+        if (!targetCpuId) n += emitArmCycleAdd(1, code + n, registerCycles);
+        int src = registerCpsr ? R5900::R_V1 : R5900::R_T2;
+        if (!registerCpsr) code[n++] = R5900::lw(src,64,R5900::R_A0);
+        code[n++] = R5900::sw(src,decoded.rd*4,R5900::R_A0);
+        if (skip) code[skip] = R5900::beq(R5900::R_T7,R5900::R_ZERO,n-skip-1);
+        return n;
+    }
     return emitArmStateHelper(opcode, code, registerCycles, registerCpsr,
         &applyArmPsrTransfer);
 }
@@ -4876,7 +4920,7 @@ size_t emitArmInstruction(uint32_t opcode, uint32_t pc, uint32_t *code,
     Ps2ArmAlu::DecodedPsrTransfer psrTransfer;
     if (Ps2ArmAlu::decodePsrTransfer(opcode, &psrTransfer))
         return emitArmPsrTransferInstruction(opcode, code,
-            registerCycles, registerCpsr);
+            registerCycles, registerCpsr, targetCpuId);
 
     Ps2ArmAlu::DecodedBranchExchange branchExchange;
     if (Ps2ArmAlu::decodeBranchExchange(opcode, &branchExchange))
@@ -5266,7 +5310,15 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     if (!code)
         return false;
 
+    NativeAluTrace::Plan nativePlan;
+    bool nativeAlu = count >= 2;
+    for (size_t i = 0; nativeAlu && i < count; ++i)
+        nativeAlu = NativeAluTrace::append(nativePlan, opcodes[i]);
     size_t words = 0;
+    if (nativeAlu)
+        words = NativeAluTrace::emit(nativePlan, guestPc, 4, code);
+    else
+    {
     if (registerCpsr)
         code[words++] = R5900::lw(R5900::R_V1, 64, R5900::R_A0);
 
@@ -5557,10 +5609,13 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
             static_cast<int16_t>(distance));
     }
 
+    }
+    if (!words) return false;
     cache.commitWords(words);
     cache.syncExecutable(code, code + words);
 
     R5900CompiledBlock block = {};
+    block.nativeAlu = nativeAlu;
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 4);
     block.mapGeneration = mappedGeneration;
@@ -6027,7 +6082,15 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     if (!code)
         return false;
 
+    NativeAluTrace::Plan nativePlan;
+    bool nativeAlu = count >= 2;
+    for (size_t i = 0; nativeAlu && i < count; ++i)
+        nativeAlu = NativeAluTrace::appendThumb(nativePlan, opcodes[i], guestPc + i * 2);
     size_t words = 0;
+    if (nativeAlu)
+        words = NativeAluTrace::emit(nativePlan, guestPc, 2, code);
+    else
+    {
     // The initial subset either writes NZCV or branches on it, so keep the
     // live CPSR resident exactly like an ARM flag-dependent block.
     code[words++] = R5900::lw(R5900::R_V1, 64, R5900::R_A0);
@@ -6363,10 +6426,13 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     code[words++] = R5900::jr(R5900::R_RA);
     code[words++] = R5900::nop();
 
+    }
+    if (!words) return false;
     cache.commitWords(words);
     cache.syncExecutable(code, code + words);
 
     R5900CompiledBlock block = {};
+    block.nativeAlu = nativeAlu;
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 2);
     block.mapGeneration = mappedGeneration;
@@ -6944,7 +7010,7 @@ bool DynarecR5900::runArmAluSelfTest()
             if (registerCpsr)
                 code[words++] = R5900::lw(R5900::R_V1, 64, R5900::R_A0);
             size_t bodyWords = emitArmPsrTransferInstruction(
-                cases[i].opcode, code + words, registerCycles, registerCpsr);
+                cases[i].opcode, code + words, registerCycles, registerCpsr, cases[i].cpuId);
             if (!bodyWords)
                 return false;
             words += bodyWords;
@@ -11533,6 +11599,140 @@ bool usefulActiveGuestBlock(const R5900CompiledBlock *block)
 }
 }
 
+// Guarded native fusion: both constituent blocks have passed their live
+// differential gate and their actual instruction bytes were checked before
+// entering the leaf. No guest-visible event or memory write can occur inside.
+int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *block,
+    uint32_t budget, uint32_t *guestInstructions)
+{
+    if (!block || !block->nativeAlu || !block->activeReady) return 0;
+    const unsigned stride = block->thumb ? 2u : 4u;
+    R5900NativeVariant *variant = nullptr;
+    R5900CompiledBlock *next = nullptr;
+    unsigned count = block->guestInstructions;
+    unsigned firstCount = count;
+    if (budget < count)
+    {
+        if (budget < 2 || count <= 2) return 0;
+        const unsigned half = count / 2;
+        const unsigned slot = half > 2 && budget >= half ? 1 : 0;
+        firstCount = count = slot ? half : 2;
+        variant = &block->nativePrefixes[slot];
+    }
+    else
+    {
+        if (budget - count < 2) return 0;
+        next = findMutableBlock(block->guestEndPc, block->thumb);
+        if (!next || !next->activeReady || !next->nativeAlu ||
+            (targetCpuId && !next->arm7TimingSafe) ||
+            !compileThrottle.canRetry(next->guestPc | (next->thumb ? 1u : 0u)) ||
+            next->guestInstructions > budget - count ||
+            count + next->guestInstructions > NativeAluTrace::MAX_OPS ||
+            !blockCodeMatches(next)) return 0;
+        count += next->guestInstructions;
+        variant = &block->nativeTrace;
+    }
+    uint32_t *successor = next ? next->hostCode : nullptr;
+    if (variant->rejected && variant->count == count && variant->successor == successor)
+        return 0;
+    if (!variant->code || variant->count != count || variant->successor != successor)
+    {
+        if (!compileThrottle.acquire()) return 0;
+        NativeAluTrace::Plan plan;
+        auto append = [&](const R5900CompiledBlock *candidate, unsigned limit)
+        {
+            for(unsigned i=0;i<limit;++i)
+            {
+                if(candidate->thumb)
+                {
+                    uint16_t op;
+                    std::memcpy(&op,candidate->codeOpcodes+i*2,2);
+                    if(!NativeAluTrace::appendThumb(plan,op,candidate->guestPc+i*2)) return false;
+                }
+                else
+                {
+                    uint32_t op;
+                    std::memcpy(&op,candidate->codeOpcodes+i*4,4);
+                    if(!NativeAluTrace::append(plan,op)) return false;
+                }
+            }
+            return true;
+        };
+        if (!append(block,firstCount) || (next && !append(next,next->guestInstructions)))
+        {
+            *variant=R5900NativeVariant();
+            variant->successor=successor; variant->count=count; variant->rejected=true;
+            return 0;
+        }
+        uint32_t *code = cache.reserveWords(NativeAluTrace::MAX_WORDS);
+        if (!code) return 0;
+        unsigned words = NativeAluTrace::emit(plan,block->guestPc,stride,code);
+        if (!words) return 0;
+        cache.commitWords(words);
+        cache.syncExecutable(code,code+words);
+        // Extra on-target differential check for the exact fused/prefix
+        // sequence, before it is admitted to the live dispatch path.
+        ArmAluState check = {};
+        uint32_t expected[16];
+        for (unsigned r=0;r<16;++r)
+            check.r[r]=expected[r]=CpuBackendAccess::readReg(cpu,r);
+        check.cpsr=CpuBackendAccess::readCpsr(cpu);
+        uint32_t flags=check.cpsr;
+        bool valid=true;
+        for(unsigned i=0;i<plan.count;++i)
+            valid &= Ps2ArmAlu::execute(plan.encoded[i],expected,&flags);
+        reinterpret_cast<void (*)(ArmAluState*)>(code)(&check);
+        valid &= check.cycles==count && check.guestExecuted==count &&
+            check.nextPc==block->guestPc+count*stride && check.cpsr==flags &&
+            !std::memcmp(check.r,expected,sizeof(expected));
+        if (!valid)
+        {
+            *variant=R5900NativeVariant();
+            variant->successor=successor; variant->count=count; variant->rejected=true;
+            DYNAREC_PROFILE(profile.activeVerifyFallbacks++);
+            return 0;
+        }
+        variant->rejected=false;
+        variant->code=code; variant->successor=successor;
+        variant->inputs=plan.inputs; variant->writes=plan.writes;
+        variant->count=count;
+        DYNAREC_PROFILE(profile.activeNativeVariants++);
+    }
+    ArmAluState state;
+    uint32_t liveCpsr=CpuBackendAccess::readCpsr(cpu);
+    uint16_t inputs=variant->inputs;
+    while(inputs)
+    {
+        unsigned reg=__builtin_ctz(static_cast<unsigned>(inputs));
+        state.r[reg]=CpuBackendAccess::readReg(cpu,reg);
+        inputs &= inputs-1;
+    }
+    state.cycles=state.guestExecuted=0;
+    state.nextPc=0;
+    reinterpret_cast<void (*)(ArmAluState*)>(variant->code)(&state);
+    if (state.cycles!=count || state.guestExecuted!=count ||
+        state.nextPc!=block->guestPc+count*stride) return 0;
+    uint8_t regs[15], n=0;
+    uint16_t writes=variant->writes;
+    while(writes)
+    {
+        unsigned reg=__builtin_ctz(static_cast<unsigned>(writes));
+        regs[n++]=reg;
+        writes &= writes-1;
+    }
+    if(!CpuBackendAccess::commitBlockStateSparse(cpu,state.r,regs,n,liveCpsr,state.nextPc))
+        return 0;
+    if(guestInstructions) *guestInstructions=count;
+    DYNAREC_PROFILE(profile.activeExecutions += next ? 2 : 1;
+        profile.activeGuestInstructions += count;
+        profile.activeCycles += count;
+        if (next) { profile.activeNativeTraces++; profile.activeInternalChainBlocks++; }
+        else profile.activeNativePrefixes++;
+        if (block->thumb) { profile.activeThumbExecutions += next ? 2 : 1;
+            profile.activeThumbGuestInstructions += count; profile.activeThumbCycles += count; });
+    return static_cast<int>(count);
+}
+
 int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     uint32_t cycleBudget, uint32_t *guestInstructions)
 {
@@ -11636,13 +11836,19 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
 
     if (!block->activeReady && !entryMatches(block)) return 0;
 
+    if (block->activeReady && block->nativeAlu)
+    {
+        int native = runNativeAluVariant(cpu, block, cycleBudget, guestInstructions);
+        if (native > 0) return native;
+    }
+
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
         : block->guestInstructions;
-    if (minimumCycles > cycleBudget)
+    if (minimumCycles > cycleBudget && (!block->nativeAlu || block->activeReady))
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
-        return -static_cast<int>(minimumCycles);
+        return -static_cast<int>(block->nativeAlu && block->activeReady ? 2u : minimumCycles);
     }
 
     if (!block->activeReady)
@@ -11683,6 +11889,11 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         }
 
         block->activeReady = true;
+        if (block->nativeAlu && minimumCycles > cycleBudget)
+        {
+            int native=runNativeAluVariant(cpu,block,cycleBudget,guestInstructions);
+            return native>0?native:-2;
+        }
     }
 
     // Keep guest state resident across a short chain of already-verified
@@ -12227,14 +12438,20 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // cannot fit before the next ARM7/task deadline. The Core learns this
     // value from the negative return and avoids subsequent backend calls in
     // equally short slots.
+    if (block->activeReady && block->nativeAlu)
+    {
+        int native = runNativeAluVariant(cpu, block, cycleBudget, guestInstructions);
+        if (native > 0) return native;
+    }
+
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
         : block->guestInstructions;
     if (block->pollLoop.valid || block->copyLoop.valid) minimumCycles = 2;
-    if (minimumCycles > cycleBudget)
+    if (minimumCycles > cycleBudget && (!block->nativeAlu || block->activeReady))
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
-        return -static_cast<int>(minimumCycles);
+        return -static_cast<int>(block->nativeAlu && block->activeReady ? 2u : minimumCycles);
     }
 
     if (!block->activeReady)
@@ -12277,6 +12494,11 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         }
 
         block->activeReady = true;
+        if (block->nativeAlu && minimumCycles > cycleBudget)
+        {
+            int native=runNativeAluVariant(cpu,block,cycleBudget,guestInstructions);
+            return native>0?native:-2;
+        }
     }
 
     // Initialize only the first block's live registers. When an already-safe
@@ -12604,7 +12826,10 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     if (invalidatesCompiledCode)
     {
         DYNAREC_PROFILE(profile.activeCodeWriteInvalidations++);
-        reset();
+        // The already committed journal identifies exact guest and mirrored
+        // physical code intervals. Only those blocks need to be retired.
+        for (uint32_t i=0;i<state.writeCount;++i)
+            retireWrittenCode(state.writes[i].address,state.writes[i].size);
     }
     return committedCycles;
 }

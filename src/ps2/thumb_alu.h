@@ -242,6 +242,16 @@ namespace Ps2Thumb
                 return true;
             }
 
+            if (rd != 15u && rs == 15u && op == 2u)
+            {
+                // High-register MOV reads the architectural Thumb PC+4
+                // without the word alignment used by ADR.
+                out->kind = ADDRESS_ADD;
+                out->rd = rd;
+                out->target = pc + 4u;
+                out->writeMask = static_cast<uint16_t>(1u << rd);
+                return true;
+            }
             if (rd == 15u || rs == 15u)
                 return false;
 

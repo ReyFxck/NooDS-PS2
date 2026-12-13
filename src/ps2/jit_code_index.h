@@ -79,6 +79,16 @@ public:
         return query(guestPage, false, begin, end, live, probes) ||
             (physicalPage && query(physicalPage, true, begin, end, live, probes));
     }
+    // Visit every overlapping entry, not just the first one. The visitor
+    // can retire metadata immediately; physical+guest duplicates are safe.
+    template<class Visit>
+    void visit(uint32_t guestPage, uintptr_t physicalPage, uint16_t begin,
+        uint16_t end, Visit visitor) const
+    {
+        if (begin >= end || end > 4096) return;
+        visitKey(guestPage,false,begin,end,visitor);
+        if (physicalPage) visitKey(physicalPage,true,begin,end,visitor);
+    }
 private:
     static constexpr size_t SLOTS = 2048;
     struct Entry
@@ -109,6 +119,18 @@ private:
         size_t h = slot(key, physical);
         entries.push_back({key, block, heads[h], begin, end, physical});
         heads[h] = static_cast<uint32_t>(entries.size());
+    }
+    template<class Visit>
+    void visitKey(uintptr_t key, bool physical, uint16_t begin,
+        uint16_t end, Visit visitor) const
+    {
+        for (uint32_t link=heads[slot(key,physical)];link;)
+        {
+            const Entry &e=entries[link-1];
+            if(e.key==key && e.physical==physical && begin<e.end && end>e.begin)
+                visitor(e.block);
+            link=e.next;
+        }
     }
     template<class Live>
     bool query(uintptr_t key, bool physical, uint16_t begin, uint16_t end,

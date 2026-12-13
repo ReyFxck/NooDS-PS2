@@ -8,6 +8,7 @@
 #include "../src/ps2/arm9_dsp.h"
 #include "../src/ps2/jit_compile_throttle.h"
 #include "../src/ps2/jit_code_index.h"
+#include "../src/ps2/native_alu_trace.h"
 
 namespace
 {
@@ -99,8 +100,110 @@ void expectResult(uint32_t opcode, uint8_t rd, uint32_t expected,
 }
 }
 
+// Execute the emitted R5900 leaf in a portable 32-bit architectural
+// simulator. Its final JR delay slot is included in the word stream.
+static void executeNativeLeaf(const uint32_t *code, unsigned words, uint32_t *state)
+{
+    uint32_t r[32]={};
+    for(unsigned i=0;i<words;++i)
+    {
+        uint32_t w=code[i];
+        unsigned op=w>>26, rs=(w>>21)&31, rt=(w>>16)&31, rd=(w>>11)&31;
+        unsigned sh=(w>>6)&31, fn=w&63;
+        uint16_t imm=w; int16_t si=imm;
+        switch(op)
+        {
+            case 0:
+                switch(fn)
+                {
+                    case 0: r[rd]=r[rt]<<sh;break;
+                    case 2: r[rd]=r[rt]>>sh;break;
+                    case 3: r[rd]=static_cast<int32_t>(r[rt])>>sh;break;
+                    case 8: assert(i+2==words && rs==31);break;
+                    case 0x21:r[rd]=r[rs]+r[rt];break;
+                    case 0x23:r[rd]=r[rs]-r[rt];break;
+                    case 0x24:r[rd]=r[rs]&r[rt];break;
+                    case 0x25:r[rd]=r[rs]|r[rt];break;
+                    case 0x26:r[rd]=r[rs]^r[rt];break;
+                    case 0x27:r[rd]=~(r[rs]|r[rt]);break;
+                    default:assert(false);
+                }break;
+            case 9:r[rt]=r[rs]+si;break;
+            case 12:r[rt]=r[rs]&imm;break;
+            case 13:r[rt]=r[rs]|imm;break;
+            case 14:r[rt]=r[rs]^imm;break;
+            case 15:r[rt]=static_cast<uint32_t>(imm)<<16;break;
+            case 0x23:assert(rs==4 && si>=0 && si<=100 && !(si&3));r[rt]=state[si/4];break;
+            case 0x2B:assert(rs==4 && si>=0 && si<=100 && !(si&3));state[si/4]=r[rt];break;
+            default:assert(false);
+        }
+        r[0]=0;
+    }
+}
+
 int main()
 {
+    // Differential checks of actual generated host words: full, short and
+    // fused pure-ALU traces; random shifts/immediates and register aliases.
+    for(unsigned trial=0;trial<10000;++trial)
+    {
+        NativeAluTrace::Plan p;
+        const unsigned count=2+nextRandom()%31;
+        const unsigned registers=2+nextRandom()%9;
+        const unsigned ops[]={0,1,2,3,4,12,13,14,15};
+        for(unsigned j=0;j<count;++j)
+        {
+            unsigned operation=ops[nextRandom()%9];
+            unsigned rn=nextRandom()%registers, rd=nextRandom()%registers, rm=nextRandom()%registers;
+            uint32_t op=0xE0000000u|(operation<<21)|(rn<<16)|(rd<<12);
+            if(operation==13 || operation==15) op&=~(15u<<16);
+            if(nextRandom()&1) op|=0x02000000u|(nextRandom()&0xFFFu);
+            else
+            {
+                unsigned kind=nextRandom()%4, shift=nextRandom()%32;
+                if(kind==3 && !shift) shift=1;
+                op|=rm|(kind<<5)|(shift<<7);
+            }
+            assert(NativeAluTrace::append(p,op));
+        }
+        for(unsigned mode=0;mode<2;++mode)
+        {
+            uint32_t state[26]={}, expected[16], flags=nextRandom();
+            for(unsigned r=0;r<16;++r) state[r]=expected[r]=nextRandom();
+            state[16]=flags;
+            for(unsigned j=0;j<count;++j) assert(Ps2ArmAlu::execute(p.encoded[j],expected,&flags));
+            uint32_t code[NativeAluTrace::MAX_WORDS];
+            unsigned stride=mode?2:4;
+            unsigned n=NativeAluTrace::emit(p,0x02000102,stride,code);
+            assert(n && n<=NativeAluTrace::MAX_WORDS);
+            executeNativeLeaf(code,n,state);
+            assert(!std::memcmp(state,expected,sizeof(expected)));
+            assert(state[16]==flags && state[17]==0x02000102+count*stride &&
+                state[21]==count && state[25]==count);
+        }
+    }
+    {
+        NativeAluTrace::Plan p;
+        assert(!NativeAluTrace::append(p,0xE2900001)); // ADDS sets flags
+        assert(!NativeAluTrace::append(p,0xE2A00001)); // ADC reads carry
+        assert(!NativeAluTrace::append(p,0xE1A00061)); // RRX reads carry
+        assert(NativeAluTrace::appendThumb(p,0x4680,0x1000)); // MOV r8,r0
+        assert(NativeAluTrace::appendThumb(p,0x4641,0x1002)); // MOV r1,r8
+        assert(p.count==2 && p.inputs==1 && p.writes==0x102);
+    }
+    {
+        JitCodePageIndex index;
+        index.add(1,0x1010,0,10,0);
+        index.add(2,0x1010,5,15,1);
+        index.add(3,0x2010,0,10,2);
+        unsigned hits=0;
+        index.visit(1,0x1010,7,8,[&](uint32_t id){hits|=1u<<id;});
+        assert(hits==3); // both aliases, not unrelated page
+        hits=0;
+        index.visit(3,0x2010,10,12,[&](uint32_t id){hits|=1u<<id;});
+        assert(hits==0);
+    }
+
     {
         JitBlockDirectory directory;
         for (uint32_t i = 0; i < 2048; ++i)

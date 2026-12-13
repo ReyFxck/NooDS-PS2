@@ -257,7 +257,9 @@ int main()
     // admits them live only after journal differential verification; ARM7
     // compilation still blocks stores at the CPU-specific gate.
     Ps2Thumb::Decoded d;
-    assert(!Ps2Thumb::decode(0x46F8u, 0x1000u, &d)); // MOV pc,r15/PC write
+    assert(Ps2Thumb::decode(0x4678u, 0x1002u, &d));
+    assert(d.kind == Ps2Thumb::ADDRESS_ADD && d.rd == 0 && d.target == 0x1006u);
+    assert(!Ps2Thumb::decode(0x46FFu, 0x1000u, &d)); // MOV pc,r15/PC write
 
     assert(Ps2Thumb::decode(0xB500u, 0x1000u, &d)); // PUSH {lr}
     assert(d.kind == Ps2Thumb::ARM_STORE);

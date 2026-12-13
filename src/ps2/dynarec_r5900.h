@@ -82,6 +82,10 @@ struct R5900DynarecProfile
     uint64_t activeSelfLoopReuses = 0;
     uint64_t activeCodeChainStops = 0;
     uint64_t activeCopyPrefixes = 0;
+    uint64_t activeNativeTraces = 0;
+    uint64_t activeNativePrefixes = 0;
+    uint64_t activeNativeVariants = 0;
+    uint64_t activeSelectiveRetired = 0;
     uint64_t longMultiplyRejects = 0;
     uint64_t signedLoadRejects = 0;
 
@@ -130,6 +134,15 @@ struct R5900DynarecProfile
 class Memory;
 class Interpreter;
 
+struct R5900NativeVariant
+{
+    uint32_t *code = nullptr;
+    uint32_t *successor = nullptr;
+    uint16_t inputs = 0, writes = 0;
+    uint8_t count = 0;
+    bool rejected = false;
+};
+
 struct R5900CompiledBlock
 {
     uint32_t guestPc = 0;
@@ -165,6 +178,9 @@ struct R5900CompiledBlock
     bool differentialVerified = false;
     bool activeReady = false;
     bool usesVramMap = false;
+    bool nativeAlu = false;
+    R5900NativeVariant nativePrefixes[2];
+    R5900NativeVariant nativeTrace;
 
     uint32_t *hostCode = nullptr;
     uint32_t hostWords = 0;
@@ -310,6 +326,9 @@ class DynarecR5900
         bool blockCodeMatches(const R5900CompiledBlock *candidate) const;
         void rememberCompiledCodePages(const R5900CompiledBlock &block);
         bool writeOverlapsCompiledCode(uint32_t address, uint8_t size);
+        void retireWrittenCode(uint32_t address, uint8_t size);
+        int runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *block,
+            uint32_t budget, uint32_t *guestInstructions);
         bool emitArmAluBlock(uint32_t opcode, uint32_t **entry, uint8_t *rd);
         bool emitArmAluSequence(const uint32_t *opcodes, size_t count,
             uint32_t guestPc, uint32_t **entry, uint32_t *hostWords);
