@@ -32,6 +32,7 @@
 #include "../src/ps2/arm9_branch.h"
 #include "../src/ps2/arm9_copy_loop.h"
 #include "../src/ps2/arm9_poll_loop.h"
+#include "../src/ps2/counter_loop.h"
 #include "../src/ps2/arm_pc_ops.h"
 #include "../src/ps2/arm_extra_mem.h"
 #include "../src/ps2/arm_system_ops.h"
@@ -366,15 +367,15 @@ namespace
         assert(!ArmSystemOps::decode(0xEE010F10u).kind); // CP15 control write
         std::puts("ARM9/ARM7 extra memory and system operations: OK");
         // Replay the precise LDRH/ANDS/BNE loop that dominates the game log.
-        for (bool testOnly : {false, true})
-        for (bool branchOnZero : {false, true})
+        for (uint32_t alu : {0xE1120000u,0xE0122000u,0xE3120001u,0xE3520000u,0xE3320000u,0xE3720001u})
+        for (unsigned condition : {0u,1u,2u,3u,4u,5u,10u,11u})
         {
         const uint32_t pollOps[] = {0xE1D123B6u,
-            testOnly ? 0xE1120000u : 0xE0122000u,
-            branchOnZero ? 0x0AFFFFFCu : 0x1AFFFFFCu};
+            alu,
+            0x0AFFFFFCu | (condition << 28)};
         const auto poll = Arm9PollLoop::decode(pollOps, 3, pc);
         assert(poll.valid);
-        for (unsigned trial = 0; trial < 1000; ++trial)
+        for (unsigned trial = 0; trial < 240; ++trial)
         {
             uint32_t regs[16] = {};
             for (unsigned i = 0; i < 15; ++i) regs[i] = rnd();
@@ -409,6 +410,36 @@ namespace
         assert(flags == 0x1F && nextPoll == pc && !pollCycles);
         }
         std::puts("ARM9 polling loop differential: OK");
+        for (bool arm7 : {false,true})
+        for (bool thumb : {false,true})
+        for (bool add : {false,true})
+        for (unsigned trial=0;trial<300;++trial)
+        {
+            auto &targetCpu=core->interpreter[arm7];
+            uint32_t ops[]={add?0xE2900001u:0xE2500001u,0x1AFFFFFDu};
+            uint16_t top[]={static_cast<uint16_t>(add?0x3001:0x3801),0xD1FD};
+            auto loop=thumb?CounterLoop::decode(top,2,pc):CounterLoop::decode(ops,2,pc);
+            assert(loop.valid);
+            if(thumb)
+                for(unsigned i=0;i<2;++i) core->memory.write<uint16_t>(arm7,pc+i*2,top[i]);
+            else
+                for(unsigned i=0;i<2;++i) core->memory.write<uint32_t>(arm7,pc+i*4,ops[i]);
+            uint32_t regs[16]={}, flags=(rnd()&0xF8000000u)|0x1Fu|(thumb?0x20:0);
+            regs[0]=trial%3==0?trial%17:trial%3==1?0u-(trial%17):rnd();
+            CpuBackendAccess::writeCpsr(targetCpu,flags);
+            CpuBackendAccess::writeReg(targetCpu,0,regs[0]);
+            CpuBackendAccess::branchTo(targetCpu,pc,thumb);
+            uint32_t next=pc,cycles=0,budget=2+trial%257;
+            unsigned guest=CounterLoop::run(loop,regs,flags,pc,next,cycles,budget);
+            unsigned actual=0;
+            for(unsigned i=0;i<guest;++i) actual+=targetCpu.runOpcode();
+            assert(cycles==actual && cycles<=budget);
+            assert(flags==CpuBackendAccess::readCpsr(targetCpu));
+            assert(regs[0]==CpuBackendAccess::readReg(targetCpu,0));
+            assert(next==CpuBackendAccess::nextInstructionAddress(targetCpu));
+        }
+        std::puts("ARM9/ARM7 ARM/Thumb counted loop differential: OK");
+
 
         for (bool arm7 : {false, true})
         {

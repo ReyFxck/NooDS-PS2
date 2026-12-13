@@ -171,7 +171,7 @@ void Gpu2D::drawGbaScanline(int line)
     textBlendFast = false;
     textCoveredPixels = 0;
     windowMaskReady = false;
-    windowAllMask = 0x3F;
+    windowAllMask = windowAnyMask = 0x3F;
     const int bgMosaicSize = ((mosaic >> 4) & 0xFu) + 1;
     const int bgMosaicLine =
         (bgMosaicSize > 1) ? (line - (line % bgMosaicSize)) : line;
@@ -357,7 +357,7 @@ void Gpu2D::drawScanline(int line)
     textBlendFast = false;
     textCoveredPixels = 0;
     windowMaskReady = false;
-    windowAllMask = 0x3F;
+    windowAllMask = windowAnyMask = 0x3F;
     // Mode 0 in ordered rendering has no consumer of BG priorities
     // after the ordered text pass. OBJ is still rendered first and its
     // priority is retained until a BG replaces it.
@@ -986,7 +986,7 @@ FORCE_INLINE void Gpu2D::buildWindowMask(int line)
 {
     if (!(dispCnt & 0x0000E000u))
     {
-        windowAllMask = 0x3F;
+        windowAllMask = windowAnyMask = 0x3F;
         windowMaskReady = true;
         return;
     }
@@ -1002,7 +1002,14 @@ FORCE_INLINE void Gpu2D::buildWindowMask(int line)
     const uint8_t outsideMask = static_cast<uint8_t>(winOut);
     const uint32_t *frameLine = &framebuffer[line * 256];
 
-    uint8_t allMask = 0x3F;
+    if (!win0Y && !win1Y && !objWindow)
+    {
+        std::memset(windowMask, outsideMask, sizeof(windowMask));
+        windowAllMask = windowAnyMask = outsideMask & 0x3F;
+        windowMaskReady = true;
+        return;
+    }
+    uint8_t allMask = 0x3F, anyMask = 0;
     for (int x = 0; x < 256; x++)
     {
         uint8_t mask;
@@ -1017,8 +1024,10 @@ FORCE_INLINE void Gpu2D::buildWindowMask(int line)
 
         windowMask[x] = mask;
         allMask &= mask;
+        anyMask |= mask;
     }
     windowAllMask = allMask;
+    windowAnyMask = anyMask;
     windowMaskReady = true;
 }
 
@@ -1122,6 +1131,7 @@ void Gpu2D::drawObjPixel(int line, int x, uint32_t pixel, int8_t priority)
 
 void Gpu2D::drawText(int bg, int line, int mosaicLine)
 {
+    if (windowMaskReady && !(windowAnyMask & BIT(bg))) return;
     if (textTopOnly)
         drawTextOrdered<true, true>(bg, line, mosaicLine);
     else if (textBlendFast)

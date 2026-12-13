@@ -9,6 +9,7 @@
 #include "../src/ps2/jit_compile_throttle.h"
 #include "../src/ps2/jit_code_index.h"
 #include "../src/ps2/native_alu_trace.h"
+#include "../src/ps2/counter_loop.h"
 
 namespace
 {
@@ -143,6 +144,46 @@ static void executeNativeLeaf(const uint32_t *code, unsigned words, uint32_t *st
 
 int main()
 {
+    // Compare fast loop execution against instruction-by-instruction ARM
+    // semantics, including deadline prefixes and signed/unsigned wraparound.
+    for (unsigned mode=0;mode<2;++mode)
+    for (uint32_t op : {0xE2500001u,0xE2900001u,0xE3500000u,0xE3100001u})
+    for (uint32_t initial : {0u,1u,2u,3u,255u,0x7fffffffu,0x80000000u,0xffffffffu})
+    for (unsigned budget=2;budget<1100;budget+=7)
+    {
+        uint32_t pc=0x02000000u, stride=mode?2:4;
+        auto loop=CounterLoop::decodeAlu(op,1,stride);
+        assert(loop.valid);
+        uint32_t r[16]={initial}, ref[16]={initial}, cpsr=0xA000001Fu, flags=cpsr;
+        unsigned cycles=0, guest=0, refCycles=0, refGuest=0;
+        uint32_t next=pc, refNext=pc;
+        guest=CounterLoop::run(loop,r,cpsr,pc,next,cycles,budget);
+        assert(cycles<=budget && guest<=512 && guest>0);
+        while(refCycles<cycles)
+        {
+            if(refNext==pc)
+            {
+                assert(Ps2ArmAlu::execute(op,ref,&flags));
+                refNext+=stride; ++refCycles;
+            }
+            else
+            {
+                bool taken=Ps2ArmAlu::conditionPassed(1,flags);
+                refCycles+=taken?3:1; refNext=taken?pc:pc+2*stride;
+            }
+            ++refGuest;
+        }
+        assert(refCycles==cycles && refGuest==guest && next==refNext &&
+            cpsr==flags && !std::memcmp(r,ref,sizeof(r)));
+    }
+    {
+        uint32_t ops[]={0xE2500001,0x1AFFFFFD};
+        uint16_t thumb[]={0x3801,0xD1FD};
+        assert(CounterLoop::decode(ops,2,0x2000000).valid);
+        assert(CounterLoop::decode(thumb,2,0x2000000).valid);
+        ops[1]=0x1BFFFFFD; // BL is not side-effect free.
+        assert(!CounterLoop::decode(ops,2,0x2000000).valid);
+    }
     // Differential checks of actual generated host words: full, short and
     // fused pure-ALU traces; random shifts/immediates and register aliases.
     for(unsigned trial=0;trial<10000;++trial)
@@ -150,10 +191,10 @@ int main()
         NativeAluTrace::Plan p;
         const unsigned count=2+nextRandom()%31;
         const unsigned registers=2+nextRandom()%9;
-        const unsigned ops[]={0,1,2,3,4,12,13,14,15};
+        const unsigned ops[]={0,1,2,3,4,5,6,7,12,13,14,15};
         for(unsigned j=0;j<count;++j)
         {
-            unsigned operation=ops[nextRandom()%9];
+            unsigned operation=ops[nextRandom()%12];
             unsigned rn=nextRandom()%registers, rd=nextRandom()%registers, rm=nextRandom()%registers;
             uint32_t op=0xE0000000u|(operation<<21)|(rn<<16)|(rd<<12);
             if(operation==13 || operation==15) op&=~(15u<<16);
@@ -161,7 +202,6 @@ int main()
             else
             {
                 unsigned kind=nextRandom()%4, shift=nextRandom()%32;
-                if(kind==3 && !shift) shift=1;
                 op|=rm|(kind<<5)|(shift<<7);
             }
             assert(NativeAluTrace::append(p,op));
@@ -185,8 +225,10 @@ int main()
     {
         NativeAluTrace::Plan p;
         assert(!NativeAluTrace::append(p,0xE2900001)); // ADDS sets flags
-        assert(!NativeAluTrace::append(p,0xE2A00001)); // ADC reads carry
-        assert(!NativeAluTrace::append(p,0xE1A00061)); // RRX reads carry
+        NativeAluTrace::Plan carry;
+        assert(NativeAluTrace::append(carry,0xE2A00001)); // ADC reads carry
+        assert(NativeAluTrace::append(carry,0xE1A00061)); // RRX reads carry
+        assert(carry.readsCarry);
         assert(NativeAluTrace::appendThumb(p,0x4680,0x1000)); // MOV r8,r0
         assert(NativeAluTrace::appendThumb(p,0x4641,0x1002)); // MOV r1,r8
         assert(p.count==2 && p.inputs==1 && p.writes==0x102);

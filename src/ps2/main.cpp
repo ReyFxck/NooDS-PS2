@@ -2103,6 +2103,8 @@ int main(int argc, char **argv)
             uint64_t gpu3dCalls = 0;
             uint32_t arm9Pc = 0;
             uint32_t arm7Pc = 0;
+            uint32_t arm9Op[2] = {}, arm7Op[2] = {};
+            bool arm9Thumb = false, arm7Thumb = false;
             uint32_t dispCntA = 0;
             uint32_t dispCntB = 0;
             uint16_t bldCntA = 0;
@@ -2192,6 +2194,13 @@ int main(int argc, char **argv)
                 sample.arm7Pc =
                     CpuBackendAccess::nextInstructionAddress(
                         core->interpreter[1]);
+                for (int slot=0;slot<2;++slot)
+                {
+                    sample.arm9Op[slot]=CpuBackendAccess::pipelineOpcode(core->interpreter[0],slot);
+                    sample.arm7Op[slot]=CpuBackendAccess::pipelineOpcode(core->interpreter[1],slot);
+                }
+                sample.arm9Thumb=CpuBackendAccess::isThumb(core->interpreter[0]);
+                sample.arm7Thumb=CpuBackendAccess::isThumb(core->interpreter[1]);
                 sample.dispCntA = core->gpu2D[0].readDispCnt();
                 sample.dispCntB = core->gpu2D[1].readDispCnt();
                 sample.bldCntA = core->gpu2D[0].readBldCnt();
@@ -2643,13 +2652,15 @@ int main(int argc, char **argv)
                         if (!slow.coreTicks) continue;
                         appendReport("hitch scope=%s rank=%d frame=%d coreMs=%.2f jitMs=%.2f romMs=%.2f gpuMs=%.2f "
                             "compiles=%llu resets=%llu timeDefers=%llu arm9Instr=%llu arm7Instr=%llu "
-                            "arm9Pc=%08lX arm7Pc=%08lX\n", rank < 3 ? "session" : "window", rank % 3 + 1, slow.frame,
+                            "arm9Pc=%08lX arm7Pc=%08lX arm9Thumb=%u arm9Op=%08lX/%08lX arm7Thumb=%u arm7Op=%08lX/%08lX\n", rank < 3 ? "session" : "window", rank % 3 + 1, slow.frame,
                             ticksToMs(slow.coreTicks), ticksToMs(slow.jitTicks),
                             ticksToMs(slow.romTicks), ticksToMs(slow.gpuTicks),
                             (unsigned long long)slow.jitCompiles, (unsigned long long)slow.jitResets,
                             (unsigned long long)slow.jitTimeDefers, (unsigned long long)slow.arm9Instr,
                             (unsigned long long)slow.arm7Instr, (unsigned long)slow.arm9Pc,
-                            (unsigned long)slow.arm7Pc);
+                            (unsigned long)slow.arm7Pc,
+                            (unsigned)slow.arm9Thumb,(unsigned long)slow.arm9Op[0],(unsigned long)slow.arm9Op[1],
+                            (unsigned)slow.arm7Thumb,(unsigned long)slow.arm7Op[0],(unsigned long)slow.arm7Op[1]);
                     }
 #endif
                     // Include the actual fallback reasons even when guest stdout
@@ -2668,6 +2679,7 @@ int main(int argc, char **argv)
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
+                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
@@ -2706,6 +2718,8 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeNativePrefixes,
                             (unsigned long long)j.activeNativeVariants,
                             (unsigned long long)j.activeSelectiveRetired, name,
+                            (unsigned long long)j.activeCounterLoops,(unsigned long long)j.activeCounterGuest,
+                            (unsigned long long)j.activePollLoops,(unsigned long long)j.activePollGuest,name,
                             ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
                             (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed);
                         if (n < 0) { length = -1; return; }

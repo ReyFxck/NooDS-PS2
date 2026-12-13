@@ -1,0 +1,95 @@
+#ifndef NOODS_COUNTER_LOOP_H
+#define NOODS_COUNTER_LOOP_H
+#include "arm_alu.h"
+#include "thumb_alu.h"
+#include <algorithm>
+
+namespace CounterLoop
+{
+struct Decoded
+{
+    bool valid = false, counted = false, add = false;
+    uint8_t reg = 0, condition = 0, stride = 4;
+    uint32_t opcode = 0;
+};
+
+inline Decoded decodeAlu(uint32_t opcode, uint8_t condition, unsigned stride)
+{
+    Decoded result;
+    Ps2ArmAlu::Decoded d;
+    if (!Ps2ArmAlu::decode(opcode, &d) || d.condition != 14 ||
+        !d.setFlags || d.rn >= 15 || d.registerShift ||
+        (!d.immediate && d.rm >= 15)) return result;
+    // Invariant comparisons may only consume stable register inputs.
+    // RRX would feed the prior carry back into the comparison.
+    if (!d.immediate && d.shiftType == 3 && !d.shiftAmount) return result;
+    if (!d.writesResult && d.operation >= 8 && d.operation <= 11)
+        result.valid = true;
+    else if (d.immediate && d.immediateValue == 1 && d.rd == d.rn &&
+        (d.operation == 2 || d.operation == 4) && condition == 1)
+    {
+        result.valid = result.counted = true;
+        result.add = d.operation == 4;
+        result.reg = d.rd;
+    }
+    result.opcode = opcode;
+    result.condition = condition;
+    result.stride = stride;
+    return result;
+}
+
+inline Decoded decode(const uint32_t *ops, unsigned count, uint32_t pc)
+{
+    Ps2ArmAlu::DecodedBranch b;
+    if (count != 2 || !Ps2ArmAlu::decodeBranch(ops[1], &b) ||
+        b.link || b.condition >= 14 || pc + 12u + uint32_t(b.offset) != pc)
+        return {};
+    return decodeAlu(ops[0], b.condition, 4);
+}
+inline Decoded decode(const uint16_t *ops, unsigned count, uint32_t pc)
+{
+    Ps2Thumb::Decoded a,b;
+    if (count != 2 || !Ps2Thumb::decode(ops[0],pc,&a) ||
+        !Ps2Thumb::decode(ops[1],pc+2,&b) || a.kind != Ps2Thumb::ARM_ALU ||
+        b.kind != Ps2Thumb::CONDITIONAL_BRANCH || b.target != pc)
+        return {};
+    return decodeAlu(a.armOpcode,b.condition,2);
+}
+
+inline unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
+    uint32_t pc, uint32_t &nextPc, uint32_t &cycles, uint32_t budget)
+{
+    if (!d.valid || budget < 2) return 0;
+    unsigned taken = 0;
+    bool exit = false, prefix = false;
+    if (d.counted)
+    {
+        const uint32_t initial = r[d.reg];
+        const uint64_t distance = d.add ? (uint64_t(1)<<32)-initial :
+            (initial ? uint64_t(initial) : (uint64_t(1)<<32));
+        taken = unsigned(std::min<uint64_t>(distance-1,std::min(budget/4u,256u)));
+        const unsigned remaining = budget-taken*4;
+        exit = uint64_t(taken)+1 == distance && remaining >= 2 && taken < 256;
+        prefix = !exit && remaining >= 1 && taken < 256;
+        // Reconstruct the last arithmetic operation to get all four flags,
+        // even when the counted loop crosses signed/unsigned wraparound.
+        const unsigned iterations = taken + (exit || prefix);
+        r[d.reg] = d.add ? initial + iterations - 1 : initial - iterations + 1;
+        Ps2ArmAlu::execute(d.opcode,r,&cpsr);
+    }
+    else
+    {
+        Ps2ArmAlu::execute(d.opcode,r,&cpsr);
+        if (Ps2ArmAlu::conditionPassed(d.condition,cpsr))
+        {
+            taken = std::min(budget/4u,256u);
+            prefix = taken < 256 && budget-taken*4 >= 1;
+        }
+        else exit = true;
+    }
+    cycles = taken*4 + (exit ? 2 : prefix ? 1 : 0);
+    nextPc = pc + (exit ? 2*d.stride : prefix ? d.stride : 0);
+    return taken*2 + (exit ? 2 : prefix ? 1 : 0);
+}
+}
+#endif

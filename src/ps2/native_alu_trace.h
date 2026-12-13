@@ -15,6 +15,7 @@ struct Plan
     Ps2ArmAlu::Decoded ops[MAX_OPS];
     uint32_t encoded[MAX_OPS];
     unsigned count = 0;
+    bool readsCarry = false;
     uint16_t inputs = 0, writes = 0, used = 0;
 };
 inline bool append(Plan &p, uint32_t op)
@@ -22,10 +23,8 @@ inline bool append(Plan &p, uint32_t op)
     Ps2ArmAlu::Decoded d;
     if (p.count == MAX_OPS || !Ps2ArmAlu::decode(op, &d) ||
         d.condition != 14 || d.setFlags || !d.writesResult ||
-        d.registerShift || d.rd >= 15 || d.operation == 5 ||
-        d.operation == 6 || d.operation == 7 ||
-        (d.operation >= 8 && d.operation <= 11) ||
-        (!d.immediate && d.shiftType == 3 && !d.shiftAmount))
+        d.registerShift || d.rd >= 15 ||
+        (d.operation >= 8 && d.operation <= 11))
         return false;
     uint16_t reads = 0;
     if (d.operation != 13 && d.operation != 15)
@@ -41,6 +40,8 @@ inline bool append(Plan &p, uint32_t op)
     const uint16_t writes = 1u << d.rd;
     const uint16_t used = p.used | reads | writes;
     if (__builtin_popcount(static_cast<unsigned>(used)) > 10) return false;
+    p.readsCarry |= (d.operation >= 5 && d.operation <= 7) ||
+        (!d.immediate && d.shiftType == 3 && !d.shiftAmount);
     p.inputs |= reads & ~p.writes;
     p.writes |= writes;
     p.used = used;
@@ -82,6 +83,12 @@ inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out)
             regs[r]=physical[allocated++];
             if (p.inputs & (1u<<r)) out[n++]=lw(regs[r],r*4,R_A0);
         }
+    if (p.readsCarry)
+    {
+        out[n++]=lw(R_A1,64,R_A0);
+        out[n++]=srl(R_A1,R_A1,29);
+        out[n++]=andi(R_A1,R_A1,1);
+    }
     for (unsigned i=0;i<p.count;++i)
     {
         const auto &d=p.ops[i];
@@ -116,6 +123,11 @@ inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out)
                 else right=R_ZERO;
             }
             else if(d.shiftType==2) out[n++]=sra(right,rm,shift?shift:31);
+            else if (!shift) {
+                out[n++]=srl(right,rm,1);
+                out[n++]=sll(R_V1,R_A1,31);
+                out[n++]=or_(right,right,R_V1);
+            }
             else {
                 out[n++]=srl(right,rm,shift);
                 out[n++]=sll(R_V1,rm,32-shift);
@@ -129,6 +141,9 @@ inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out)
             case 2: out[n++]=subu(dst,left,right);break;
             case 3: out[n++]=subu(dst,right,left);break;
             case 4: out[n++]=addu(dst,left,right);break;
+            case 5: out[n++]=addu(dst,left,right);out[n++]=addu(dst,dst,R_A1);break;
+            case 6: out[n++]=subu(dst,left,right);out[n++]=addiu(dst,dst,-1);out[n++]=addu(dst,dst,R_A1);break;
+            case 7: out[n++]=subu(dst,right,left);out[n++]=addiu(dst,dst,-1);out[n++]=addu(dst,dst,R_A1);break;
             case 12: out[n++]=or_(dst,left,right);break;
             case 13: if(dst!=right)out[n++]=or_(dst,right,R_ZERO);break;
             case 14: out[n++]=nor_(R_V1,right,R_ZERO);out[n++]=and_(dst,left,R_V1);break;

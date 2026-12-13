@@ -8,6 +8,7 @@
 #include "arm_alu.h"
 #include "arm9_copy_loop.h"
 #include "arm9_poll_loop.h"
+#include "counter_loop.h"
 #include "jit_compile_throttle.h"
 #include "jit_code_index.h"
 #include "r5900_code_cache.h"
@@ -82,6 +83,8 @@ struct R5900DynarecProfile
     uint64_t activeSelfLoopReuses = 0;
     uint64_t activeCodeChainStops = 0;
     uint64_t activeCopyPrefixes = 0;
+    uint64_t activeCounterLoops = 0, activeCounterGuest = 0;
+    uint64_t activePollLoops = 0, activePollGuest = 0;
     uint64_t activeNativeTraces = 0;
     uint64_t activeNativePrefixes = 0;
     uint64_t activeNativeVariants = 0;
@@ -161,6 +164,7 @@ struct R5900CompiledBlock
     uint8_t codeOpcodes[R5900_ANALYSIS_MAX_INSTRUCTIONS * sizeof(uint32_t)] = {};
     Arm9CopyLoop::Decoded copyLoop;
     Arm9PollLoop::Decoded pollLoop;
+    CounterLoop::Decoded counterLoop;
     uint32_t cachedReadTag = 0;
     uint8_t *cachedReadPage = nullptr;
     uint32_t cachedWriteTag = 0;

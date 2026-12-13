@@ -457,16 +457,16 @@ void Spu::runGbaSample()
         // Mix FIFO channel A
         // The maximum volume is +/-0x200, achieved by shifting the data left by 2
         if (gbaMainSoundCntH & BIT(9))
-            sampleLeft += gbaSampleA << ((gbaMainSoundCntH & BIT(2)) ? 2 : 1);
+            sampleLeft += gbaSampleA * (1 << ((gbaMainSoundCntH & BIT(2)) ? 2 : 1));
         if (gbaMainSoundCntH & BIT(8))
-            sampleRight += gbaSampleA << ((gbaMainSoundCntH & BIT(2)) ? 2 : 1);
+            sampleRight += gbaSampleA * (1 << ((gbaMainSoundCntH & BIT(2)) ? 2 : 1));
 
         // Mix FIFO channel B
         // The maximum volume is +/-0x200, achieved by shifting the data left by 2
         if (gbaMainSoundCntH & BIT(13))
-            sampleLeft += gbaSampleB << ((gbaMainSoundCntH & BIT(3)) ? 2 : 1);
+            sampleLeft += gbaSampleB * (1 << ((gbaMainSoundCntH & BIT(3)) ? 2 : 1));
         if (gbaMainSoundCntH & BIT(12))
-            sampleRight += gbaSampleB << ((gbaMainSoundCntH & BIT(3)) ? 2 : 1);
+            sampleRight += gbaSampleB * (1 << ((gbaMainSoundCntH & BIT(3)) ? 2 : 1));
 
         // Increment the frame sequencer
         // The frame sequencer runs at 512Hz, and has 8 steps before repeating
@@ -485,13 +485,13 @@ void Spu::runGbaSample()
     if (sampleRight > 0x3FF) sampleRight = 0x3FF;
 
     // Expand the samples to signed 16-bit values and return them
-    sampleLeft  = (sampleLeft  - 0x200) << 5;
-    sampleRight = (sampleRight - 0x200) << 5;
+    sampleLeft  = (sampleLeft  - 0x200) * 32;
+    sampleRight = (sampleRight - 0x200) * 32;
 
     if (bufferSize > 0)
     {
         // Write the samples to the buffer
-        bufferIn[bufferPointer++] = (sampleRight << 16) | (sampleLeft & 0xFFFF);
+        bufferIn[bufferPointer++] = (static_cast<uint32_t>(sampleRight) << 16) | (sampleLeft & 0xFFFF);
 
         // Handle a full buffer
         if (bufferPointer == bufferSize)
@@ -735,7 +735,7 @@ void Spu::stepSampleInternal()
         // The sample now has 4 fractional bits
         int divShift = (soundCnt[i] & 0x00000300) >> 8;
         if (divShift == 3) divShift++;
-        data <<= 4 - divShift;
+        data *= 1 << (4 - divShift);
 
         // Apply the volume factor
         // The sample now has 11 fractional bits
@@ -817,7 +817,7 @@ void Spu::stepSampleInternal()
     }
 
     // Without an output buffer the remaining stages produce nothing
-    if (!needOutput)
+    if (!needOutput || !bufferSize)
         return;
 
     // Get the left output sample
@@ -858,13 +858,13 @@ void Spu::stepSampleInternal()
     if (sampleRight > 0x3FF) sampleRight = 0x3FF;
 
     // Expand the samples to signed 16-bit values and return them
-    sampleLeft  = (sampleLeft  - 0x200) << 5;
-    sampleRight = (sampleRight - 0x200) << 5;
+    sampleLeft  = (sampleLeft  - 0x200) * 32;
+    sampleRight = (sampleRight - 0x200) * 32;
 
     if (bufferSize > 0)
     {
         // Write the samples to the buffer
-        bufferIn[bufferPointer++] = (sampleRight << 16) | (sampleLeft & 0xFFFF);
+        bufferIn[bufferPointer++] = (static_cast<uint32_t>(sampleRight) << 16) | (sampleLeft & 0xFFFF);
 
         // Handle a full buffer
         if (bufferPointer == bufferSize)

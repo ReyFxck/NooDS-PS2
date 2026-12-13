@@ -864,8 +864,7 @@ bool readDirectArm9Halfword(void *context, uint32_t address, uint16_t *value)
         if (!page) return false;
         data = page + offset;
     }
-    *value = static_cast<uint16_t>(data[0] |
-        (static_cast<uint16_t>(data[1]) << 8));
+    std::memcpy(value, data, sizeof(*value));
     return true;
 }
 
@@ -882,9 +881,7 @@ uint32_t refillArm9ByteReadCache(ArmAluState *state,
     if (!state->cpuId)
         if (uint8_t *data = state->memory->getArm9SmallRegion(address, 1))
         {
-            uint32_t value = 0;
-            for (unsigned i=0; i<1; ++i) value |= static_cast<uint32_t>(data[i]) << (i*8);
-            return value;
+            return *data;
         }
 
     uint8_t *page = state->memory->getDirectReadPageCached(state->cpuId != 0, address);
@@ -913,8 +910,8 @@ uint32_t refillArm9WordReadCache(ArmAluState *state,
     if (!state->cpuId)
         if (uint8_t *data = state->memory->getArm9SmallRegion(address, 4))
         {
-            uint32_t value = 0;
-            for (unsigned i=0; i<4; ++i) value |= static_cast<uint32_t>(data[i]) << (i*8);
+            uint32_t value;
+            std::memcpy(&value, data, sizeof(value));
             return value;
         }
 
@@ -928,10 +925,9 @@ uint32_t refillArm9WordReadCache(ArmAluState *state,
     state->readCacheTag = (address >> 12) + 1u;
     state->readCachePage = page;
     uint32_t offset = address & 0xFFFu;
-    return static_cast<uint32_t>(page[offset]) |
-        (static_cast<uint32_t>(page[offset + 1]) << 8) |
-        (static_cast<uint32_t>(page[offset + 2]) << 16) |
-        (static_cast<uint32_t>(page[offset + 3]) << 24);
+    uint32_t value;
+    std::memcpy(&value,page+offset,sizeof(value));
+    return value;
 }
 
 uint32_t refillArm9HalfwordReadCache(ArmAluState *state,
@@ -948,8 +944,8 @@ uint32_t refillArm9HalfwordReadCache(ArmAluState *state,
     if (!state->cpuId)
         if (uint8_t *data = state->memory->getArm9SmallRegion(address, 2))
         {
-            uint32_t value = 0;
-            for (unsigned i=0; i<2; ++i) value |= static_cast<uint32_t>(data[i]) << (i*8);
+            uint16_t value;
+            std::memcpy(&value, data, sizeof(value));
             return value;
         }
 
@@ -963,8 +959,9 @@ uint32_t refillArm9HalfwordReadCache(ArmAluState *state,
     state->readCacheTag = (address >> 12) + 1u;
     state->readCachePage = page;
     uint32_t offset = address & 0xFFFu;
-    return static_cast<uint32_t>(page[offset]) |
-        (static_cast<uint32_t>(page[offset + 1]) << 8);
+    uint16_t value;
+    std::memcpy(&value,page+offset,sizeof(value));
+    return value;
 }
 
 uint8_t *getArm9CachedWritePage(ArmAluState *state, uint32_t address)
@@ -1003,12 +1000,12 @@ bool writeDirectArm9Halfword(void *context, uint32_t address, uint16_t value)
 
     ArmMemoryWrite &write = state->writes[state->writeCount++];
     write.address = address;
-    write.before = static_cast<uint16_t>(data[0] |
-        (static_cast<uint16_t>(data[1]) << 8));
+    uint16_t before;
+    std::memcpy(&before, data, sizeof(before));
+    write.before = before;
     write.after = value;
     write.size = 2;
-    data[0] = static_cast<uint8_t>(value);
-    data[1] = static_cast<uint8_t>(value >> 8);
+    std::memcpy(data, &value, sizeof(uint16_t));
     return true;
 }
 
@@ -1307,10 +1304,7 @@ bool readDirectArm9Word(void *context, uint32_t address, uint32_t *value)
         if (!page) return false;
         data = page + offset;
     }
-    *value = static_cast<uint32_t>(data[0]) |
-        (static_cast<uint32_t>(data[1]) << 8) |
-        (static_cast<uint32_t>(data[2]) << 16) |
-        (static_cast<uint32_t>(data[3]) << 24);
+    std::memcpy(value, data, sizeof(*value));
     return true;
 }
 
@@ -1333,16 +1327,10 @@ bool writeDirectArm9Word(void *context, uint32_t address, uint32_t value)
 
     ArmMemoryWrite &write = state->writes[state->writeCount++];
     write.address = address;
-    write.before = static_cast<uint32_t>(data[0]) |
-        (static_cast<uint32_t>(data[1]) << 8) |
-        (static_cast<uint32_t>(data[2]) << 16) |
-        (static_cast<uint32_t>(data[3]) << 24);
+    std::memcpy(&write.before, data, sizeof(value));
     write.after = value;
     write.size = 4;
-    data[0] = static_cast<uint8_t>(value);
-    data[1] = static_cast<uint8_t>(value >> 8);
-    data[2] = static_cast<uint8_t>(value >> 16);
-    data[3] = static_cast<uint8_t>(value >> 24);
+    std::memcpy(data, &value, sizeof(value));
     return true;
 }
 
@@ -5721,6 +5709,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
         block.copyLoop = Arm9CopyLoop::decode(opcodes, count, guestPc);
         block.pollLoop = Arm9PollLoop::decode(opcodes, count, guestPc);
     }
+    block.counterLoop = CounterLoop::decode(opcodes, count, guestPc);
     block.thumb = false;
     block.internalSelfLoop = internalSelfLoop;
     block.hostCode = code;
@@ -6527,6 +6516,7 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
         if (Ps2Thumb::decode(opcodes[i], pc, &d) && d.kind == Ps2Thumb::LITERAL_LOAD)
             block.usesVramMap |= Memory::isVramMapAddress(d.target);
     }
+    block.counterLoop = CounterLoop::decode(opcodes, count, guestPc);
     block.thumb = true;
     block.internalSelfLoop = internalSelfLoop;
     block.hostCode = code;
@@ -11793,6 +11783,7 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         state.r[reg]=CpuBackendAccess::readReg(cpu,reg);
         inputs &= inputs-1;
     }
+    state.cpsr=liveCpsr;
     state.cycles=state.guestExecuted=0;
     state.nextPc=0;
     reinterpret_cast<void (*)(ArmAluState*)>(variant->code)(&state);
@@ -11937,6 +11928,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
         : block->guestInstructions;
+    if (block->counterLoop.valid) minimumCycles = 2;
     if (minimumCycles > cycleBudget && (block->nativePrefixLength < 2 || block->activeReady))
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
@@ -12043,7 +12035,13 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         typedef void (*Arm7ActiveFunction)(ArmAluState *);
         Arm7ActiveFunction function =
             reinterpret_cast<Arm7ActiveFunction>(current->hostCode);
-        function(&state);
+        if (current->counterLoop.valid)
+            state.guestExecuted = CounterLoop::run(current->counterLoop,
+                state.r, state.cpsr, current->guestPc, state.nextPc,
+                state.cycles, remainingBudget);
+        DYNAREC_PROFILE(if (state.guestExecuted) {
+            profile.activeCounterLoops++; profile.activeCounterGuest+=state.guestExecuted; });
+        if (!state.guestExecuted) function(&state);
         uint32_t blockCycles = state.cycles;
 
         if (state.readCacheTag && state.readCachePage)
@@ -12143,7 +12141,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         R5900CompiledBlock *next = repeat ? current : findMutableBlock(state.nextPc, nextThumb);
         if (!next || !next->activeReady || !next->arm7TimingSafe ||
             !conservativeArm7LiveSafe(next) ||
-            !next->cycles || next->cycles > remaining ||
+            !next->cycles || (next->counterLoop.valid ? 2u : next->cycles) > remaining ||
             (!repeat && !blockCodeMatches(next)))
             break;
         if (repeat) DYNAREC_PROFILE(profile.activeSelfLoopReuses++);
@@ -12416,8 +12414,6 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         return 0;
     }
 
-    synchronizeMemoryMap();
-
     uint32_t guestPc = CpuBackendAccess::nextInstructionAddress(cpu);
     const bool thumb = CpuBackendAccess::isThumb(cpu);
     DYNAREC_PROFILE(if (thumb) profile.activeThumbAttempts++);
@@ -12436,6 +12432,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
         return -2;
     }
+
+    synchronizeMemoryMap();
 
     if (!compileThrottle.canRetry(rejectKey))
     {
@@ -12547,7 +12545,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
         : block->guestInstructions;
-    if (block->pollLoop.valid || block->copyLoop.valid) minimumCycles = 2;
+    if (block->counterLoop.valid || block->pollLoop.valid || block->copyLoop.valid) minimumCycles = 2;
     if (minimumCycles > cycleBudget && (block->nativePrefixLength < 2 || block->activeReady))
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
@@ -12667,7 +12665,13 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         typedef void (*ArmAluBlockFunction)(ArmAluState *);
         ArmAluBlockFunction function =
             reinterpret_cast<ArmAluBlockFunction>(current->hostCode);
-        if (current->pollLoop.valid)
+        if (current->counterLoop.valid)
+            state.guestExecuted = CounterLoop::run(current->counterLoop,
+                state.r, state.cpsr, current->guestPc, state.nextPc,
+                state.cycles, remainingBudget);
+        DYNAREC_PROFILE(if (state.guestExecuted) {
+            profile.activeCounterLoops++; profile.activeCounterGuest+=state.guestExecuted; });
+        if (!state.guestExecuted && current->pollLoop.valid)
         {
             state.guestExecuted = Arm9PollLoop::run(current->pollLoop,
                 state.r, state.cpsr, current->guestPc, state.nextPc,
@@ -12676,6 +12680,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                     // Only side-effect-free mapped pages qualify; no MMIO.
                     return readDirectArm9Halfword(&state, address, value);
                 });
+            DYNAREC_PROFILE(if (state.guestExecuted) {
+                profile.activePollLoops++; profile.activePollGuest+=state.guestExecuted; });
         }
         bool copyExecuted = false;
         if (!state.guestExecuted && current->copyLoop.valid)
@@ -12814,7 +12820,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         if (next && next->guestInstructions >= 2)
             pipelineHint = next;
         if (!next || !next->activeReady || !activeBlockUseful(next) ||
-            !next->cycles || next->cycles > remaining)
+            !next->cycles || (next->counterLoop.valid ? 2u : next->cycles) > remaining)
             break;
 
         // A block that may store can only be chained when its worst-case

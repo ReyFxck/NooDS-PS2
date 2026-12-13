@@ -265,7 +265,7 @@ class Gpu2D
         int8_t priorities[2][256] = {};
         alignas(8) int8_t blendBits[2][256] = {};
         uint8_t windowMask[256] = {};
-        uint8_t windowAllMask = 0x3F;
+        uint8_t windowAllMask = 0x3F, windowAnyMask = 0x3F;
         bool windowMaskReady = false;
         bool textFrontToBack = false;
         uint16_t textOrderKey = 0xFFFFu;
