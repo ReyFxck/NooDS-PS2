@@ -1,11 +1,13 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 #include "../src/ps2/arm_alu.h"
 #include "../src/ps2/arm9_copy_loop.h"
 #include "../src/ps2/arm9_dsp.h"
 #include "../src/ps2/jit_compile_throttle.h"
+#include "../src/ps2/jit_code_index.h"
 
 namespace
 {
@@ -99,6 +101,57 @@ void expectResult(uint32_t opcode, uint8_t rd, uint32_t expected,
 
 int main()
 {
+    {
+        JitBlockDirectory directory;
+        for (uint32_t i = 0; i < 2048; ++i)
+            assert(directory.insert(i * 4096 + (i & 1), i + 1));
+        for (uint32_t i = 0; i < 2048; ++i)
+            assert(directory.find(i * 4096 + (i & 1)) == i + 1);
+        assert(directory.find(2) == 0 && !directory.overflowed());
+        assert(directory.insert(0, 2049) && directory.find(0) == 2049);
+        directory.clear();
+        assert(directory.find(0) == 0 && directory.find(4097) == 0);
+    }
+    {
+        JitCodePageIndex index;
+        auto live = [](uint32_t id) { return id != 1; };
+        index.add(13, 0x1010, 12, 16, 0);
+        index.add(13, 0x1010, 24, 28, 1);
+        index.add(14, 0, 0, 4, 2);
+        index.add(13, 0x1010, 4092, 4096, 3);
+        assert(index.overlaps(99, 0x1010, 15, 16, live));
+        assert(!index.overlaps(13, 0x1010, 16, 24, live));
+        assert(!index.overlaps(13, 0x1010, 24, 28, live));
+        assert(index.overlaps(14, 0, 1, 2, live));
+        assert(index.overlaps(13, 0, 4095, 4096, live));
+        index.clear();
+        assert(!index.overlaps(13, 0x1010, 12, 16, live));
+        struct Region { uint32_t guest; uintptr_t physical; uint16_t begin, end; };
+        std::vector<Region> regions;
+        for (uint32_t i = 0; i < 2000; ++i) {
+            uint32_t guest = nextRandom() % 512;
+            uintptr_t physical = (nextRandom() % 256) * 4096 + 16;
+            uint16_t begin = nextRandom() % 4000;
+            uint16_t end = begin + 1 + nextRandom() % 96;
+            regions.push_back({guest, physical, begin, end});
+            index.add(guest, physical, begin, end, i);
+        }
+        auto isLive = [](uint32_t id) { return id % 3 != 1; };
+        for (unsigned i = 0; i < 10000; ++i) {
+            uint32_t guest = nextRandom() % 512;
+            uintptr_t physical = (nextRandom() % 256) * 4096 + 16;
+            uint16_t begin = nextRandom() % 4000;
+            uint16_t end = begin + 1 + nextRandom() % 96;
+            bool expected = false;
+            for (uint32_t j = 0; j < regions.size(); ++j) {
+                const auto &r = regions[j];
+                expected |= isLive(j) && (r.guest == guest || r.physical == physical)
+                    && begin < r.end && end > r.begin;
+            }
+            assert(index.overlaps(guest, physical, begin, end, isLive) == expected);
+        }
+    }
+
     // Model the pathological boot: thousands of failed compiler offers per
     // frame and repeated cache resets. The quota never exceeds 16 attempts.
     JitCompileThrottle throttle;

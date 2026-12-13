@@ -114,33 +114,15 @@ bool DynarecR5900::init(size_t cacheBytes)
 
 void DynarecR5900::clearActiveLookups()
 {
-    std::memset(activeBlockPc, 0, sizeof(activeBlockPc));
-    std::memset(activeBlockIndex, 0, sizeof(activeBlockIndex));
-    std::memset(activeBlockIndexAlt, 0, sizeof(activeBlockIndexAlt));
-    std::memset(missingBlockValid, 0, sizeof(missingBlockValid));
+    blockDirectory.clear();
+    codePageIndex.clear();
     std::memset(activeRejectedPc, 0, sizeof(activeRejectedPc));
     std::memset(activeRejectedKind, 0, sizeof(activeRejectedKind));
-    std::memset(compiledGuestPageBloom, 0, sizeof(compiledGuestPageBloom));
-    std::memset(compiledPhysicalPageBloom, 0,
-        sizeof(compiledPhysicalPageBloom));
 }
 
 void DynarecR5900::cacheActiveBlock(uint32_t key, uint16_t indexPlusOne)
 {
-    const size_t slot = activeLookupSlot(key);
-    if (missingBlockValid[slot] && missingBlockKey[slot] == key)
-        missingBlockValid[slot] = false;
-    // Promote the newest entry, retaining a colliding PC as the second way.
-    // Remove an older entry for the same key when a block is recompiled.
-    if (activeBlockIndex[slot] && activeBlockPc[slot] != key)
-    {
-        activeBlockPcAlt[slot] = activeBlockPc[slot];
-        activeBlockIndexAlt[slot] = activeBlockIndex[slot];
-    }
-    else if (activeBlockIndexAlt[slot] && activeBlockPcAlt[slot] == key)
-        activeBlockIndexAlt[slot] = 0;
-    activeBlockPc[slot] = key;
-    activeBlockIndex[slot] = indexPlusOne;
+    blockDirectory.insert(key, indexPlusOne);
 }
 
 void DynarecR5900::cacheActiveReject(uint32_t pc, ActiveRejectKind kind)
@@ -224,8 +206,7 @@ bool DynarecR5900::synchronizeMemoryMap()
             DYNAREC_PROFILE(profile.activeVramBlockInvalidations++);
         }
     }
-    // Misses and verification rejects can now have different memory mappings.
-    std::memset(missingBlockValid, 0, sizeof(missingBlockValid));
+    // Verification rejects can now have different memory mappings.
     std::memset(activeRejectedKind, 0, sizeof(activeRejectedKind));
     return true;
 }
@@ -238,136 +219,50 @@ void DynarecR5900::invalidateBlockKey(uint32_t pc, bool thumb)
             block.mapGeneration = 0;
     uint32_t key = pc | (thumb ? 1u : 0u);
     size_t slot = activeLookupSlot(key);
-    if (activeBlockPc[slot] == key) activeBlockIndex[slot] = 0;
-    if (activeBlockPcAlt[slot] == key) activeBlockIndexAlt[slot] = 0;
-    if (missingBlockKey[slot] == key) missingBlockValid[slot] = false;
     if (activeRejectedPc[slot] == key) activeRejectedKind[slot] = 0;
     DYNAREC_PROFILE(profile.activeEntryInvalidations++);
 }
 
 const R5900CompiledBlock *DynarecR5900::findBlock(uint32_t pc, bool thumb) const
 {
-    for (size_t i = 0; i < blocks.size(); i++)
+    const uint32_t key = pc | (thumb ? 1u : 0u);
+    if (!blockDirectory.overflowed())
     {
-        if (blocks[i].guestPc == pc && blocks[i].thumb == thumb &&
-            blocks[i].mapGeneration == mappedGeneration)
-            return &blocks[i];
+        uint16_t id = blockDirectory.find(key);
+        if (!id || id > blocks.size()) return nullptr;
+        const auto &block = blocks[id - 1];
+        return block.mapGeneration == mappedGeneration ? &block : nullptr;
     }
-
+    // Defensive fallback if the metadata ceiling is ever raised above
+    // directory capacity. Never resurrect an older retired version.
+    for (size_t i = blocks.size(); i > 0; --i)
+    {
+        const auto &block = blocks[i - 1];
+        if (block.guestPc == pc && block.thumb == thumb)
+            return block.mapGeneration == mappedGeneration ? &block : nullptr;
+    }
     return nullptr;
 }
 
 R5900CompiledBlock *DynarecR5900::findMutableBlock(uint32_t pc, bool thumb)
 {
-    // Both ARM and Thumb live backends use the same two-way lookup.
-    // Keep mode in bit 0 of the cache key; guest PCs themselves stay aligned.
-    const uint32_t key = pc | (thumb ? 1u : 0u);
-    size_t slot = activeLookupSlot(key);
-    uint16_t indexPlusOne = activeBlockIndex[slot];
-    if (indexPlusOne && activeBlockPc[slot] == key)
-    {
-        size_t index = static_cast<size_t>(indexPlusOne - 1);
-        if (index < blocks.size())
-        {
-            R5900CompiledBlock &block = blocks[index];
-            if (block.guestPc == pc && block.thumb == thumb &&
-                block.mapGeneration == mappedGeneration)
-                return &block;
-        }
-
-        activeBlockIndex[slot] = 0;
-    }
-
-    indexPlusOne = activeBlockIndexAlt[slot];
-    if (indexPlusOne && activeBlockPcAlt[slot] == key)
-    {
-        size_t index = static_cast<size_t>(indexPlusOne - 1);
-        if (index < blocks.size())
-        {
-            R5900CompiledBlock &block = blocks[index];
-            if (block.guestPc == pc && block.thumb == thumb &&
-                block.mapGeneration == mappedGeneration)
-            {
-                cacheActiveBlock(key, indexPlusOne);
-                return &block;
-            }
-        }
-        activeBlockIndexAlt[slot] = 0;
-    }
-
-    if (missingBlockValid[slot] && missingBlockKey[slot] == key)
-        return nullptr;
-
-    // Search newest-first on a direct-cache miss. A PC may have an older,
-    // shorter shadow block plus a newer active compilation; collisions in the
-    // direct lookup must not resurrect the stale/partial version.
-    for (size_t end = blocks.size(); end > 0; end--)
-    {
-        size_t i = end - 1;
-        if (blocks[i].guestPc == pc && blocks[i].thumb == thumb &&
-            blocks[i].mapGeneration == mappedGeneration)
-        {
-            if (i < 0xFFFFu)
-            {
-                cacheActiveBlock(key, static_cast<uint16_t>(i + 1));
-            }
-            return &blocks[i];
-        }
-    }
-
-    missingBlockKey[slot] = key;
-    missingBlockValid[slot] = true;
-    return nullptr;
+    return const_cast<R5900CompiledBlock *>(findBlock(pc, thumb));
 }
 
-namespace
+void DynarecR5900::rememberCompiledCodePages(const R5900CompiledBlock &block)
 {
-void addCompiledPageBloom(uint64_t bloom[4], uint64_t key)
-{
-    uint64_t mixed1 = key ^ (key >> 17) ^ (key * 0x9E3779B185EBCA87ull);
-    uint64_t mixed2 = (key >> 7) ^ (key * 0xC2B2AE3D27D4EB4Full);
-    uint32_t bit1 = static_cast<uint32_t>(mixed1) & 0xFFu;
-    uint32_t bit2 = static_cast<uint32_t>(mixed2) & 0xFFu;
-    bloom[bit1 >> 6] |= 1ull << (bit1 & 63u);
-    bloom[bit2 >> 6] |= 1ull << (bit2 & 63u);
-}
-
-bool maybeCompiledPageBloom(const uint64_t bloom[4], uint64_t key)
-{
-    uint64_t mixed1 = key ^ (key >> 17) ^ (key * 0x9E3779B185EBCA87ull);
-    uint64_t mixed2 = (key >> 7) ^ (key * 0xC2B2AE3D27D4EB4Full);
-    uint32_t bit1 = static_cast<uint32_t>(mixed1) & 0xFFu;
-    uint32_t bit2 = static_cast<uint32_t>(mixed2) & 0xFFu;
-    return (bloom[bit1 >> 6] & (1ull << (bit1 & 63u))) &&
-        (bloom[bit2 >> 6] & (1ull << (bit2 & 63u)));
-}
-}
-
-void DynarecR5900::rememberCompiledCodePages(
-    const R5900CompiledBlock &block)
-{
-    if (!memory || block.guestEndPc <= block.guestPc)
+    if (!memory || block.guestEndPc <= block.guestPc || blocks.empty())
         return;
-
-    bool cpu = targetCpuId != 0;
+    const uint32_t id = static_cast<uint32_t>(blocks.size() - 1);
     uint32_t address = block.guestPc;
     while (address < block.guestEndPc)
     {
-        uint32_t guestPage = address >> 12;
-        addCompiledPageBloom(compiledGuestPageBloom, guestPage);
-
-        uint8_t *page = memory->getDirectReadPage(cpu, address);
-        if (page)
-        {
-            uint64_t physicalKey =
-                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(page)) >> 12;
-            addCompiledPageBloom(compiledPhysicalPageBloom, physicalKey);
-        }
-
-        uint32_t next = (address & ~0xFFFu) + 0x1000u;
-        if (next <= address)
-            break;
-        address = std::min(next, block.guestEndPc);
+        uint32_t offset = address & 0xFFFu;
+        uint32_t count = std::min<uint32_t>(4096 - offset, block.guestEndPc - address);
+        const auto *page = memory->getDirectReadPage(targetCpuId != 0, address);
+        codePageIndex.add(address >> 12, reinterpret_cast<uintptr_t>(page),
+            static_cast<uint16_t>(offset), static_cast<uint16_t>(offset + count), id);
+        address += count;
     }
 }
 
@@ -396,15 +291,12 @@ bool DynarecR5900::blockCodeMatches(const R5900CompiledBlock *candidate) const
 }
 
 bool DynarecR5900::arm7StoreTouchesCode(const R5900CompiledBlock *block,
-    uint32_t address, uint8_t size) const
+    uint32_t address, uint8_t size)
 {
     if (!block || !memory) return true;
     const uint8_t *writePage = memory->getDirectWritePage(1, address);
     if (!writePage) return true;
-    if (maybeCompiledPageBloom(compiledGuestPageBloom, address >> 12) ||
-        maybeCompiledPageBloom(compiledPhysicalPageBloom,
-            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(writePage)) >> 12))
-        return true;
+    if (writeOverlapsCompiledCode(address, size)) return true;
     const uint32_t width = block->thumb ? 2u : 4u;
     for (unsigned i = 0; i < 2; ++i)
     {
@@ -418,66 +310,37 @@ bool DynarecR5900::arm7StoreTouchesCode(const R5900CompiledBlock *block,
     return false;
 }
 
-bool DynarecR5900::writeOverlapsCompiledCode(
-    uint32_t address, uint8_t size) const
+bool DynarecR5900::writeOverlapsCompiledCode(uint32_t address, uint8_t size)
 {
-    if (!memory || !size || blocks.empty())
-        return false;
-
-    bool cpu = targetCpuId != 0;
-    uint8_t *writePage = memory->getDirectWritePage(cpu, address);
-    uint64_t guestKey = static_cast<uint64_t>(address >> 12);
-    bool guestMaybe = maybeCompiledPageBloom(compiledGuestPageBloom, guestKey);
-    bool physicalMaybe = false;
-    if (writePage)
+    if (!memory || !size || blocks.empty()) return false;
+    DYNAREC_PROFILE(profile.activeCodeWriteChecks++);
+    uint32_t remaining = size;
+#ifdef NOODS_PROFILE
+    uint32_t probes = 0;
+#endif
+    while (remaining)
     {
-        uint64_t physicalKey =
-            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(writePage)) >> 12;
-        physicalMaybe =
-            maybeCompiledPageBloom(compiledPhysicalPageBloom, physicalKey);
-    }
-
-    if (!guestMaybe && !physicalMaybe)
-        return false;
-
-    uint64_t writeStart = address;
-    uint64_t writeEnd = writeStart + size;
-    for (const R5900CompiledBlock &block : blocks)
-    {
-        if (block.mapGeneration != mappedGeneration) continue;
-        uint64_t codeStart = block.guestPc;
-        uint64_t codeEnd = block.guestEndPc;
-        if (writeStart < codeEnd && writeEnd > codeStart)
-            return true;
-
-        if (!writePage)
-            continue;
-
-        uint32_t codeAddress = block.guestPc;
-        while (codeAddress < block.guestEndPc)
+        uint32_t offset = address & 0xFFFu;
+        uint32_t count = std::min<uint32_t>(4096 - offset, remaining);
+        auto *page = memory->getDirectWritePageCached(targetCpuId != 0, address);
+        if (codePageIndex.overlaps(address >> 12, reinterpret_cast<uintptr_t>(page),
+                static_cast<uint16_t>(offset), static_cast<uint16_t>(offset + count),
+                [&](uint32_t id) { return id < blocks.size() &&
+                    blocks[id].mapGeneration == mappedGeneration; },
+#ifdef NOODS_PROFILE
+                &probes
+#else
+                nullptr
+#endif
+                ))
         {
-            uint8_t *codePage =
-                memory->getDirectReadPage(cpu, codeAddress);
-            uint32_t pageBase = codeAddress & ~0xFFFu;
-            uint32_t pageEnd = std::min<uint32_t>(
-                block.guestEndPc, pageBase + 0x1000u);
-
-            if (codePage && codePage == writePage)
-            {
-                uint32_t writeOffset = address & 0xFFFu;
-                uint32_t writeOffsetEnd = writeOffset + size;
-                uint32_t codeOffset = codeAddress & 0xFFFu;
-                uint32_t codeOffsetEnd = pageEnd - pageBase;
-                if (writeOffset < codeOffsetEnd &&
-                    writeOffsetEnd > codeOffset)
-                    return true;
-            }
-
-            if (pageEnd <= codeAddress)
-                break;
-            codeAddress = pageEnd;
+            DYNAREC_PROFILE(profile.activeCodeWriteProbes += probes; profile.activeCodeWriteHits++);
+            return true;
         }
+        address += count;
+        remaining -= count;
     }
+    DYNAREC_PROFILE(profile.activeCodeWriteProbes += probes);
     return false;
 }
 
@@ -493,8 +356,7 @@ bool DynarecR5900::analyzeArmBlock(uint32_t pc, R5900BlockAnalysis *analysis,
     maxInstructions = std::min(maxInstructions, R5900_ANALYSIS_MAX_INSTRUCTIONS);
 #ifdef NOODS_PROFILE
     profile.compileAttempts++;
-    // This lookup is telemetry-only. Do not pay a linear blocks[] scan in
-    // RELEASE/DEBUG merely to classify the analysis as a hit or miss.
+    // This lookup is telemetry-only.
     if (findBlock(pc, false))
         profile.lookupHits++;
     else
@@ -12781,6 +12643,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     if (state.spsrValid) CpuBackendAccess::writeSpsr(cpu,state.spsr);
     liveWrites.dismiss();
 
+    DYNAREC_PROFILE(profile.activeCommittedWrites += state.writeCount);
     DYNAREC_PROFILE(profile.activeExecutions += executedBlocks);
     DYNAREC_PROFILE(profile.activeGuestInstructions += executedGuestInstructions);
     DYNAREC_PROFILE(profile.activeCycles += totalCycles);

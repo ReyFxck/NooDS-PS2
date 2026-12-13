@@ -9,6 +9,7 @@
 #include "arm9_copy_loop.h"
 #include "arm9_poll_loop.h"
 #include "jit_compile_throttle.h"
+#include "jit_code_index.h"
 #include "r5900_code_cache.h"
 
 constexpr size_t R5900_ANALYSIS_MAX_INSTRUCTIONS = 32;
@@ -75,6 +76,9 @@ struct R5900DynarecProfile
     uint64_t activeVramBlockInvalidations = 0;
     uint64_t activeEntryInvalidations = 0;
     uint64_t activeCacheResets = 0;
+    uint64_t activeCodeWriteChecks = 0;
+    uint64_t activeCodeWriteProbes = 0;
+    uint64_t activeCodeWriteHits = 0;
     uint64_t longMultiplyRejects = 0;
     uint64_t signedLoadRejects = 0;
 
@@ -271,24 +275,16 @@ class DynarecR5900
         R5900CodeCache cache;
         std::vector<R5900CompiledBlock> blocks;
 
-        // Two-way live block lookup; rejection cache remains direct-mapped.
-        // Collisions are harmless: at worst
-        // a PC is revalidated once. This avoids linear scans on every ARM9
-        // scheduler step after the active cache starts filling.
-        uint32_t activeBlockPc[ACTIVE_CACHE_SLOTS] = {};
-        uint16_t activeBlockIndex[ACTIVE_CACHE_SLOTS] = {};
-        uint32_t activeBlockPcAlt[ACTIVE_CACHE_SLOTS] = {};
-        uint16_t activeBlockIndexAlt[ACTIVE_CACHE_SLOTS] = {};
-        uint32_t missingBlockKey[ACTIVE_CACHE_SLOTS] = {};
-        bool missingBlockValid[ACTIVE_CACHE_SLOTS] = {};
+        // Exact open-addressed directory: active dispatch has no vector scan
+        // when multiple hot PCs hash to the same slot.
+        JitBlockDirectory blockDirectory;
+        JitCodePageIndex codePageIndex;
         uint32_t activeRejectedPc[ACTIVE_CACHE_SLOTS] = {};
         uint8_t activeRejectedKind[ACTIVE_CACHE_SLOTS] = {};
 
         uint32_t mappedGeneration = 0;
         uint32_t mappedDataGeneration = 0;
         uint32_t *probeCode = nullptr;
-        uint64_t compiledGuestPageBloom[4] = {};
-        uint64_t compiledPhysicalPageBloom[4] = {};
         R5900DynarecProfile profile;
         JitCompileThrottle compileThrottle;
         bool allowCompileAttempt(uint32_t key);
@@ -307,10 +303,10 @@ class DynarecR5900
         ActiveRejectKind findActiveReject(uint32_t pc) const;
         R5900CompiledBlock *findMutableBlock(uint32_t pc, bool thumb);
         bool arm7StoreTouchesCode(const R5900CompiledBlock *block,
-            uint32_t address, uint8_t size) const;
+            uint32_t address, uint8_t size);
         bool blockCodeMatches(const R5900CompiledBlock *candidate) const;
         void rememberCompiledCodePages(const R5900CompiledBlock &block);
-        bool writeOverlapsCompiledCode(uint32_t address, uint8_t size) const;
+        bool writeOverlapsCompiledCode(uint32_t address, uint8_t size);
         bool emitArmAluBlock(uint32_t opcode, uint32_t **entry, uint8_t *rd);
         bool emitArmAluSequence(const uint32_t *opcodes, size_t count,
             uint32_t guestPc, uint32_t **entry, uint32_t *hostWords);

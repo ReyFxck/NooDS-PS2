@@ -1629,7 +1629,8 @@ int main(int argc, char **argv)
         bool arm7ActiveExecutorEnabled = false;
         bool arm7ShadowHardFailure = false;
         uint32_t arm7ShadowAttempts = 0;
-        if (arm7ShadowDynarec && arm7ShadowDynarec->init(512 * 1024))
+        if (arm7ShadowDynarec && (arm7ShadowDynarec->init(768 * 1024) ||
+            arm7ShadowDynarec->init(512 * 1024)))
         {
             uint32_t arm7Probe = 0;
             arm7ShadowReady = arm7ShadowDynarec->runProbe(&arm7Probe);
@@ -2581,7 +2582,8 @@ int main(int argc, char **argv)
                             "cooldown=%llu budget=%llu verify=%llu state=%llu memory=%llu "
                             "prefixRetries=%llu filterHits=%llu filterDrops=%llu filterBudget=%llu\n"
                             "%s cacheBytes=%lu/%lu blocks=%lu resets=%llu mapReset=%llu vramRefresh=%llu "
-                            "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n",
+                            "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
+                            "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
                             (unsigned long long)j.activeExecutions,
@@ -2607,7 +2609,11 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeEntryInvalidations,
                             (unsigned long long)j.activeCodeWriteInvalidations,
                             (unsigned long long)collisions,
-                            (unsigned long long)promotions);
+                            (unsigned long long)promotions, name,
+                            (unsigned long long)j.activeCodeWriteChecks,
+                            (unsigned long long)j.activeCodeWriteProbes,
+                            (unsigned long long)j.activeCodeWriteHits,
+                            (unsigned long long)j.activeCommittedWrites);
                         if (n < 0) { length = -1; return; }
                         length += n;
                         for (unsigned i = 0; i < 16; ++i)
