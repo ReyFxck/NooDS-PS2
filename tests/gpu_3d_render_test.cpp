@@ -1,0 +1,147 @@
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <queue>
+#include <string>
+#include <thread>
+#include <vector>
+#include <unistd.h>
+
+#define private public
+#include "../src/gpu_3d.h"
+#include "../src/gpu_3d_renderer.h"
+#undef private
+#include "../src/core.h"
+#include "../src/settings.h"
+
+static uint32_t rnd()
+{
+    static uint32_t state = 0xC92AB341u;
+    state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+    return state;
+}
+static std::string fixture(int size)
+{
+    char path[] = "/tmp/noods-raster-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0 && ftruncate(fd, size) == 0 && close(fd) == 0);
+    return path;
+}
+
+int main()
+{
+    const std::string b9 = fixture(0x1000), b7 = fixture(0x4000), fw = fixture(0x40000);
+    Settings::setBios9Path(b9); Settings::setBios7Path(b7); Settings::setFirmwarePath(fw);
+    Settings::setThreaded2D(0); Settings::setThreaded3D(0);
+    std::unique_ptr<Core> core(new Core());
+    unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
+    core->memory.write<uint8_t>(0, 0x4000240, 0x83); // texture slot 0
+    core->memory.write<uint8_t>(0, 0x4000241, 0x8B); // texture slot 1
+    core->memory.write<uint8_t>(0, 0x4000244, 0x83); // palette slot 0
+    assert(core->memory.getTex3D()[0] && core->memory.getTex3D()[1]);
+    assert(core->memory.getPal3D()[0]);
+    for (int i = 0; i < 0x20000; i++)
+    {
+        core->memory.getTex3D()[0][i] = rnd();
+        // Valid compressed palette offsets, all four interpolation modes.
+        core->memory.getTex3D()[1][i] = (i & 1) ? (rnd() & 0xC0) : (rnd() & 0x1F);
+    }
+    for (int i = 0; i < 0x4000; i++) core->memory.getPal3D()[0][i] = rnd();
+
+    constexpr int count = 48, pixels = 256 * 192;
+    Vertex vertices[count][4] = {};
+    core->gpu3D.polygonCountOut = count;
+    auto &r = core->gpu3DRenderer;
+    std::vector<uint32_t> color(pixels), attrib(pixels);
+    std::vector<int32_t> depth(pixels);
+    unsigned varied = 0;
+    for (unsigned scene = 0; scene < 24; scene++)
+    {
+        for (int j = 0; j < count; j++)
+        {
+            auto &p = core->gpu3D.getPolygons()[j];
+            p = _Polygon();
+            p.size = j % 3 == 0 ? 3 : 4;
+            p.vertices = vertices[j];
+            p.clockwise = true;
+            p.id = j % 63 + 1;
+            p.alpha = j % 11 == 0 ? 0 : (j % 3 == 0 ? 24 : 63);
+            p.mode = (j + scene) % 4;
+            if (p.mode == 3 && j % 2 == 0) p.id = 0;
+            p.textureFmt = (j + scene) % 8;
+            p.sizeS = p.sizeT = 8;
+            p.textureAddr = (j * 128) & 0xFFFF;
+            p.paletteAddr = 0;
+            p.repeatS = (j & 1); p.repeatT = (j & 2);
+            p.flipS = (j & 4); p.flipT = (j & 8);
+            p.transparent0 = (j & 1);
+            p.transNewDepth = (j & 2); p.fog = (j & 4);
+            p.depthTestEqual = j % 5 == 0;
+            p.wBuffer = scene % 6 == 0;
+            p.wShift = 0;
+            const int left = rnd() % 190, top = rnd() % 130;
+            const int right = std::min(255, left + 16 + int(rnd() % 100));
+            const int bottom = std::min(191, top + 12 + int(rnd() % 80));
+            const int xs[] = {left, right, right - int(rnd() % 10), left + int(rnd() % 10)};
+            const int ys[] = {top, top + int(rnd() % 5), bottom, bottom - int(rnd() % 5)};
+            const uint32_t flat = rnd() & 0x3FFFF;
+            for (int k = 0; k < p.size; k++)
+            {
+                Vertex &v = vertices[j][k];
+                v.x = xs[k]; v.y = ys[k];
+                v.z = 0x100000 + j * 0x2000 + int(rnd() & 0x1FFF);
+                v.w = (scene & 1) ? 1024 + (rnd() & 127) : 1024;
+                v.color = j & 1 ? flat : rnd() & 0x3FFFF;
+                v.s = int(rnd() % 256) - 64;
+                v.t = int(rnd() % 256) - 64;
+            }
+        }
+        r.writeClearColor(~0u, 0x001F001Fu | (scene & 1 ? 0x8000u : 0));
+        r.writeClearDepth(0xFFFF, 0x7FFF);
+        r.writeDisp3DCnt(0xFFFF, ((scene & 1) ? 8 : 0) |
+            ((scene & 2) ? 16 : 0) | ((scene & 4) ? 32 : 0) |
+            ((scene & 8) ? 128 : 0) | ((scene & 16) ? 2 : 0));
+        for (int i = 0; i < 32; i++)
+        {
+            r.writeToonTable(i, 0xFFFF, rnd() & 0x7FFF);
+            r.writeFogTable(i, uint8_t(i * 4));
+        }
+        auto render = [&](bool reference)
+        {
+            // The AA back buffer is not fully overwritten every frame;
+            // start both renderers from precisely the same state.
+            std::memset(r.framebuffer, 0, sizeof(r.framebuffer));
+            std::memset(r.depthBuffer, 0, sizeof(r.depthBuffer));
+            std::memset(r.attribBuffer, 0, sizeof(r.attribBuffer));
+            std::memset(r.stencilBuffer, 0, sizeof(r.stencilBuffer));
+            r.setReferenceRasterizer(reference);
+            for (int line = 0; line < 192; line++) r.drawScanline(line);
+        };
+        render(true);
+        std::copy(r.framebuffer[0], r.framebuffer[0] + pixels, color.begin());
+        std::copy(r.depthBuffer[0], r.depthBuffer[0] + pixels, depth.begin());
+        std::copy(r.attribBuffer[0], r.attribBuffer[0] + pixels, attrib.begin());
+        render(false);
+        for (int i = 0; i < pixels; i++)
+        {
+            if (r.framebuffer[0][i] != color[i] ||
+                r.depthBuffer[0][i] != depth[i] || r.attribBuffer[0][i] != attrib[i])
+            {
+                std::fprintf(stderr, "scene=%u pixel=%d color=%08x/%08x depth=%08x/%08x attrib=%08x/%08x\n",
+                    scene, i, r.framebuffer[0][i], color[i],
+                    r.depthBuffer[0][i], depth[i], r.attribBuffer[0][i], attrib[i]);
+                return 1;
+            }
+            if (color[i] != color[0]) varied++;
+        }
+    }
+    assert(varied > 100000);
+    std::printf("gpu_3d_render_test: OK (24 full frames, %u varied pixels)\n", varied);
+}

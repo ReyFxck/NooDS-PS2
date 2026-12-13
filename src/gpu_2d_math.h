@@ -70,8 +70,67 @@ inline uint64_t gpu2dLoad64(const uint8_t *data, size_t index)
 // Backdrop clear is executed twice per visible scanline. Keep the stores
 // strictly typed as uint32_t (no aliasing tricks), but unroll eight pixels per
 // iteration to reduce loop/index overhead on the R5900.
+#if defined(NOODS_PS2) && defined(__mips__) && !defined(NOODS_PS2_PORTABLE_TEST)
+inline void gpu2dNativeFill32(void *data, int count, uint32_t value)
+{
+    uint8_t *destination = static_cast<uint8_t *>(data);
+    const uint8_t *end = destination + count * 4;
+    asm volatile(
+            "pextlw $8, %2, %2\n\t"
+            "pcpyld $8, $8, $8\n\t"
+            "1: sq $8, 0(%0)\n\t"
+            "sq $8, 16(%0)\n\t"
+            "sq $8, 32(%0)\n\t"
+            "sq $8, 48(%0)\n\t"
+            "addiu %0, %0, 64\n\t"
+            "bne %0, %1, 1b\n\t"
+            "nop\n\t"
+            : "+&r"(destination) : "r"(end), "r"(value)
+            : "$8", "memory");
+}
+
+inline bool gpu2dNativeFillWorks()
+{
+    static const bool valid = []() {
+        alignas(16) uint32_t probe[16] = {};
+        gpu2dNativeFill32(probe, 16, 0x89ABCDEFu);
+        for (auto word : probe)
+            if (word != 0x89ABCDEFu) return false;
+        return true;
+    }();
+    return valid;
+}
+#endif
+
+template<typename Word>
+inline void gpu2dFill32Words(Word *destination, int count, uint32_t value)
+{
+    static_assert(sizeof(Word) == 4, "32-bit words required");
+    if (count <= 0) return;
+#if defined(NOODS_PS2) && defined(__mips__) && !defined(NOODS_PS2_PORTABLE_TEST)
+    if (!(count & 15) && !(reinterpret_cast<uintptr_t>(destination) & 15u) &&
+        gpu2dNativeFillWorks())
+    {
+        gpu2dNativeFill32(destination, count, value);
+        return;
+    }
+#endif
+    const uint64_t pair = static_cast<uint64_t>(value) |
+        (static_cast<uint64_t>(value) << 32);
+    for (; count >= 2; count -= 2, destination += 2)
+        std::memcpy(destination, &pair, 8);
+    if (count) std::memcpy(destination, &value, 4);
+}
+
 inline void gpu2dFill32(uint32_t *destination, int count, uint32_t value)
 {
+#if defined(NOODS_PS2) && defined(__mips__) && !defined(NOODS_PS2_PORTABLE_TEST)
+    if (count > 0 && !(count & 15) && !(reinterpret_cast<uintptr_t>(destination) & 15u))
+    {
+        gpu2dFill32Words(destination, count, value);
+        return;
+    }
+#endif
     // EE/R5900 has native 64-bit stores. Production GPU buffers are explicitly
     // 8-byte aligned, so fill two identical 32-bit pixels per store. Keep a
     // 32-bit fallback for arbitrary callers/tests and use memcpy for the wide
@@ -164,6 +223,98 @@ inline uint64_t gpu2dRgb5PairToRgb6(uint64_t colors)
         ((colors & 0x0000001F0000001Full) << 1) |
         ((colors & 0x000003E0000003E0ull) << 2) |
         ((colors & 0x00007C0000007C00ull) << 3);
+}
+
+// Special 3D alpha uses TWO independently truncated terms. Pack R/G
+// into 16-bit lanes of a 32-bit value (no EE 64-bit multiply helper);
+// each product fits into 12 bits, so no channel can carry into another.
+inline uint32_t gpu2dBlend3D(uint32_t top, uint32_t lower, unsigned alpha)
+{
+    const uint32_t rgTop = (top & 63u) | ((top & 0xFC0u) << 10);
+    const uint32_t rgLower = (lower & 63u) | ((lower & 0xFC0u) << 10);
+    const unsigned beta = 64 - alpha;
+    const uint32_t rg = (((rgTop * alpha) >> 6) & 0x003F003Fu) +
+        (((rgLower * beta) >> 6) & 0x003F003Fu);
+    const uint32_t blue = ((((top >> 12) & 63u) * alpha) >> 6) +
+        ((((lower >> 12) & 63u) * beta) >> 6);
+    return (rg & 63u) | ((rg >> 10) & 0xFC0u) | (blue << 12);
+}
+
+#if defined(NOODS_PS2) && defined(__mips__) && !defined(NOODS_PS2_PORTABLE_TEST)
+inline void gpu2dNativeConvertRgb5Line(const uint32_t *source, uint32_t *out,
+    unsigned count)
+{
+        // R5900 MMI: each word is an independent RGB pixel. Load masks
+        // once, convert four pixels in parallel, store a full quadword.
+        alignas(16) static const uint32_t masks[16] = {
+            0xFFFC0000u,0xFFFC0000u,0xFFFC0000u,0xFFFC0000u,
+            31,31,31,31, 0x3E0,0x3E0,0x3E0,0x3E0,
+            0x7C00,0x7C00,0x7C00,0x7C00
+        };
+        const uint32_t *end = source + count;
+        asm volatile(
+            "lq $8, 0(%3)\n\t"
+            "lq $9, 16(%3)\n\t"
+            "lq $10, 32(%3)\n\t"
+            "lq $11, 48(%3)\n\t"
+            "1: lq $12, 0(%0)\n\t"
+            "pand $13, $12, $8\n\t"
+            "pand $14, $12, $9\n\t"
+            "psllw $14, $14, 1\n\t"
+            "por $13, $13, $14\n\t"
+            "pand $14, $12, $10\n\t"
+            "psllw $14, $14, 2\n\t"
+            "por $13, $13, $14\n\t"
+            "pand $14, $12, $11\n\t"
+            "psllw $14, $14, 3\n\t"
+            "por $13, $13, $14\n\t"
+            "sq $13, 0(%1)\n\t"
+            "addiu %0, %0, 16\n\t"
+            "addiu %1, %1, 16\n\t"
+            "bne %0, %2, 1b\n\t"
+            "nop\n\t"
+            : "+&r"(source), "+&r"(out) : "r"(end), "r"(masks)
+            : "$8", "$9", "$10", "$11", "$12", "$13", "$14", "memory");
+}
+
+inline bool gpu2dNativeConvertWorks()
+{
+    static const bool valid = []() {
+        alignas(16) uint32_t source[8] = {
+            0x0000001Fu, 0x000003E0u, 0x00007C00u, 0xFFFFFFFFu,
+            0xA5A5B2C3u, 0x02000000u, 0x00008000u, 0
+        };
+        alignas(16) uint32_t out[8] = {};
+        gpu2dNativeConvertRgb5Line(source, out, 8);
+        for (int i = 0; i < 8; i++)
+            if (out[i] != gpu2dRgb5ToRgb6(source[i])) return false;
+        return true;
+    }();
+    return valid;
+}
+#endif
+
+inline void gpu2dConvertRgb5Line(const uint32_t *source, uint32_t *out,
+    unsigned count)
+{
+#if defined(NOODS_PS2) && defined(__mips__) && !defined(NOODS_PS2_PORTABLE_TEST)
+    if (count && !(count & 3u) &&
+        !((reinterpret_cast<uintptr_t>(source) | reinterpret_cast<uintptr_t>(out)) & 15u) &&
+        gpu2dNativeConvertWorks())
+    {
+        gpu2dNativeConvertRgb5Line(source, out, count);
+        return;
+    }
+#endif
+    unsigned i = 0;
+    for (; i + 1 < count; i += 2)
+    {
+        uint64_t pair;
+        std::memcpy(&pair, source + i, 8);
+        pair = gpu2dRgb5PairToRgb6(pair);
+        std::memcpy(out + i, &pair, 8);
+    }
+    if (i < count) out[i] = gpu2dRgb5ToRgb6(source[i]);
 }
 
 // Extended tiled backgrounds are always 128, 256, 512, or 1024 pixels wide.

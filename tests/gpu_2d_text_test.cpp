@@ -66,6 +66,30 @@ int main()
         }
     }
 
+    for (unsigned a = 1; a <= 64; a++)
+    for (unsigned x = 0; x < 64; x++)
+    for (unsigned y = 0; y < 64; y++)
+    {
+        const uint32_t top = x | ((63 - x) << 6) | (y << 12);
+        const uint32_t lower = y | (x << 6) | ((63 - y) << 12);
+        uint32_t expected = 0;
+        for (unsigned shift = 0; shift < 18; shift += 6)
+            expected |= ((((top >> shift) & 63) * a / 64) +
+                (((lower >> shift) & 63) * (64 - a) / 64)) << shift;
+        assert(gpu2dBlend3D(top, lower, a) == expected);
+    }
+    alignas(16) uint32_t source[260], out[260];
+    for (auto &value : source) value = randomWord();
+    for (unsigned offset = 0; offset < 4; offset++)
+    {
+        gpu2dConvertRgb5Line(source + offset, out + offset, 255);
+        for (unsigned i = offset; i < offset + 255; i++)
+            assert(out[i] == gpu2dRgb5ToRgb6(source[i]));
+    }
+    gpu2dConvertRgb5Line(source, out, 256);
+    for (unsigned i = 0; i < 256; i++)
+        assert(out[i] == gpu2dRgb5ToRgb6(source[i]));
+
     const std::string bios9 = fixture(0x1000);
     const std::string bios7 = fixture(0x4000);
     const std::string firmware = fixture(0x40000);
@@ -112,7 +136,19 @@ int main()
             unsigned blend = n % 3 == 0 ? (randomWord() & 0x3FFFu) : 0;
             // Periodically exercise alternate display modes and master brightness.
             unsigned display = n % 13 == 0 ? 0 : (n % 17 == 0 ? 2 : 1);
+            const bool threeD = engine == 0 && (n & 128);
+            if (threeD)
+            {
+                uint32_t pixels[256];
+                for (int x = 0; x < 256; x++)
+                {
+                    const unsigned a = x % 7 == 0 ? 0 : (x % 5 == 0 ? 63 : (randomWord() & 63));
+                    pixels[x] = 0x04000000u | (a << 18) | (randomWord() & 0x3FFFFu);
+                }
+                core->gpu3DRenderer.setTestLine(line, pixels);
+            }
             gpu.writeDispCnt(~0u, (display << 16) | (bgMask << 8) |
+                (threeD ? 8u : 0u) |
                 (objects ? 0x1010u : 0) | (window << 13) |
                 ((objects && n % 7 == 0) ? 0x8000u : 0));
             gpu.writeWinH(0, 0xFFFF, 0x10A8);

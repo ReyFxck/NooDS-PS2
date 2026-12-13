@@ -254,8 +254,8 @@ class Gpu2D
         bool spBuffersInitialized = false;
 #endif
 
-        alignas(8) uint32_t framebuffer[256 * 192] = {};
-        alignas(8) uint32_t layers[2][256] = {};
+        alignas(16) uint32_t framebuffer[256 * 192] = {};
+        alignas(16) uint32_t layers[2][256] = {};
 #ifdef NOODS_PS2
         // CT16 framebuffer for direct GS upload - eliminates getFrame16 conversion
         alignas(8) uint16_t framebufferCT16[256 * 192] = {};

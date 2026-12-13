@@ -358,11 +358,11 @@ void Gpu2D::drawScanline(int line)
     textCoveredPixels = 0;
     windowMaskReady = false;
     windowAllMask = 0x3F;
-    // Mode 0 without blending or 3D has no consumer of BG priorities
+    // Mode 0 in ordered rendering has no consumer of BG priorities
     // after the ordered text pass. OBJ is still rendered first and its
     // priority is retained until a BG replaces it.
     const bool has3D = (dispCnt & (BIT(3) | BIT(8))) == (BIT(3) | BIT(8));
-    const bool plainTextMode = (dispCnt & 7) == 0 && !has3D;
+    const bool plainTextMode = (dispCnt & 7) == 0;
     textTopOnly = plainTextMode && bldCnt == 0;
     textBlendFast = plainTextMode && bldCnt != 0;
 #ifdef NOODS_PS2_PORTABLE_TEST
@@ -563,19 +563,10 @@ void Gpu2D::drawScanline(int line)
                 GPU2D_DETAIL_INC(composeDetail, directWrites, 256);
                 // All pixels in the specialized text pass are RGB5;
                 // no per-pair 3D flag test or fallback can be necessary.
-                if (textTopOnly)
+                if (textTopOnly && !has3D)
                 {
                     GPU2D_DETAIL_INC(composeDetail, rgbConversions, 256);
-                    for (int i = 0; i < 256; i += 4)
-                    {
-                        uint64_t lo, hi;
-                        std::memcpy(&lo, &layers[0][i], sizeof(lo));
-                        std::memcpy(&hi, &layers[0][i + 2], sizeof(hi));
-                        lo = gpu2dRgb5PairToRgb6(lo);
-                        hi = gpu2dRgb5PairToRgb6(hi);
-                        std::memcpy(&output[i], &lo, sizeof(lo));
-                        std::memcpy(&output[i + 2], &hi, sizeof(hi));
-                    }
+                    gpu2dConvertRgb5Line(layers[0], output, 256);
                 }
                 else
                 for (int i = 0; i < 256; i += 2)
@@ -642,15 +633,37 @@ void Gpu2D::drawScanline(int line)
                             gpu2dBlendAction(bldCnt, top, lower, semi != 0);
                     blendActionKey = bldCnt;
                 }
-                GPU2D_DETAIL_INC(composeDetail, rgbConversions, 256);
                 for (int i = 0; i < 256; i++)
                 {
                     const uint32_t raw = layers[0][i];
-                    uint32_t pixel = gpu2dRgb5ToRgb6(raw);
-                    const unsigned semi = (raw >> 19) & 64u;
-                    GPU2D_DETAIL_INC(composeDetail, semiTransparentPixels, semi != 0);
-                    const unsigned action = blendActions[semi |
-                        (blendBits[0][i] << 3) | blendBits[1][i]];
+                    uint32_t pixel;
+                    unsigned action;
+                    if (has3D && (raw & BIT(26)))
+                    {
+                        GPU2D_DETAIL_INC(composeDetail, threeDPixels, 1);
+                        // Only BG0 is 3D, so its lower layer is necessarily
+                        // RGB5. Preserve the special alpha-before-window rule.
+                        if (bldCnt & BIT(8 + blendBits[1][i]))
+                        {
+                            GPU2D_DETAIL_INC(composeDetail, special3DAlpha, 1);
+                            const uint32_t lower = gpu2dRgb5ToRgb6(layers[1][i]);
+                            const unsigned a = ((raw >> 18) & 63) + 1;
+                            output[i] = gpu2dBlend3D(raw, lower, a);
+                            GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
+                            continue;
+                        }
+                        pixel = raw;
+                        action = mode >= 2 && (bldCnt & BIT(blendBits[0][i])) ? mode : 0;
+                    }
+                    else
+                    {
+                        GPU2D_DETAIL_INC(composeDetail, rgbConversions, 1);
+                        pixel = gpu2dRgb5ToRgb6(raw);
+                        const unsigned semi = (raw >> 19) & 64u;
+                        GPU2D_DETAIL_INC(composeDetail, semiTransparentPixels, semi != 0);
+                        action = blendActions[semi |
+                            (blendBits[0][i] << 3) | blendBits[1][i]];
+                    }
                     if (action != 0)
                     {
                         if (!effectsUnmasked)
@@ -667,7 +680,9 @@ void Gpu2D::drawScanline(int line)
                         if (action == 1)
                         {
                             GPU2D_DETAIL_INC(composeDetail, alphaBlend, 1);
-                            const uint32_t blend = gpu2dRgb5ToRgb6(layers[1][i]);
+                            const uint32_t lower = layers[1][i];
+                            const uint32_t blend = (has3D && (lower & BIT(26)))
+                                ? lower : gpu2dRgb5ToRgb6(lower);
                             const uint32_t r = std::min<uint32_t>(
                                 alphaMulA[pixel & 63] + alphaMulB[blend & 63], 63);
                             const uint32_t g = std::min<uint32_t>(
@@ -1114,6 +1129,44 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
         GPU2D_DETAIL_INC(textDetail, threeD, 1);
         GPU2D_DETAIL_INC(textDetail, windowed, noWindows ? 0 : 1);
         const int8_t bgPriority = bgCnt[0] & 0x3;
+        if (TopOnly || FastBlend)
+        {
+            const bool objects = (dispCnt & BIT(12)) != 0;
+            for (int i = 0; i < 256; i++)
+            {
+                GPU2D_DETAIL_INC(textDetail, pixelsVisited, 1);
+                const uint32_t pixel = data[i];
+                if (!(pixel & 0xFC0000u))
+                {
+                    GPU2D_DETAIL_INC(textDetail, transparent, 1);
+                    continue;
+                }
+                if (!layerUnmasked && !(windowMask[i] & BIT(0)))
+                    continue;
+                GPU2D_DETAIL_INC(textDetail, writes, 1);
+                if (blendBits[0][i] >= 4 &&
+                    (!objects || bgPriority <= priorities[0][i]))
+                {
+                    if (FastBlend && blendBits[0][i] == 4)
+                    {
+                        layers[1][i] = layers[0][i];
+                        priorities[1][i] = priorities[0][i];
+                        blendBits[1][i] = 4;
+                    }
+                    layers[0][i] = pixel;
+                    blendBits[0][i] = 0;
+                    if (TopOnly) textCoveredPixels++;
+                }
+                else if (FastBlend && blendBits[1][i] >= 4 &&
+                    bgPriority <= priorities[1][i])
+                {
+                    layers[1][i] = pixel;
+                    blendBits[1][i] = 0;
+                    textCoveredPixels++;
+                }
+            }
+        }
+        else
         if (layerUnmasked)
         {
             for (int i = 0; i < 256; i++)

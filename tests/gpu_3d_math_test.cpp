@@ -75,6 +75,35 @@ int main()
         return 1;
     }
 
+    for (uint32_t n = 0; n <= 63 * 63; n++)
+        if (gpu3dDivide63(n) != n / 63) return 1;
+    for (uint32_t a = 0; a < 64; a++)
+    for (uint32_t b = 0; b < 64; b++)
+    for (uint32_t x = 0; x < 64; x++)
+    {
+        const uint32_t c1 = a | ((63 - a) << 6) | (b << 12) | (a << 18);
+        const uint32_t c2 = b | (a << 6) | ((63 - b) << 12) | (b << 18);
+        uint32_t expected = (a > b ? a : b) << 18;
+        for (uint32_t shift = 0; shift < 18; shift += 6)
+            expected |= referenceLinear((c1 >> shift) & 63,
+                (c2 >> shift) & 63, 0, x, 63) << shift;
+        if (gpu3dBlendColor63(c1, c2, x) != expected) return 1;
+    }
+    // Check direct advancement including decreasing-rounding state.
+    for (uint32_t span = 1; span < 257; span++)
+    for (uint32_t a : values)
+    for (uint32_t b : values)
+    {
+        Gpu3DLinearStepper jump(a, b, span), step(a, b, span);
+        const uint32_t first = span / 3, second = span - first;
+        jump.advanceBy(first);
+        for (uint32_t j = 0; j < first; j++) step.advance();
+        if (jump.current() != step.current()) return 1;
+        jump.advanceBy(second);
+        for (uint32_t j = 0; j < second; j++) step.advance();
+        if (jump.current() != step.current()) return 1;
+    }
+
     std::puts("gpu_3d_math_test: OK");
     return 0;
 }

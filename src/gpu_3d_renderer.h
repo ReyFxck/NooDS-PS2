@@ -71,6 +71,10 @@ class Gpu3DRenderer
         void drawScanline(int line);
 
         uint32_t *getLine(int line);
+#ifdef NOODS_PS2_PORTABLE_TEST
+        void setReferenceRasterizer(bool enabled) { referenceRasterizer = enabled; }
+        void setTestLine(int line, const uint32_t *pixels);
+#endif
 
 #ifdef NOODS_PROFILE
         void setProfileEnabled(bool enabled) { profileEnabled = enabled; }
@@ -120,9 +124,9 @@ class Gpu3DRenderer
 #endif
 #endif
 
-        alignas(8) uint32_t framebuffer[2][256 * 192] = {};
-        alignas(8) int32_t depthBuffer[2][256 * 192] = {};
-        alignas(8) uint32_t attribBuffer[2][256 * 192] = {};
+        alignas(16) uint32_t framebuffer[2][256 * 192] = {};
+        alignas(16) int32_t depthBuffer[2][256 * 192] = {};
+        alignas(16) uint32_t attribBuffer[2][256 * 192] = {};
         uint8_t stencilBuffer[256 * 192] = {};
         bool stencilClear[256] = {};
 
@@ -132,6 +136,10 @@ class Gpu3DRenderer
         // renderer doesn't rescan every polygon for all 192 scanlines.
         uint32_t polygonLineMask[192][64] = {};
         uint8_t polygonMaskWords = 0;
+        uint32_t translucentMask[64] = {};
+#ifdef NOODS_PS2_PORTABLE_TEST
+        bool referenceRasterizer = false;
+#endif
 
         int activeThreads = 0;
         std::thread *threads[3] = {};

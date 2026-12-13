@@ -24,6 +24,7 @@
 
 #include "gpu_3d_renderer.h"
 #include "gpu_3d_math.h"
+#include "gpu_2d_math.h"
 #include "core.h"
 #include "settings.h"
 
@@ -116,6 +117,14 @@ uint32_t *Gpu3DRenderer::getLine(int line)
     return &framebuffer[0][256 * line];
 }
 
+#ifdef NOODS_PS2_PORTABLE_TEST
+void Gpu3DRenderer::setTestLine(int line, const uint32_t *pixels)
+{
+    std::memcpy(&framebuffer[0][line * 256], pixels, 256 * sizeof(uint32_t));
+    ready[line].store(3);
+}
+#endif
+
 void Gpu3DRenderer::drawScanline(int line)
 {
     if (line == 0)
@@ -143,6 +152,7 @@ void Gpu3DRenderer::drawScanline(int line)
         // can then skip all polygons that do not intersect its line instead of
         // repeating polygonCount range checks 192 times per frame.
         memset(polygonLineMask, 0, sizeof(polygonLineMask));
+        memset(translucentMask, 0, sizeof(translucentMask));
         const int polygonCount = core->gpu3D.getPolygonCount();
         polygonMaskWords = static_cast<uint8_t>(
             (polygonCount + 31) >> 5);
@@ -153,6 +163,9 @@ void Gpu3DRenderer::drawScanline(int line)
             polygonBot[i] =   0;
 
             _Polygon *polygon = &polygons[i];
+            if (polygon->alpha < 0x3F || polygon->textureFmt == 1 ||
+                polygon->textureFmt == 6)
+                translucentMask[i >> 5] |= 1u << (i & 31);
             for (int j = 0; j < polygon->size; j++)
             {
                 Vertex *vertex = &polygon->vertices[j];
@@ -280,20 +293,9 @@ void Gpu3DRenderer::drawScanline1(int line)
     uint32_t *colorLine = &framebuffer[0][line * 256];
     int32_t *depthLine = &depthBuffer[0][line * 256];
     uint32_t *attribLine = &attribBuffer[0][line * 256];
-    const uint64_t colorPair = static_cast<uint64_t>(color) |
-        (static_cast<uint64_t>(color) << 32);
-    const uint32_t depthBits = static_cast<uint32_t>(depth);
-    const uint64_t depthPair = static_cast<uint64_t>(depthBits) |
-        (static_cast<uint64_t>(depthBits) << 32);
-    const uint64_t attribPair = static_cast<uint64_t>(attrib) |
-        (static_cast<uint64_t>(attrib) << 32);
-
-    for (int i = 0; i < 256; i += 2)
-    {
-        std::memcpy(&colorLine[i], &colorPair, sizeof(colorPair));
-        std::memcpy(&depthLine[i], &depthPair, sizeof(depthPair));
-        std::memcpy(&attribLine[i], &attribPair, sizeof(attribPair));
-    }
+    gpu2dFill32(colorLine, 256, color);
+    gpu2dFill32Words(depthLine, 256, static_cast<uint32_t>(depth));
+    gpu2dFill32(attribLine, 256, attrib);
 
     stencilClear[line] = false;
 
@@ -311,26 +313,31 @@ void Gpu3DRenderer::drawScanline1(int line)
     // Draw only polygons pre-indexed for this scanline. Two tiny bitset
     // passes preserve the original solid-then-translucent ordering without
     // heap allocation or a 4 KiB per-thread temporary index buffer.
-    _Polygon *polygons = core->gpu3D.getPolygons();
     for (int pass = 0; pass < 2; pass++)
     {
         const bool wantTranslucent = pass != 0;
         for (int word = 0; word < polygonMaskWords; word++)
         {
-            uint32_t bits = polygonLineMask[line][word];
+            uint32_t bits = polygonLineMask[line][word] &
+                (wantTranslucent ? translucentMask[word] : ~translucentMask[word]);
+#ifdef NOODS_PS2_PORTABLE_TEST
+            if (referenceRasterizer) bits = polygonLineMask[line][word];
+#endif
             while (bits)
             {
                 const int bit = __builtin_ctz(bits);
                 const int i = (word << 5) + bit;
                 bits &= bits - 1;
 
-                _Polygon *polygon = &polygons[i];
-                const bool translucent =
-                    polygon->alpha < 0x3F ||
-                    polygon->textureFmt == 1 ||
-                    polygon->textureFmt == 6;
-                if (translucent == wantTranslucent)
-                    drawPolygon(line, i);
+#ifdef NOODS_PS2_PORTABLE_TEST
+                if (referenceRasterizer)
+                {
+                    const _Polygon &p = core->gpu3D.getPolygons()[i];
+                    if ((p.alpha < 63 || p.textureFmt == 1 || p.textureFmt == 6)
+                        != wantTranslucent) continue;
+                }
+#endif
+                drawPolygon(line, i);
             }
         }
     }
@@ -580,6 +587,9 @@ uint32_t Gpu3DRenderer::interpolateEdge(uint32_t v1, uint32_t v2, uint32_t x1, u
 
 uint32_t Gpu3DRenderer::interpolateColor(uint32_t c1, uint32_t c2, uint32_t x1, uint32_t x, uint32_t x2)
 {
+    // All per-pixel 3D alpha/AA calls use the fixed 0..63 interval.
+    if (x1 == 0 && x2 == 63)
+        return gpu3dBlendColor63(c1, c2, x);
     // Apply linear interpolation separately on the RGB values
     uint32_t r = interpolateLinear((c1 >>  0) & 0x3F, (c2 >>  0) & 0x3F, x1, x, x2);
     uint32_t g = interpolateLinear((c1 >>  6) & 0x3F, (c2 >>  6) & 0x3F, x1, x, x2);
@@ -841,6 +851,11 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
 void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
 {
     _Polygon *polygon = &core->gpu3D.getPolygons()[polygonIndex];
+#ifdef NOODS_PS2_PORTABLE_TEST
+    const bool fastRasterizer = !referenceRasterizer;
+#else
+    constexpr bool fastRasterizer = true;
+#endif
 
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
     bool profileSampled = false;
@@ -1290,25 +1305,77 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
     // RGB/ST only use linear interpolation for equal W. Avoid constructing
     // five quotient/remainder steppers that perspective polygons never use.
     const uint32_t attributeSpan = linearFill ? fillSpan : 0;
+    const uint32_t textureSpan = fastRasterizer && !polygon->textureFmt
+        ? 0 : attributeSpan;
     Gpu3DLinearStepper linearR(r1, r2, attributeSpan);
     Gpu3DLinearStepper linearG(g1, g2, attributeSpan);
     Gpu3DLinearStepper linearB(b1, b2, attributeSpan);
     Gpu3DLinearStepper linearS(
         static_cast<uint32_t>(s1 + 0xFFFF),
-        static_cast<uint32_t>(s2 + 0xFFFF), attributeSpan);
+        static_cast<uint32_t>(s2 + 0xFFFF), textureSpan);
     Gpu3DLinearStepper linearT(
         static_cast<uint32_t>(t1 + 0xFFFF),
-        static_cast<uint32_t>(t2 + 0xFFFF), attributeSpan);
+        static_cast<uint32_t>(t2 + 0xFFFF), textureSpan);
     // Z is screen-linear even when RGB/ST use perspective correction. Keep
     // the wrapped-product fallback: exact incremental arithmetic would change
     // the original result when its uint32_t multiplication overflows.
     const bool linearZExact = !polygon->wBuffer &&
         Gpu3DLinearStepper::matchesWrappedUint32Formula(z1, z2, fillSpan);
     Gpu3DLinearStepper linearZ(z1, z2, linearZExact ? fillSpan : 0);
-    uint32_t linearX = x1;
+    uint32_t linearX = x1, colorX = x1, textureX = x1;
+    auto advanceColorTo = [&](uint32_t x)
+    {
+        if (linearFill && x > colorX)
+        {
+            const uint32_t count = x - colorX;
+            linearR.advanceBy(count); linearG.advanceBy(count); linearB.advanceBy(count);
+            colorX = x;
+        }
+    };
+    auto advanceTextureTo = [&](uint32_t x)
+    {
+        if (textureSpan && x > textureX)
+        {
+            const uint32_t count = x - textureX;
+            linearS.advanceBy(count); linearT.advanceBy(count);
+            textureX = x;
+        }
+    };
+
+    // Hidden edges cannot write for non-shadow solid/unblended surfaces.
+    // Clip the span before performing depth/texture work; wireframes and
+    // potentially translucent textured edges still use their original loop.
+    const bool trimHidden = fastRasterizer && polygon->mode != 3 &&
+        polygon->alpha != 0 && (!(disp3DCnt & BIT(3)) ||
+            (polygon->alpha == 63 && polygon->textureFmt == 0));
+    const uint32_t beginX = trimHidden ? std::max(x1, x1e) : x1;
+    const uint32_t endX = trimHidden ? std::min(x4, x4e) : x4;
+    const bool flatColor = fastRasterizer && r1 == r2 && g1 == g2 && b1 == b2;
+    const uint32_t alphaBits = (polygon->alpha ? polygon->alpha : 63) << 18;
+    const uint32_t baseColor = alphaBits | ((b1 >> 3) << 12) | ((g1 >> 3) << 6) | (r1 >> 3);
+    // Cache just the preceding texel, scoped to this polygon/scanline.
+    // A magnified texture often samples the same coordinate repeatedly.
+    // The CPU cannot modify VRAM during a synchronous draw; disable this
+    // reuse on the threaded path.
+    const bool reuseTexel = fastRasterizer && activeThreads == 0;
+    bool texelValid = false;
+    int lastS = 0, lastT = 0;
+    uint32_t lastTexel = 0;
+    auto sampleTexture = [&](int s, int t)
+    {
+        if (reuseTexel && texelValid && s == lastS && t == lastT)
+            return lastTexel;
+        uint32_t value = readTexture(polygon, s, t, basePalette,
+            textureSizeShiftS, profileSampled);
+        if (reuseTexel)
+        {
+            texelValid = true; lastS = s; lastT = t; lastTexel = value;
+        }
+        return value;
+    };
 
     // Draw a line segment
-    for (uint32_t x = x1; x < x4; x++)
+    for (uint32_t x = beginX; x < endX; x++)
     {
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
         if (profileSampled)
@@ -1354,13 +1421,10 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
         if (x > linearX)
         {
             const uint32_t advance = x - linearX;
-            if (linearFill)
+            if (!fastRasterizer)
             {
-                linearR.advanceBy(advance);
-                linearG.advanceBy(advance);
-                linearB.advanceBy(advance);
-                linearS.advanceBy(advance);
-                linearT.advanceBy(advance);
+                advanceColorTo(x);
+                advanceTextureTo(x);
             }
             if (linearZExact) linearZ.advanceBy(advance);
             linearX = x;
@@ -1447,6 +1511,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
 #ifdef NOODS_PS2
         if (polygon->textureFmt != 0)
         {
+            if (fastRasterizer) advanceTextureTo(x);
             // Sample first: modulation and toon multiply texture alpha by
             // polygon alpha. A zero result can never write color or depth.
             // Decal/shadow retain polygon alpha and must not take this path.
@@ -1458,8 +1523,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
                 linearT.current() :
                 fillValue(static_cast<uint32_t>(t1 + 0xFFFF),
                     static_cast<uint32_t>(t2 + 0xFFFF))) - 0xFFFF;
-            texel = readTexture(polygon, s >> 4, t >> 4, basePalette,
-                textureSizeShiftS, profileSampled);
+            texel = sampleTexture(s >> 4, t >> 4);
 
             if (!(texel & 0xFC0000u) &&
                 (polygon->mode == 0 || polygon->mode == 2))
@@ -1474,18 +1538,24 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
 
 #endif
         // Interpolate the vertex color at the current pixel.
-        uint32_t r = (linearFill ? linearR.current() :
-            fillValue(r1, r2)) >> 3;
-        uint32_t g = (linearFill ? linearG.current() :
-            fillValue(g1, g2)) >> 3;
-        uint32_t b = (linearFill ? linearB.current() :
-            fillValue(b1, b2)) >> 3;
-        uint32_t color = ((polygon->alpha ? polygon->alpha : 0x3F) << 18) | (b << 12) | (g << 6) | r;
+        uint32_t color = baseColor;
+        if (!flatColor)
+        {
+            if (fastRasterizer) advanceColorTo(x);
+            uint32_t r = (linearFill ? linearR.current() :
+                fillValue(r1, r2)) >> 3;
+            uint32_t g = (linearFill ? linearG.current() :
+                fillValue(g1, g2)) >> 3;
+            uint32_t b = (linearFill ? linearB.current() :
+                fillValue(b1, b2)) >> 3;
+            color = alphaBits | (b << 12) | (g << 6) | r;
+        }
 
         // Blend the texture with the vertex color.
         if (polygon->textureFmt != 0)
         {
 #ifndef NOODS_PS2
+            if (fastRasterizer) advanceTextureTo(x);
             int s = static_cast<int>(linearFill ?
                 linearS.current() :
                 fillValue(static_cast<uint32_t>(s1 + 0xFFFF),
@@ -1494,8 +1564,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
                 linearT.current() :
                 fillValue(static_cast<uint32_t>(t1 + 0xFFFF),
                     static_cast<uint32_t>(t2 + 0xFFFF))) - 0xFFFF;
-            texel = readTexture(polygon, s >> 4, t >> 4, basePalette,
-                textureSizeShiftS, profileSampled);
+            texel = sampleTexture(s >> 4, t >> 4);
 #endif
             // Apply texture blending
             // These formulas are a translation of the pseudocode from GBATEK to C++
