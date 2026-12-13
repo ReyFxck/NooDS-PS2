@@ -67,7 +67,7 @@ inline unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
         const uint32_t initial = r[d.reg];
         const uint64_t distance = d.add ? (uint64_t(1)<<32)-initial :
             (initial ? uint64_t(initial) : (uint64_t(1)<<32));
-        taken = unsigned(std::min<uint64_t>(distance-1,std::min(budget/4u,256u)));
+        taken = unsigned(std::min<uint64_t>(distance-1,std::min<uint32_t>(budget/4u,256u)));
         const unsigned remaining = budget-taken*4;
         exit = uint64_t(taken)+1 == distance && remaining >= 2 && taken < 256;
         prefix = !exit && remaining >= 1 && taken < 256;
@@ -82,7 +82,7 @@ inline unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
         Ps2ArmAlu::execute(d.opcode,r,&cpsr);
         if (Ps2ArmAlu::conditionPassed(d.condition,cpsr))
         {
-            taken = std::min(budget/4u,256u);
+            taken = std::min<uint32_t>(budget/4u,256u);
             prefix = taken < 256 && budget-taken*4 >= 1;
         }
         else exit = true;
