@@ -167,6 +167,8 @@ uint32_t Gpu2D::rgb5ToRgb6(uint32_t color)
 void Gpu2D::drawGbaScanline(int line)
 {
     textFrontToBack = false;
+    textTopOnly = false;
+    textBlendFast = false;
     textCoveredPixels = 0;
     windowMaskReady = false;
     windowAllMask = 0x3F;
@@ -351,9 +353,21 @@ void Gpu2D::drawGbaScanline(int line)
 void Gpu2D::drawScanline(int line)
 {
     textFrontToBack = false;
+    textTopOnly = false;
+    textBlendFast = false;
     textCoveredPixels = 0;
     windowMaskReady = false;
     windowAllMask = 0x3F;
+    // Mode 0 without blending or 3D has no consumer of BG priorities
+    // after the ordered text pass. OBJ is still rendered first and its
+    // priority is retained until a BG replaces it.
+    const bool has3D = (dispCnt & (BIT(3) | BIT(8))) == (BIT(3) | BIT(8));
+    const bool plainTextMode = (dispCnt & 7) == 0 && !has3D;
+    textTopOnly = plainTextMode && bldCnt == 0;
+    textBlendFast = plainTextMode && bldCnt != 0;
+#ifdef NOODS_PS2_PORTABLE_TEST
+    if (referenceTextRenderer) textTopOnly = textBlendFast = false;
+#endif
     // Reload the internal registers at the start of the frame
     if (line == 0)
     {
@@ -408,7 +422,8 @@ void Gpu2D::drawScanline(int line)
         // pixel path below and halving this fixed scanline clear.
         uint16_t backdrop = gpu2dLoad16(palette, 0) & ~BIT(15);
         gpu2dFill32(layers[0], 256, backdrop);
-        gpu2dFillBytes(priorities[0], 256 * sizeof(uint8_t), 4);
+        if (!textTopOnly || (dispCnt & BIT(12)))
+            gpu2dFillBytes(priorities[0], 256 * sizeof(uint8_t), 4);
         gpu2dFillBytes(blendBits[0], 256 * sizeof(uint8_t), 5);
         if (bldCnt != 0)
         {
@@ -450,7 +465,7 @@ void Gpu2D::drawScanline(int line)
             }
             // Sorting pays when there are more BGs than observable slots.
             // Keep the original compact path when neither layer can be hidden.
-            textFrontToBack = count > (bldCnt != 0 ? 2 : 1);
+            textFrontToBack = textTopOnly || textBlendFast || count > (bldCnt != 0 ? 2 : 1);
             if (textFrontToBack)
             {
                 for (int i = 0; i < count; i++)
@@ -546,6 +561,23 @@ void Gpu2D::drawScanline(int line)
 
                 GPU2D_DETAIL_INC(composeDetail, pixels, 256);
                 GPU2D_DETAIL_INC(composeDetail, directWrites, 256);
+                // All pixels in the specialized text pass are RGB5;
+                // no per-pair 3D flag test or fallback can be necessary.
+                if (textTopOnly)
+                {
+                    GPU2D_DETAIL_INC(composeDetail, rgbConversions, 256);
+                    for (int i = 0; i < 256; i += 4)
+                    {
+                        uint64_t lo, hi;
+                        std::memcpy(&lo, &layers[0][i], sizeof(lo));
+                        std::memcpy(&hi, &layers[0][i + 2], sizeof(hi));
+                        lo = gpu2dRgb5PairToRgb6(lo);
+                        hi = gpu2dRgb5PairToRgb6(hi);
+                        std::memcpy(&output[i], &lo, sizeof(lo));
+                        std::memcpy(&output[i + 2], &hi, sizeof(hi));
+                    }
+                }
+                else
                 for (int i = 0; i < 256; i += 2)
                 {
                     uint64_t pair;
@@ -596,6 +628,72 @@ void Gpu2D::drawScanline(int line)
                 noWindows ? 0 : 1);
             GPU2D_DETAIL_INC(composeDetail, pixels, 256);
 
+            if (textBlendFast)
+            {
+                // Resolve BLDCNT's decision tree only when its value changes,
+                // rather than performing variable shifts and numerous mode
+                // branches on every pixel of a 2D scanline.
+                if (blendActionKey != bldCnt)
+                {
+                    for (unsigned semi = 0; semi < 2; semi++)
+                    for (unsigned top = 0; top < 6; top++)
+                    for (unsigned lower = 0; lower < 6; lower++)
+                        blendActions[(semi << 6) | (top << 3) | lower] =
+                            gpu2dBlendAction(bldCnt, top, lower, semi != 0);
+                    blendActionKey = bldCnt;
+                }
+                GPU2D_DETAIL_INC(composeDetail, rgbConversions, 256);
+                for (int i = 0; i < 256; i++)
+                {
+                    const uint32_t raw = layers[0][i];
+                    uint32_t pixel = gpu2dRgb5ToRgb6(raw);
+                    const unsigned semi = (raw >> 19) & 64u;
+                    GPU2D_DETAIL_INC(composeDetail, semiTransparentPixels, semi != 0);
+                    const unsigned action = blendActions[semi |
+                        (blendBits[0][i] << 3) | blendBits[1][i]];
+                    if (action != 0)
+                    {
+                        if (!effectsUnmasked)
+                        {
+                            GPU2D_DETAIL_INC(composeDetail, windowChecks, 1);
+                            if (!(windowMask[i] & BIT(5)))
+                            {
+                                GPU2D_DETAIL_INC(composeDetail, windowRejects, 1);
+                                GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
+                                output[i] = pixel;
+                                continue;
+                            }
+                        }
+                        if (action == 1)
+                        {
+                            GPU2D_DETAIL_INC(composeDetail, alphaBlend, 1);
+                            const uint32_t blend = gpu2dRgb5ToRgb6(layers[1][i]);
+                            const uint32_t r = std::min<uint32_t>(
+                                alphaMulA[pixel & 63] + alphaMulB[blend & 63], 63);
+                            const uint32_t g = std::min<uint32_t>(
+                                alphaMulA[(pixel >> 6) & 63] +
+                                alphaMulB[(blend >> 6) & 63], 63);
+                            const uint32_t b = std::min<uint32_t>(
+                                alphaMulA[(pixel >> 12) & 63] +
+                                alphaMulB[(blend >> 12) & 63], 63);
+                            pixel = (b << 12) | (g << 6) | r;
+                        }
+                        else
+                        {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+                            if (action == 2) GPU2D_DETAIL_INC(composeDetail, brightUp, 1);
+                            else GPU2D_DETAIL_INC(composeDetail, brightDown, 1);
+#endif
+                            const uint8_t *table = action == 2 ? blendBrightUp : blendBrightDown;
+                            pixel = (table[(pixel >> 12) & 63] << 12) |
+                                (table[(pixel >> 6) & 63] << 6) | table[pixel & 63];
+                        }
+                    }
+                    GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
+                    output[i] = pixel;
+                }
+            }
+            else
             for (int i = 0; i < 256; i++)
             {
                 uint32_t pixel = layers[0][i];
@@ -967,13 +1065,17 @@ void Gpu2D::drawObjPixel(int line, int x, uint32_t pixel, int8_t priority)
 
 void Gpu2D::drawText(int bg, int line, int mosaicLine)
 {
-    if (textFrontToBack)
+    if (textTopOnly)
+        drawTextOrdered<true, true>(bg, line, mosaicLine);
+    else if (textBlendFast)
+        drawTextOrdered<true, false, true>(bg, line, mosaicLine);
+    else if (textFrontToBack)
         drawTextOrdered<true>(bg, line, mosaicLine);
     else
         drawTextOrdered<false>(bg, line, mosaicLine);
 }
 
-template<bool Ordered>
+template<bool Ordered, bool TopOnly, bool FastBlend>
 void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
 {
 #ifdef NOODS_PROFILE
@@ -1074,7 +1176,11 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
     bool visibleTiles[33] = {};
     const bool simpleTop = Ordered && textFirstBackground &&
         !(dispCnt & BIT(12)) && layerUnmasked;
-    if (simpleTop)
+    if (TopOnly || FastBlend)
+    {
+        // No per-scanline destination prepass: coverage is checked by tile.
+    }
+    else if (simpleTop)
         memset(visibleTiles, 1, sizeof(visibleTiles));
     else if (Ordered)
     {
@@ -1096,9 +1202,91 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
         }
     }
 
+    const bool hasObjects = (dispCnt & BIT(12)) != 0;
+    bool freeTile = false;
+    // Bits 2 of the layer IDs distinguish OBJ/backdrop (4/5) from
+    // an already painted BG (0..3). Test eight destinations at a time.
+    auto tileAvailable = [&](int tileIndex)
+    {
+        freeTile = simpleTop;
+        if (simpleTop) return true;
+        const int left = tileIndex * 8 - fineX;
+        if (left >= 0 && left <= 248)
+        {
+            constexpr uint64_t mask = 0x0404040404040404ull;
+            const uint64_t ids = gpu2dLoad64(
+                reinterpret_cast<const uint8_t *>(blendBits[0]), left);
+            const uint64_t available = FastBlend
+                ? gpu2dLoad64(reinterpret_cast<const uint8_t *>(blendBits[1]), left) & mask
+                : ids & mask;
+            // All backdrop in the top slot implies the lower slot is
+            // backdrop too. In that case the first opaque BG doesn't need
+            // to copy anything into the lower layer.
+            freeTile = layerUnmasked && (hasObjects || FastBlend
+                ? ids == 0x0505050505050505ull : available == mask);
+            return available != 0;
+        }
+        // At the clipped edges only access in-range pixels.
+        for (int x = std::max(0, left); x < std::min(256, left + 8); x++)
+            if (blendBits[FastBlend ? 1 : 0][x] >= 4) return true;
+        return false;
+    };
+
     auto putTextPixel = [&](int x, const uint8_t *pal, uint8_t index)
     {
         GPU2D_DETAIL_INC(textDetail, writes, 1);
+        if (TopOnly)
+        {
+            // Once a BG is drawn, no later BG can outrank it (the caller
+            // sorted by priority and BG ID). Only existing OBJ may compete.
+            if (!freeTile &&
+                (blendBits[0][x] < 4 ||
+                 (hasObjects && bgPriority > priorities[0][x]) ||
+                 (!layerUnmasked && !(windowMask[x] & BIT(bg)))))
+            {
+                GPU2D_DETAIL_INC(textDetail, rejected, 1);
+                return;
+            }
+            GPU2D_DETAIL_INC(textDetail, paletteReads, 1);
+            layers[0][x] = gpu2dLoad16(pal, index * 2) | BIT(15);
+            blendBits[0][x] = bg;
+            textCoveredPixels++;
+            return;
+        }
+        if (FastBlend)
+        {
+            // A later (weaker) BG cannot replace a previously painted BG.
+            // Retain both layer IDs and the OBJ priority for special alpha
+            // and window effects, without precomputing 256 destinations.
+            if (!layerUnmasked && !(windowMask[x] & BIT(bg)))
+            {
+                GPU2D_DETAIL_INC(textDetail, rejected, 1);
+                return;
+            }
+            if (freeTile || (blendBits[0][x] >= 4 &&
+                bgPriority <= priorities[0][x]))
+            {
+                if (!freeTile)
+                {
+                    layers[1][x] = layers[0][x];
+                    priorities[1][x] = priorities[0][x];
+                    blendBits[1][x] = blendBits[0][x];
+                }
+                GPU2D_DETAIL_INC(textDetail, paletteReads, 1);
+                layers[0][x] = gpu2dLoad16(pal, index * 2) | BIT(15);
+                blendBits[0][x] = bg;
+            }
+            else if (blendBits[1][x] >= 4 && bgPriority <= priorities[1][x])
+            {
+                GPU2D_DETAIL_INC(textDetail, paletteReads, 1);
+                layers[1][x] = gpu2dLoad16(pal, index * 2) | BIT(15);
+                blendBits[1][x] = bg;
+                textCoveredPixels++;
+            }
+            else
+                GPU2D_DETAIL_INC(textDetail, rejected, 1);
+            return;
+        }
         if (!Ordered)
         {
             // Keep the original insertion path for single-BG, GBA and mixed
@@ -1192,7 +1380,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
         for (int tileIndex = 0; tileIndex < tileCount; tileIndex++)
         {
             GPU2D_DETAIL_INC(textDetail, tiles, 1);
-            if (Ordered && !visibleTiles[tileIndex])
+            if ((TopOnly || FastBlend) ? !tileAvailable(tileIndex) : (Ordered && !visibleTiles[tileIndex]))
             {
                 GPU2D_DETAIL_INC(textDetail, culledTiles, 1);
                 continue;
@@ -1270,6 +1458,21 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             gpu2dVisibleTextTile(firstX, xStep, begin, end);
             if (begin >= end)
                 continue;
+            if ((TopOnly || FastBlend) && freeTile && begin == 0 && end == 8 &&
+                gpu2dTextRowOpaque8(indices))
+            {
+                const int left = i - fineX;
+                gpu2dWriteOpaqueTextTile<8>(
+                    layers[0] + left, pal, indices, xStep < 0);
+                const uint64_t ids = 0x0101010101010101ull * bg;
+                std::memcpy(blendBits[0] + left, &ids, sizeof(ids));
+                if (TopOnly)
+                    textCoveredPixels += 8;
+                GPU2D_DETAIL_INC(textDetail, pixelsVisited, 8);
+                GPU2D_DETAIL_INC(textDetail, writes, 8);
+                GPU2D_DETAIL_INC(textDetail, paletteReads, 8);
+                continue;
+            }
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
             if (textDetail)
             {
@@ -1315,7 +1518,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
         for (int tileIndex = 0; tileIndex < tileCount; tileIndex++)
         {
             GPU2D_DETAIL_INC(textDetail, tiles, 1);
-            if (Ordered && !visibleTiles[tileIndex])
+            if ((TopOnly || FastBlend) ? !tileAvailable(tileIndex) : (Ordered && !visibleTiles[tileIndex]))
             {
                 GPU2D_DETAIL_INC(textDetail, culledTiles, 1);
                 continue;
@@ -1392,6 +1595,21 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             gpu2dVisibleTextTile(firstX, xStep, begin, end);
             if (begin >= end)
                 continue;
+            if ((TopOnly || FastBlend) && freeTile && begin == 0 && end == 8 &&
+                gpu2dTextRowOpaque4(indices))
+            {
+                const int left = i - fineX;
+                gpu2dWriteOpaqueTextTile<4>(
+                    layers[0] + left, pal, indices, xStep < 0);
+                const uint64_t ids = 0x0101010101010101ull * bg;
+                std::memcpy(blendBits[0] + left, &ids, sizeof(ids));
+                if (TopOnly)
+                    textCoveredPixels += 8;
+                GPU2D_DETAIL_INC(textDetail, pixelsVisited, 8);
+                GPU2D_DETAIL_INC(textDetail, writes, 8);
+                GPU2D_DETAIL_INC(textDetail, paletteReads, 8);
+                continue;
+            }
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
             if (textDetail)
             {

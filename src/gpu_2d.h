@@ -181,6 +181,10 @@ class Gpu2D
         uint16_t *getFramebuffer16() { return framebufferCT16; }
 #endif
         uint32_t *getRawLine()     { return layers[0];   }
+#ifdef NOODS_PS2_PORTABLE_TEST
+        // Compare the optimized renderer with the previous scanline path.
+        void setReferenceTextRenderer(bool enabled) { referenceTextRenderer = enabled; }
+#endif
 
 #ifdef NOODS_PROFILE
         void setProfileEnabled(bool enabled) { profileEnabled = enabled; }
@@ -257,11 +261,16 @@ class Gpu2D
         alignas(8) uint16_t framebufferCT16[256 * 192] = {};
 #endif
         int8_t priorities[2][256] = {};
-        int8_t blendBits[2][256] = {};
+        alignas(8) int8_t blendBits[2][256] = {};
         uint8_t windowMask[256] = {};
         uint8_t windowAllMask = 0x3F;
         bool windowMaskReady = false;
         bool textFrontToBack = false;
+        bool textTopOnly = false;
+        bool textBlendFast = false;
+#ifdef NOODS_PS2_PORTABLE_TEST
+        bool referenceTextRenderer = false;
+#endif
         bool textFirstBackground = false;
         uint16_t textCoveredPixels = 0;
 
@@ -295,6 +304,8 @@ class Gpu2D
         // Register-derived color tables. BLDALPHA/BLDY/MASTER_BRIGHT only
         // change on MMIO writes, so avoid recomputing channel multiplies for
         // every composed pixel.
+        uint16_t blendActionKey = 0xFFFF;
+        uint8_t blendActions[128] = {};
         uint8_t alphaMulA[64] = {};
         uint8_t alphaMulB[64] = {};
         uint8_t blendBrightUp[64] = {};
@@ -340,7 +351,7 @@ class Gpu2D
         void drawObjPixelNoWindow(int x, uint32_t pixel,
             int8_t priority);
 
-        template<bool Ordered>
+        template<bool Ordered, bool TopOnly = false, bool FastBlend = false>
         void drawTextOrdered(int bg, int line, int mosaicLine);
         void drawText(int bg, int line, int mosaicLine);
         void drawAffine(int bg, int line);

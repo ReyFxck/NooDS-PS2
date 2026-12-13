@@ -192,6 +192,62 @@ inline uint32_t gpu2dExtendedPixelOffset(uint16_t tile, int x, int y)
         (localY << 3) | localX;
 }
 
+// Composition action for a pair of 2D surfaces. OBJ semi-transparency
+// overrides normal BLDCNT mode/first-target selection if the lower surface
+// is a second target. Window effect masking is applied separately.
+inline uint8_t gpu2dBlendAction(uint16_t control, unsigned top,
+    unsigned lower, bool semi)
+{
+    const unsigned mode = (control >> 6) & 3;
+    const bool first = (control & (1u << top)) != 0;
+    const bool second = (control & (1u << (8 + lower))) != 0;
+    if (semi)
+        return second ? 1 : (mode >= 2 && first ? mode : 0);
+    return first && (mode != 1 || second) ? mode : 0;
+}
+
+// Test for transparent texels without unpacking the entire row.
+// The subtraction idiom detects whether ANY byte is zero (not its position).
+inline bool gpu2dTextRowOpaque8(uint64_t indices)
+{
+    return ((indices - 0x0101010101010101ull) & ~indices &
+        0x8080808080808080ull) == 0;
+}
+
+inline bool gpu2dTextRowOpaque4(uint32_t indices)
+{
+    return ((indices | (indices >> 1) | (indices >> 2) |
+        (indices >> 3)) & 0x11111111u) == 0x11111111u;
+}
+
+// Fast whole-tile write when the eight destinations are available and all
+// indices are opaque. Palette is read live: VRAM/palette changes between
+// scanlines are never hidden behind a decoded-tile cache.
+template<unsigned Bits, bool Flip, typename Packed>
+inline __attribute__((always_inline)) void gpu2dWriteOpaqueTextTileOrder(
+    uint32_t *out, const uint8_t *palette, Packed indices)
+{
+    constexpr unsigned mask = (1u << Bits) - 1;
+#define GPU2D_TEXT_TEXEL(j) \
+    out[Flip ? 7 - (j) : (j)] = 0x8000u | \
+        gpu2dLoad16(palette, ((indices >> ((j) * Bits)) & mask) * 2)
+    GPU2D_TEXT_TEXEL(0); GPU2D_TEXT_TEXEL(1);
+    GPU2D_TEXT_TEXEL(2); GPU2D_TEXT_TEXEL(3);
+    GPU2D_TEXT_TEXEL(4); GPU2D_TEXT_TEXEL(5);
+    GPU2D_TEXT_TEXEL(6); GPU2D_TEXT_TEXEL(7);
+#undef GPU2D_TEXT_TEXEL
+}
+
+template<unsigned Bits, typename Packed>
+inline void gpu2dWriteOpaqueTextTile(uint32_t *out, const uint8_t *palette,
+    Packed indices, bool flip)
+{
+    if (flip)
+        gpu2dWriteOpaqueTextTileOrder<Bits, true>(out, palette, indices);
+    else
+        gpu2dWriteOpaqueTextTileOrder<Bits, false>(out, palette, indices);
+}
+
 // Resolve clipping once per eight-pixel text tile. The tile still runs in
 // packed index order, which may go right-to-left when the h-flip bit is set.
 inline void gpu2dVisibleTextTile(int firstX, int step,
