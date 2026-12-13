@@ -168,6 +168,29 @@ namespace
         auto &cpu = core->interpreter[0];
         constexpr uint32_t pc = 0x02008000, ram = 0x02009000;
 
+        // The interpreter is the JIT differential oracle. C++ shifts by
+        // exactly 32 are undefined, but ARM ROR by 0/32/64 is well-defined.
+        for (unsigned processor = 0; processor < 2; ++processor)
+            for (bool thumb : {false, true})
+                for (unsigned shift : {0u, 1u, 31u, 32u, 64u, 96u, 255u})
+                {
+                    auto &target = core->interpreter[processor];
+                    uint32_t value = 0x81234567u;
+                    unsigned rot = shift & 31u;
+                    uint32_t expected = rot ? (value >> rot) | (value << (32u - rot)) : value;
+                    CpuBackendAccess::writeCpsr(target, 0x1Fu);
+                    CpuBackendAccess::writeReg(target, 0, value);
+                    CpuBackendAccess::writeReg(target, 1, shift);
+                    if (thumb) core->memory.write<uint16_t>(processor, pc, 0x41C8u);
+                    else core->memory.write<uint32_t>(processor, pc, 0xE1B02170u);
+                    CpuBackendAccess::branchTo(target, pc, thumb);
+                    assert(target.runOpcode() > 0);
+                    assert(CpuBackendAccess::readReg(target, thumb ? 0 : 2) == expected);
+                    assert((CpuBackendAccess::readCpsr(target) & BIT(29)) ==
+                        (shift && (expected & BIT(31)) ? BIT(29) : 0));
+                }
+        std::puts("ARM/Thumb interpreter rotate boundary values: OK");
+
         // PC-relative data, indirect returns and each LDM addressing mode.
         // Both CPU implementations are compared with their own interpreter.
         for (bool arm7 : {false, true})
@@ -738,6 +761,7 @@ namespace
 
 int main()
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     testPureFunction();
     testArm9Instructions();
     testFrameDeferred();

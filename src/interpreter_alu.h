@@ -110,7 +110,8 @@ FORCE_INLINE uint32_t Interpreter::rrr(uint32_t opcode) // Rm,ROR Rs
     uint8_t shift = *registers[(opcode & 0x00000F00) >> 8];
 
     // Rotate right by register
-    return (value << (32 - shift % 32)) | (value >> (shift % 32));
+    const unsigned rotate = shift & 31u;
+    return rotate ? ((value << (32u - rotate)) | (value >> rotate)) : value;
 }
 
 FORCE_INLINE uint32_t Interpreter::imm(uint32_t opcode) // #i
@@ -121,7 +122,7 @@ FORCE_INLINE uint32_t Interpreter::imm(uint32_t opcode) // #i
 
     // Immediate
     // Can be any 8 bits rotated right by a multiple of 2
-    return (value << (32 - shift)) | (value >> shift);
+    return shift ? ((value << (32u - shift)) | (value >> shift)) : value;
 }
 
 FORCE_INLINE uint32_t Interpreter::lliS(uint32_t opcode) // Rm,LSL #i (S)
@@ -243,7 +244,8 @@ FORCE_INLINE uint32_t Interpreter::rrrS(uint32_t opcode) // Rm,ROR Rs (S)
         cpsr = (cpsr & ~BIT(29)) | ((bool)(value & BIT((shift - 1) % 32)) << 29);
 
     // Rotate right by register
-    return (value << (32 - shift % 32)) | (value >> (shift % 32));
+    const unsigned rotate = shift & 31u;
+    return rotate ? ((value << (32u - rotate)) | (value >> rotate)) : value;
 }
 
 FORCE_INLINE uint32_t Interpreter::immS(uint32_t opcode) // #i (S)
@@ -258,7 +260,7 @@ FORCE_INLINE uint32_t Interpreter::immS(uint32_t opcode) // #i (S)
 
     // Immediate
     // Can be any 8 bits rotated right by a multiple of 2
-    return (value << (32 - shift)) | (value >> shift);
+    return shift ? ((value << (32u - shift)) | (value >> shift)) : value;
 }
 
 FORCE_INLINE int Interpreter::_and(uint32_t opcode, uint32_t op2) // AND Rd,Rn,op2
@@ -1852,7 +1854,8 @@ FORCE_INLINE int Interpreter::rorDpT(uint16_t opcode) // ROR Rd,Rs
     uint8_t op2 = *registers[(opcode & 0x0038) >> 3];
 
     // Rotate right
-    *op0 = (*op0 << (32 - op2 % 32)) | (*op0 >> (op2 % 32));
+    const unsigned rotate = op2 & 31u;
+    *op0 = rotate ? ((op1 << (32u - rotate)) | (op1 >> rotate)) : op1;
 
     // Set the flags
     cpsr = (cpsr & ~0xC0000000) | (*op0 & BIT(31)) | ((*op0 == 0) << 30);
