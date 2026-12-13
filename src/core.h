@@ -251,7 +251,7 @@ class Core
         // Always-on, bounded hot-PC discovery for PS2 dynarec backends. One
         // sample per 61 interpreted ARM9 opcodes is cheap enough for RELEASE
         // and removes the old dependency on 60-frame PROFILE windows.
-        static constexpr size_t ARM9_HOT_SAMPLE_SLOTS = 2048;
+        static constexpr size_t ARM9_HOT_SAMPLE_SLOTS = 4096;
         uint32_t arm9HotSamplePc[ARM9_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm9HotSampleScore[ARM9_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm9HotSampleDivider = 0;
@@ -280,8 +280,12 @@ class Core
 
         size_t arm9HotSampleSlot(uint32_t key) const
         {
-            return ((key >> 1) ^ (key >> 10) ^ (key >> 18) ^ key) &
-                (ARM9_HOT_SAMPLE_SLOTS - 1);
+            constexpr size_t ways = ARM9_HOT_SAMPLE_SLOTS / 2;
+            const size_t a = ((key >> 1) ^ (key >> 10) ^ (key >> 18) ^ key) & (ways - 1);
+            const size_t b = a + ways;
+            if (arm9HotSamplePc[a] == key) return a;
+            if (arm9HotSamplePc[b] == key) return b;
+            return arm9HotSampleScore[a] <= arm9HotSampleScore[b] ? a : b;
         }
 
         void sampleArm9HotPc(uint32_t pc, bool thumb);
@@ -294,7 +298,7 @@ class Core
         uint8_t arm7BlockMinCycles[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint16_t arm7BlockHotCount = 0;
 
-        static constexpr size_t ARM7_HOT_SAMPLE_SLOTS = 1024;
+        static constexpr size_t ARM7_HOT_SAMPLE_SLOTS = 2048;
         uint32_t arm7HotSamplePc[ARM7_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm7HotSampleScore[ARM7_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm7HotSampleDivider = 0;
@@ -323,8 +327,12 @@ class Core
         }
         size_t arm7HotSampleSlot(uint32_t key) const
         {
-            return ((key >> 1) ^ (key >> 9) ^ (key >> 17) ^ key) &
-                (ARM7_HOT_SAMPLE_SLOTS - 1);
+            constexpr size_t ways = ARM7_HOT_SAMPLE_SLOTS / 2;
+            const size_t a = ((key >> 1) ^ (key >> 9) ^ (key >> 17) ^ key) & (ways - 1);
+            const size_t b = a + ways;
+            if (arm7HotSamplePc[a] == key) return a;
+            if (arm7HotSamplePc[b] == key) return b;
+            return arm7HotSampleScore[a] <= arm7HotSampleScore[b] ? a : b;
         }
         void sampleArm7HotPc(uint32_t pc, bool thumb);
 

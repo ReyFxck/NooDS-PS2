@@ -3,6 +3,7 @@
 #include "arm9_dsp.h"
 #include "arm9_memory_ops.h"
 #include "arm9_branch.h"
+#include "arm_pc_ops.h"
 
 #include <cstdio>
 
@@ -1190,6 +1191,20 @@ void Ps2ArmAlu::inspect(uint32_t opcode, uint32_t pc, InstructionInfo *info)
     info->condition = static_cast<uint8_t>(opcode >> 28);
     info->readsFlags = info->condition != 0xEu;
 
+    auto pcOp = ArmPcOps::decode(opcode);
+    if (pcOp.kind)
+    {
+        info->kind = pcOp.terminal ? KIND_BRANCH_EXCHANGE : KIND_DATA;
+        info->readMask = pcOp.reads;
+        info->writeMask = pcOp.writes;
+        info->terminatesBlock = pcOp.terminal;
+        if (pcOp.kind == ArmPcOps::ALU_PC)
+        {
+            info->writesFlags = (opcode & BIT(20)) != 0;
+            info->readsFlags = true;
+        }
+        return;
+    }
     if (Arm9Branch::isBlxImmediate(opcode))
     {
         info->kind = KIND_BRANCH;
@@ -1396,6 +1411,7 @@ void Ps2ArmAlu::inspect(uint32_t opcode, uint32_t pc, InstructionInfo *info)
 
 Ps2ArmAlu::RejectReason Ps2ArmAlu::rejectionReason(uint32_t opcode)
 {
+    if (ArmPcOps::decode(opcode).kind) return REJECT_NONE;
     if (Arm9Branch::isBlxImmediate(opcode)) return REJECT_NONE;
     if (Arm9MemoryOps::decode(opcode).kind != Arm9MemoryOps::NONE) return REJECT_NONE;
     if (Arm9Dsp::decode(opcode).kind != Arm9Dsp::NONE) return REJECT_NONE;

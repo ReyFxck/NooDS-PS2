@@ -32,6 +32,7 @@
 #include "../src/ps2/arm9_branch.h"
 #include "../src/ps2/arm9_copy_loop.h"
 #include "../src/ps2/arm9_poll_loop.h"
+#include "../src/ps2/arm_pc_ops.h"
 #include "../src/ps2/thumb_alu.h"
 
 namespace
@@ -144,6 +145,60 @@ namespace
         auto &cpu = core->interpreter[0];
         constexpr uint32_t pc = 0x02008000, ram = 0x02009000;
 
+        // PC-relative data, indirect returns and each LDM addressing mode.
+        // Both CPU implementations are compared with their own interpreter.
+        for (bool arm7 : {false, true})
+        {
+            auto &targetCpu = core->interpreter[arm7];
+            const uint32_t ops[] = {0xE28F100Cu,0xE24F2C01u,0xE1A0300Fu,
+                0xE1A0F004u,0xE594F000u,0xE494F004u,0xE5B4F004u,
+                0xE59FF010u,0xE8948003u,0xE8B48003u,0xE9148003u,
+                0xE9348003u,0xE9948003u,0xE9B48003u,0xE8148003u,
+                0xE8348003u,0xE8BD8010u,0xE09F5002u,0xE08F5312u,
+                0xE1A0508Fu,0xE1A0521Fu,0xE08FF002u,0xE1A0F082u,
+                0xE794F002u,0xE794F102u};
+            for (auto opcode : ops)
+                for (unsigned trial = 0; trial < 16; ++trial)
+                {
+                    uint32_t op = (opcode & 0x0FFFFFFFu) | ((trial < 14 ? trial : 14u) << 28);
+                    auto d = ArmPcOps::decode(op);
+                    assert(d.kind);
+                    uint32_t regs[16] = {};
+                    for (unsigned i=0;i<15;++i) regs[i]=rnd();
+                    regs[4] = ram + 64 + (trial&3);
+                    regs[13] = ram + 64;
+                    regs[2] = trial & 3;
+                    regs[3] = trial & 7;
+                    uint32_t cpsr = (rnd() & 0xF8000000u) | 0x1Fu;
+                    uint32_t nextPc = pc + 4;
+                    for (unsigned i=0;i<32;++i)
+                        core->memory.write<uint32_t>(arm7,ram+i*4,pc+256+(i&3));
+                    core->memory.write<uint32_t>(arm7,pc+24,pc+256+(trial&3));
+                    core->memory.write<uint32_t>(arm7,pc,op);
+                    CpuBackendAccess::writeCpsr(targetCpu,cpsr);
+                    for (unsigned i=0;i<15;++i) CpuBackendAccess::writeReg(targetCpu,i,regs[i]);
+                    CpuBackendAccess::branchTo(targetCpu,pc,false);
+                    unsigned cycles=ArmPcOps::execute(d,pc,regs,cpsr,nextPc,arm7,
+                        [&](uint32_t address,uint32_t *value) {
+                            *value=core->memory.read<uint32_t>(arm7,address); return true;
+                        });
+                    assert(cycles && cycles == static_cast<unsigned>(targetCpu.runOpcode()));
+                    assert(CpuBackendAccess::readCpsr(targetCpu)==cpsr);
+                    assert(CpuBackendAccess::nextInstructionAddress(targetCpu)==nextPc);
+                    for (unsigned i=0;i<15;++i) assert(CpuBackendAccess::readReg(targetCpu,i)==regs[i]);
+                }
+            uint32_t regs[16] = {}, before[16] = {};
+            regs[13]=before[13]=ram;
+            uint32_t cpsr=0x1F,nextPc=pc+4;
+            unsigned reads=0;
+            assert(!ArmPcOps::execute(ArmPcOps::decode(0xE8BD8003u),pc,regs,cpsr,nextPc,arm7,
+                [&](uint32_t,uint32_t *v){ *v=123; return ++reads<2; }));
+            assert(!std::memcmp(regs,before,sizeof(regs)) && nextPc==pc+4 && cpsr==0x1F);
+        }
+        assert(!ArmPcOps::decode(0xE8FD8001u).kind); // SPSR/banked return
+        assert(!ArmPcOps::decode(0xE8B48010u).kind); // base/list writeback collision
+        std::puts("ARM9/ARM7 PC-relative and terminal transfers: OK");
+
         // Replay the precise LDRH/ANDS/BNE loop that dominates the game log.
         const uint32_t pollOps[] = {0xE1D123B6u, 0xE0122000u, 0x1AFFFFFCu};
         const auto poll = Arm9PollLoop::decode(pollOps, 3, pc);
@@ -198,6 +253,19 @@ namespace
             assert(second != first);
             slots[second] = collision;
             assert(slotFor(key) == first && slotFor(collision) == second);
+            auto sampleFor = [&](uint32_t value) {
+                return arm7 ? core->arm7HotSampleSlot(value) : core->arm9HotSampleSlot(value);
+            };
+            uint32_t *samplePc = arm7 ? core->arm7HotSamplePc : core->arm9HotSamplePc;
+            uint8_t *sampleScore = arm7 ? core->arm7HotSampleScore : core->arm9HotSampleScore;
+            size_t a = sampleFor(key);
+            uint32_t other = key + 4;
+            while (sampleFor(other) != a) other += 4;
+            samplePc[a] = key; sampleScore[a] = 1;
+            size_t b = sampleFor(other);
+            assert(a != b);
+            samplePc[b] = other; sampleScore[b] = 1;
+            assert(sampleFor(key)==a && sampleFor(other)==b);
             slots[first] = slots[second] = 0;
         }
 

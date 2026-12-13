@@ -78,6 +78,7 @@ struct R5900DynarecProfile
     // coverage so PROFILE builds can show whether the JIT actually replaced
     // interpreter work in the scheduler.
     uint64_t activeAttempts = 0;
+    uint64_t activePrefixRetries = 0;
     uint64_t activeExecutions = 0;
     uint64_t activeGuestInstructions = 0;
     uint64_t activeCycles = 0;

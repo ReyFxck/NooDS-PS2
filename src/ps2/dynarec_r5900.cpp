@@ -4,6 +4,7 @@
 #include "arm9_dsp.h"
 #include "arm9_memory_ops.h"
 #include "arm9_branch.h"
+#include "arm_pc_ops.h"
 #include "dynarec_r5900.h"
 #include "r5900_emitter.h"
 #include "r5900_alu_flags.h"
@@ -4707,9 +4708,20 @@ bool applyArm9MemoryOp(ArmAluState *state, uint32_t opcode)
     return cycles != 0;
 }
 
+bool applyArmPcOp(ArmAluState *state, uint32_t opcode, uint32_t pc)
+{
+    unsigned cycles = ArmPcOps::execute(ArmPcOps::decode(opcode), pc,
+        state->r, state->cpsr, state->nextPc, state->cpuId != 0,
+        [&](uint32_t addr, uint32_t *value) { return readDirectArm9Word(state, addr, value); });
+    state->cycles += cycles;
+    if (!cycles) state->memoryFault = 1;
+    return cycles != 0;
+}
+
+template<typename Helper>
 size_t emitArmStateHelper(uint32_t opcode, uint32_t *code,
     bool registerCycles, bool registerCpsr,
-    bool (*helperFunction)(ArmAluState *, uint32_t))
+    Helper helperFunction, uint32_t pc = 0, bool passPc = false)
 {
     size_t words = 0;
     if (registerCpsr)
@@ -4724,6 +4736,11 @@ size_t emitArmStateHelper(uint32_t opcode, uint32_t *code,
         static_cast<uint16_t>(opcode >> 16));
     code[words++] = R5900::ori(R5900::R_A1, R5900::R_A1,
         static_cast<uint16_t>(opcode));
+    if (passPc)
+    {
+        code[words++] = R5900::lui(R5900::R_A2, static_cast<uint16_t>(pc >> 16));
+        code[words++] = R5900::ori(R5900::R_A2, R5900::R_A2, static_cast<uint16_t>(pc));
+    }
     uintptr_t helper = reinterpret_cast<uintptr_t>(helperFunction);
     code[words++] = R5900::lui(R5900::R_T9,
         static_cast<uint16_t>(helper >> 16));
@@ -4776,6 +4793,30 @@ size_t emitArmInstruction(uint32_t opcode, uint32_t pc, uint32_t *code,
     bool suppressResultStore = false, uint8_t forwardedCondition = 0xEu,
     bool reuseCondition = false, uint8_t targetCpuId = 0)
 {
+    auto pcOp = ArmPcOps::decode(opcode);
+    if (pcOp.kind == ArmPcOps::ADR || pcOp.kind == ArmPcOps::MOV_FROM_PC)
+    {
+        const uint32_t value = pcOp.kind == ArmPcOps::MOV_FROM_PC ? pc + 8u :
+            (pcOp.add ? pc + 8u + pcOp.offset : pc + 8u - pcOp.offset);
+        size_t n = emitArmCycleAdd(1, code, registerCycles);
+        size_t skip = 0;
+        if (pcOp.cond != 14)
+        {
+            n += emitArmCondition(pcOp.cond, code + n, registerCpsr);
+            skip = n;
+            code[n++] = R5900::beq(R5900::R_T7, R5900::R_ZERO, 0);
+            code[n++] = R5900::nop();
+        }
+        code[n++] = R5900::lui(R5900::R_T2, static_cast<uint16_t>(value >> 16));
+        code[n++] = R5900::ori(R5900::R_T2, R5900::R_T2, static_cast<uint16_t>(value));
+        code[n++] = R5900::sw(R5900::R_T2, pcOp.rd * 4, R5900::R_A0);
+        if (skip) code[skip] = R5900::beq(R5900::R_T7, R5900::R_ZERO,
+            static_cast<int16_t>(n - skip - 1));
+        return n;
+    }
+    if (pcOp.kind)
+        return emitArmStateHelper(opcode, code, registerCycles, registerCpsr,
+            &applyArmPcOp, pc, true);
     if (!targetCpuId && Arm9Branch::isBlxImmediate(opcode))
         return emitArm9BlxImmediate(opcode, pc, code, registerCycles, registerCpsr);
     if (Arm9MemoryOps::decode(opcode, targetCpuId != 0).kind != Arm9MemoryOps::NONE)
@@ -4922,6 +4963,8 @@ bool DynarecR5900::emitArmAluBlock(uint32_t opcode, uint32_t **entry, uint8_t *r
 
 uint32_t maxArmInstructionCycles(uint32_t opcode, uint8_t targetCpuId = 0)
 {
+    auto pcOp = ArmPcOps::decode(opcode);
+    if (pcOp.kind) return pcOp.cycles;
     if (!targetCpuId && Arm9Branch::isBlxImmediate(opcode)) return 3;
     auto memOp = Arm9MemoryOps::decode(opcode, targetCpuId != 0);
     if (memOp.kind != Arm9MemoryOps::NONE)
@@ -4996,6 +5039,8 @@ uint32_t maxArmInstructionCycles(uint32_t opcode, uint8_t targetCpuId = 0)
 
 uint32_t minArmInstructionCycles(uint32_t opcode, uint8_t targetCpuId = 0)
 {
+    auto pcOp = ArmPcOps::decode(opcode);
+    if (pcOp.kind) return pcOp.cond == 14 ? pcOp.cycles : 1;
     if (!targetCpuId && Arm9Branch::isBlxImmediate(opcode)) return 3;
     auto memOp = Arm9MemoryOps::decode(opcode, targetCpuId != 0);
     if (memOp.kind != Arm9MemoryOps::NONE)
@@ -5152,6 +5197,11 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     bool writesRegisterCpsr = false;
     for (size_t i = 0; i < count; i++)
     {
+        if (ArmPcOps::decode(opcodes[i]).kind)
+        {
+            registerCpsr = writesRegisterCpsr = true;
+            continue;
+        }
         if (!targetCpuId && Arm9Branch::isBlxImmediate(opcodes[i]))
         {
             registerCpsr = writesRegisterCpsr = true;
@@ -5560,6 +5610,16 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
 
     for (size_t i = 0; i < count; i++)
     {
+        auto pcOp = ArmPcOps::decode(opcodes[i]);
+        if (pcOp.kind)
+        {
+            if (pcOp.terminal && i + 1 != count) return false;
+            block.readMask |= pcOp.reads;
+            block.writeMask |= pcOp.writes;
+            block.readsFlags |= pcOp.cond != 14;
+            block.writesFlags |= pcOp.terminal;
+            continue;
+        }
         if (!targetCpuId && Arm9Branch::isBlxImmediate(opcodes[i]))
         {
             if (i+1 != count) return false;
@@ -10038,6 +10098,13 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
             opcodes[count++] = opcode;
             break;
         }
+        auto pcOp = ArmPcOps::decode(opcode);
+        if (pcOp.kind)
+        {
+            opcodes[count++] = opcode;
+            if (pcOp.terminal) break;
+            continue;
+        }
         unsigned stores = Arm9MemoryOps::decode(opcode).stores;
         Ps2ArmAlu::DecodedMultiBlockTransfer mb;
         Ps2ArmAlu::DecodedSingleBlockTransfer sb;
@@ -10162,8 +10229,22 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
     source.memory = expected.memory = memory;
     ArmMemoryWriteGuard expectedWrites(&expected);
 
+    auto retryPrefix = [&](size_t count) -> int {
+        expectedWrites.restoreNow();
+        if (count < 2) return 0;
+        DYNAREC_PROFILE(profile.activePrefixRetries++);
+        return runArm9BlockShadowSelfTest(cpu, guestPcOut, instructionCount, stateHash, count);
+    };
+
     for (size_t i = 0; i < count; i++)
     {
+        if (ArmPcOps::decode(opcodes[i]).kind)
+        {
+            if (!applyArmPcOp(&expected, opcodes[i], guestPc + static_cast<uint32_t>(i*4)))
+                return retryPrefix(i);
+            continue;
+        }
+
         if (Arm9Branch::isBlxImmediate(opcodes[i]))
         {
             uint32_t pc = guestPc + static_cast<uint32_t>(i*4);
@@ -10175,7 +10256,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
         }
         if (Arm9MemoryOps::decode(opcodes[i]).kind != Arm9MemoryOps::NONE)
         {
-            if (!applyArm9MemoryOp(&expected, opcodes[i])) return 0;
+            if (!applyArm9MemoryOp(&expected, opcodes[i])) return retryPrefix(i);
             continue;
         }
         if (Arm9Dsp::decode(opcodes[i]).kind != Arm9Dsp::NONE)
@@ -10211,7 +10292,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodeHalfwordTransfer(opcodes[i], &transfer))
         {
             if (!applyArmHalfwordTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10219,7 +10300,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodeByteTransfer(opcodes[i], &byteTransfer))
         {
             if (!applyArmByteTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10228,7 +10309,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
         {
             if (!applyArmLiteralLoad(&expected, opcodes[i],
                 guestPc + static_cast<uint32_t>(i * 4)))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10236,7 +10317,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodeSingleTransfer(opcodes[i], &singleTransfer))
         {
             if (!applyArmSingleTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10244,7 +10325,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodeMultiBlockTransfer(opcodes[i], &multiBlockTransfer))
         {
             if (!applyArmMultiBlockTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10252,7 +10333,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodeSingleBlockTransfer(opcodes[i], &blockTransfer))
         {
             if (!applyArmSingleBlockTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10390,6 +10471,13 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
 
         // Keep all possible stores within the rollback journal, including
         // conditional STM. Stop before a later instruction can overflow it.
+        auto pcOp = ArmPcOps::decode(opcode);
+        if (pcOp.kind)
+        {
+            opcodes[count++] = opcode;
+            if (pcOp.terminal) break;
+            continue;
+        }
         unsigned stores = Arm9MemoryOps::decode(opcode, true).stores;
         Ps2ArmAlu::DecodedMultiBlockTransfer mb;
         Ps2ArmAlu::DecodedSingleBlockTransfer sb;
@@ -10535,11 +10623,25 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
 
     ArmAluState expected = source;
     ArmMemoryWriteGuard expectedWrites(&expected);
+    auto retryPrefix = [&](size_t count) -> int {
+        expectedWrites.restoreNow();
+        if (count < 2) return 0;
+        DYNAREC_PROFILE(profile.activePrefixRetries++);
+        return runArm7AluBranchShadowSelfTest(cpu, guestPcOut, instructionCount, stateHash, count);
+    };
+
     for (size_t i = 0; i < count; i++)
     {
+        if (ArmPcOps::decode(opcodes[i]).kind)
+        {
+            if (!applyArmPcOp(&expected, opcodes[i], guestPc + static_cast<uint32_t>(i*4)))
+                return retryPrefix(i);
+            continue;
+        }
+
         if (Arm9MemoryOps::decode(opcodes[i], true).kind != Arm9MemoryOps::NONE)
         {
-            if (!applyArm9MemoryOp(&expected, opcodes[i])) return 0;
+            if (!applyArm9MemoryOp(&expected, opcodes[i])) return retryPrefix(i);
             continue;
         }
         Ps2ArmAlu::Decoded decoded;
@@ -10571,7 +10673,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
         {
             if (!applyArmLiteralLoad(&expected, opcodes[i],
                 guestPc + static_cast<uint32_t>(i * 4)))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10580,7 +10682,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
         {
 
             if (!applyArmSingleTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10589,7 +10691,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
         {
 
             if (!applyArmByteTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10598,7 +10700,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
         {
 
             if (!applyArmHalfwordTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10606,7 +10708,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodeSingleBlockTransfer(opcodes[i], &blockTransfer))
         {
             if (!applyArmSingleBlockTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10614,7 +10716,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodeMultiBlockTransfer(opcodes[i], &multiBlockTransfer))
         {
             if (!applyArmMultiBlockTransfer(&expected, opcodes[i]))
-                return 0;
+                return retryPrefix(i);
             continue;
         }
 
@@ -10806,7 +10908,7 @@ int DynarecR5900::runArm7ThumbDifferentialSelfTest(Interpreter &cpu,
     const uint32_t guestPc =
         CpuBackendAccess::nextInstructionAddress(cpu);
     R5900CompiledBlock *block = findMutableBlock(guestPc, true);
-    if (!block)
+    if (!block || (!block->differentialVerified && block->guestInstructions > maxInstructions))
     {
         if (!compileArm7ThumbBlock(cpu, maxInstructions))
             return 0;
@@ -10834,6 +10936,11 @@ int DynarecR5900::runArm7ThumbDifferentialSelfTest(Interpreter &cpu,
     ArmAluState generated = {};
     for (int i = 0; i < 16; i++)
         generated.r[i] = savedRegs[i];
+    const uint16_t deadEntry = static_cast<uint16_t>(
+        (block->writeMask & 0x7FFFu) & ~block->inputMask);
+    for (uint8_t reg = 0; reg < 15; ++reg)
+        if (deadEntry & (1u << reg))
+            generated.r[reg] = 0xA5A50000u ^ (reg * 0x11111111u);
     generated.cpsr = savedCpsr;
     generated.nextPc = block->guestEndPc;
     generated.memory = memory;
@@ -10850,8 +10957,15 @@ int DynarecR5900::runArm7ThumbDifferentialSelfTest(Interpreter &cpu,
         function(&generated);
         if (generated.memoryFault)
         {
+            generatedGuard.restoreNow();
             CpuBackendAccess::restoreStraightLineState(cpu, savedRegs,
                 savedCpsr, savedPipeline0, savedPipeline1);
+            if (block->guestInstructions > 2 && !block->differentialVerified)
+            {
+                DYNAREC_PROFILE(profile.activePrefixRetries++);
+                return runArm7ThumbDifferentialSelfTest(cpu, guestPcOut, instructionCount,
+                    stateHash, std::max<size_t>(2, block->guestInstructions / 2));
+            }
             return 0;
         }
 
@@ -10983,7 +11097,7 @@ int DynarecR5900::runArm9ThumbDifferentialSelfTest(Interpreter &cpu,
     const uint32_t guestPc =
         CpuBackendAccess::nextInstructionAddress(cpu);
     R5900CompiledBlock *block = findMutableBlock(guestPc, true);
-    if (!block)
+    if (!block || (!block->differentialVerified && block->guestInstructions > maxInstructions))
     {
         if (!compileThumbBlock(cpu, maxInstructions))
             return 0;
@@ -11011,6 +11125,11 @@ int DynarecR5900::runArm9ThumbDifferentialSelfTest(Interpreter &cpu,
     ArmAluState generated = {};
     for (int i = 0; i < 16; i++)
         generated.r[i] = savedRegs[i];
+    const uint16_t deadEntry = static_cast<uint16_t>(
+        (block->writeMask & 0x7FFFu) & ~block->inputMask);
+    for (uint8_t reg = 0; reg < 15; ++reg)
+        if (deadEntry & (1u << reg))
+            generated.r[reg] = 0xA5A50000u ^ (reg * 0x11111111u);
     generated.cpsr = savedCpsr;
     generated.nextPc = block->guestEndPc;
     generated.memory = memory;
@@ -11033,6 +11152,12 @@ int DynarecR5900::runArm9ThumbDifferentialSelfTest(Interpreter &cpu,
             generatedGuard.restoreNow();
             CpuBackendAccess::restoreStraightLineState(cpu, savedRegs,
                 savedCpsr, savedPipeline0, savedPipeline1);
+            if (block->guestInstructions > 2 && !block->differentialVerified)
+            {
+                DYNAREC_PROFILE(profile.activePrefixRetries++);
+                return runArm9ThumbDifferentialSelfTest(cpu, guestPcOut, instructionCount,
+                    stateHash, std::max<size_t>(2, block->guestInstructions / 2));
+            }
             return 0;
         }
 
@@ -11166,6 +11291,11 @@ int DynarecR5900::runArm7AluBranchDifferentialSelfTest(Interpreter &cpu,
     ArmAluState generated = {};
     for (int i = 0; i < 16; i++)
         generated.r[i] = savedRegs[i];
+    const uint16_t deadEntry = static_cast<uint16_t>(
+        (block->writeMask & 0x7FFFu) & ~block->inputMask);
+    for (uint8_t reg = 0; reg < 15; ++reg)
+        if (deadEntry & (1u << reg))
+            generated.r[reg] = 0xA5A50000u ^ (reg * 0x11111111u);
     generated.cpsr = savedCpsr;
     generated.nextPc = block->guestEndPc;
     generated.memory = memory;
@@ -11287,6 +11417,21 @@ int DynarecR5900::runArm7AluBranchDifferentialSelfTest(Interpreter &cpu,
 
 
 
+namespace
+{
+bool usefulActiveGuestBlock(const R5900CompiledBlock *block)
+{
+    if (!block || !block->guestInstructions) return false;
+    if (block->guestInstructions >= 2) return true;
+    if (!block->thumb) return ArmPcOps::decode(block->entryOpcode0).terminal;
+    Ps2Thumb::Decoded d;
+    return Ps2Thumb::decode(static_cast<uint16_t>(block->entryOpcode0), block->guestPc, &d) &&
+        (d.kind == Ps2Thumb::POP_PC || d.kind == Ps2Thumb::BRANCH_EXCHANGE ||
+         d.kind == Ps2Thumb::BRANCH_LINK_EXCHANGE || d.kind == Ps2Thumb::LONG_BRANCH_LINK ||
+         d.kind == Ps2Thumb::LONG_BRANCH_LINK_EXCHANGE);
+}
+}
+
 int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     uint32_t cycleBudget, uint32_t *guestInstructions)
 {
@@ -11309,14 +11454,12 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     }
     synchronizeMemoryMap();
     const uint32_t rejectKey = guestPc | (thumb ? 1u : 0u);
-    constexpr uint32_t MIN_ARM7_ACTIVE_INSTRUCTIONS = 2;
 
     // ARM7 direct-memory stores are eligible only after the exact same
     // transactional differential gate as reads. Never run privileged ops.
     auto conservativeArm7LiveSafe = [](const R5900CompiledBlock *candidate)
     {
-        return candidate && candidate->arm7TimingSafe &&
-            candidate->guestInstructions >= MIN_ARM7_ACTIVE_INSTRUCTIONS &&
+        return usefulActiveGuestBlock(candidate) && candidate->arm7TimingSafe &&
             candidate->maxMemoryWrites <= 16;
     };
 
@@ -11361,7 +11504,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         {
             const int differential =
                 runArm7ThumbDifferentialSelfTest(cpu, nullptr, nullptr,
-                    nullptr, 16);
+                    nullptr, cycleBudget < 8 ? 4 : 24);
             if (differential == 0) { compileThrottle.defer(rejectKey); return ARM9_BLOCK_RUNNER_PERMANENT_REJECT; }
             if (differential < 0)
             {
@@ -11373,7 +11516,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         else
         {
             int shadow = runArm7AluBranchShadowSelfTest(cpu, nullptr,
-                nullptr, nullptr, 16);
+                nullptr, nullptr, cycleBudget < 8 ? 4 : 24);
             if (shadow == 0) { compileThrottle.defer(rejectKey); return ARM9_BLOCK_RUNNER_PERMANENT_REJECT; }
             if (shadow < 0)
             {
@@ -11473,7 +11616,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         sizeof(state.writes) / sizeof(state.writes[0]);
     // Keep chains bounded; a store terminates the chain and is committed
     // only after checking the memory journal and compiled-code overlap.
-    constexpr uint32_t MAX_ARM7_RESIDENT_BLOCKS = 4;
+    constexpr uint32_t MAX_ARM7_RESIDENT_BLOCKS = 8;
 
     uint32_t totalCycles = 0;
     uint32_t executedGuest = 0;
@@ -11592,7 +11735,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         if (!compileThrottle.canRetry(state.nextPc | (nextThumb ? 1u : 0u))) break;
         R5900CompiledBlock *next = findMutableBlock(state.nextPc, nextThumb);
         if (!next || !next->activeReady || !next->arm7TimingSafe ||
-            next->guestInstructions < MIN_ARM7_ACTIVE_INSTRUCTIONS ||
+            !conservativeArm7LiveSafe(next) ||
             !next->cycles || next->cycles > remaining ||
             !blockCodeMatches(next))
             break;
@@ -11864,13 +12007,9 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     const bool thumb = CpuBackendAccess::isThumb(cpu);
     DYNAREC_PROFILE(if (thumb) profile.activeThumbAttempts++);
     const uint32_t rejectKey = guestPc | (thumb ? 1u : 0u);
-    constexpr uint32_t MIN_ACTIVE_GUEST_INSTRUCTIONS = 2;
     auto activeBlockUseful = [](const R5900CompiledBlock *candidate)
     {
-        return candidate &&
-            (candidate->guestInstructions >= MIN_ACTIVE_GUEST_INSTRUCTIONS ||
-             (candidate->internalSelfLoop &&
-              candidate->guestInstructions >= 2));
+        return usefulActiveGuestBlock(candidate);
     };
 
     // Do not even touch the block cache when this ARM7/task slot is too short
@@ -11883,6 +12022,11 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         return -2;
     }
 
+    if (!compileThrottle.canRetry(rejectKey))
+    {
+        DYNAREC_PROFILE(profile.activeCompileCooldown++);
+        return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+    }
     R5900CompiledBlock *block = findMutableBlock(guestPc, thumb);
 
     if (block && (block->entryOpcode0 != CpuBackendAccess::pipelineOpcode(cpu, 0) ||
@@ -11944,7 +12088,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         // has room; after 75% occupancy, fall back to the original 16-op size
         // so late hot-PC discovery cannot consume the remaining cache too fast.
         size_t activeCompileLimit =
-            (cache.usedBytes() * 4u < cache.capacity() * 3u) ? 24u : 16u;
+            (cycleBudget < 8u) ? 4u :
+            ((cache.usedBytes() * 4u < cache.capacity() * 3u) ? 24u : 16u);
         int shadow = thumb
             ? runArm9ThumbDifferentialSelfTest(cpu, nullptr, nullptr,
                 nullptr, activeCompileLimit)
@@ -12211,7 +12356,18 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
             if (blockCycles > remainingBudget)
                 DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
             else
-                DYNAREC_PROFILE(profile.activeStateFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_STATE));
+            {
+                const uint32_t faultKey = current->guestPc | (current->thumb ? 1u : 0u);
+                compileThrottle.defer(faultKey);
+                DYNAREC_PROFILE(profile.activeStateFallbacks++;
+                    profile.lastStateFaultPc = current->guestPc;
+                    if (state.memoryFault) profile.activeMemoryFaults++;
+                    else if (state.writeCount < writesBefore || state.writeCount > WRITE_JOURNAL_CAPACITY) profile.activeJournalFaults++;
+                    else if ((state.cpsr ^ liveCpsr) & 0x1Fu) profile.activeModeFaults++;
+                    else if (!blockCycles) profile.activeZeroCycleFaults++;
+                    recordActiveFallback(profile, current->guestPc, R5900_ACTIVE_FALLBACK_STATE));
+                return faultKey == rejectKey ? ARM9_BLOCK_RUNNER_PERMANENT_REJECT : 0;
+            }
             // A conditional path can cost more than the block's static
             // minimum (for example a taken LDM/STM or branch). Do not teach
             // Core that this one observed path is the permanent minimum for
@@ -12251,6 +12407,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
             break;
 
         uint32_t remaining = cycleBudget - totalCycles;
+        if (!compileThrottle.canRetry(state.nextPc | (nextThumb ? 1u : 0u))) break;
         R5900CompiledBlock *next = findMutableBlock(state.nextPc, nextThumb);
         if (next && !blockCodeMatches(next)) next = nullptr;
         if (next && next->guestInstructions >= 2)

@@ -2538,6 +2538,11 @@ int main(int argc, char **argv)
                     vuStats.accelerated, vuStats.checked);
 #endif
 
+                PS2_LOG("[PS2][JIT_PREFIX] arm9=%llu arm7=%llu\n",
+                    static_cast<unsigned long long>(jitProfile.activePrefixRetries),
+                    static_cast<unsigned long long>(arm7ShadowDynarec
+                        ? arm7ShadowDynarec->getProfile().activePrefixRetries : 0));
+
                 // ARMSX2's host log may omit guest stdout. Save a compact
                 // latest-window snapshot without doing file I/O every frame.
                 if (frameNo == 60 || (frameNo % 300) == 0)
