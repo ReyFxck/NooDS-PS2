@@ -8,10 +8,13 @@
 #include <unistd.h>
 #define private public
 #include "../src/gpu_3d.h"
+#include "../src/gpu.h"
 #undef private
 #include "../src/core.h"
 #include "../src/settings.h"
 #include "../src/gpu_2d_math.h"
+#include "../src/gpu_color.h"
+#include "../src/ps2/vu1_exact.h"
 
 static std::string fixture(int size)
 {
@@ -91,6 +94,41 @@ int main()
         (uint32_t(gpu2dBrightIncrease(0, 8)) |
          (uint32_t(gpu2dBrightIncrease(62, 8)) << 6) |
          (uint32_t(gpu2dBrightIncrease(0, 8)) << 12)));
+    // Exact VU qualification handles negative fractional fixed-point terms
+    // and rejects overflowing or imprecise products.
+    int32_t matrix[16] = {4096, 0, 0, 0, 0, 4096, 0, 0,
+                          0, 0, 4096, 0, 0, 0, 0, 4096};
+    int32_t input[4] = {-2049, 123, 512, 4096};
+    unsigned ms, vs;
+    assert(VU1Exact::qualify(matrix, input, 1, ms, vs));
+    int32_t recovered;
+    assert(VU1Exact::recover(-2049.0f, ms, vs, recovered) && recovered == -2049);
+    assert(VU1Exact::recover(-3.0f, 10, 0, recovered) && recovered == -1);
+    assert(!VU1Exact::recover(1.5f, 0, 0, recovered));
+    assert(!VU1Exact::recover(4194304.0f, 30, 30, recovered));
+    matrix[0] = INT32_MAX;
+    assert(!VU1Exact::qualify(matrix, input, 1, ms, vs));
+#ifdef NOODS_PS2
+    // Exercise the actual native queue, screen ordering, LCD off, reuse,
+    // and ensure the legacy RGB6 queue remains empty.
+    auto &present = core->gpu;
+    present.enableFrameOutput16();
+    present.powCnt1 = 0x8001;
+    present.vCount = 191;
+    present.scanline355();
+    assert(present.framebuffers.empty());
+    assert(present.framebuffersCT16.size() == 1);
+    std::vector<uint16_t> screen(256 * 192 * 2);
+    assert(present.getFrame16(screen.data()));
+    assert(screen[8] == gpuRgb6ToGsCt16(gpu2.getFramebuffer()[8]));
+    assert(!present.getFrame16(screen.data()));
+    present.powCnt1 = 0;
+    present.vCount = 191;
+    present.scanline355();
+    assert(present.getFrame16(screen.data()));
+    assert(screen[8] == 0 && screen[256*192+8] == 0);
+    assert(present.recycledFramebuffersCT16.size() == 1);
+#endif
     delete core;
     std::puts("gpu_geometry_test: OK");
 }

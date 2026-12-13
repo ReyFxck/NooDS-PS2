@@ -37,7 +37,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install build tools
-        run: apk add --no-cache make
+        run: apk add --no-cache make python3
 
       - name: Toolchain info
         run: |
@@ -80,29 +80,4 @@ jobs:
             noods-ps2-profile-level1.elf
             noods-ps2-profile.elf
             noods-ps2-debug.elf
-          if-no-files-found: error
-
-  build-vu1-validation:
-    needs: test-core
-    runs-on: ubuntu-latest
-    container: ps2dev/ps2dev:latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install build tools
-        run: apk add --no-cache make python3
-
-      - name: Build VU1 validation ELF
-        run: |
-          make -f Makefile.ps2 clean
-          make -f Makefile.ps2 VU1_VALIDATE=1 BUILD_REVISION="${{ github.sha }}" BUILD_STATE=clean
-          mv noods-ps2.elf noods-ps2-vu1-validation.elf
-
-      - name: Upload VU1 validation ELF
-        uses: actions/upload-artifact@v4
-        with:
-          name: noods-ps2-vu1-validation
-          path: noods-ps2-vu1-validation.elf
           if-no-files-found: error

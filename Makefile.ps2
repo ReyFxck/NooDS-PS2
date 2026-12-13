@@ -53,12 +53,11 @@ PS2_SOURCES := \
 	src/ps2/dynarec_r5900.cpp \
 	src/ps2/present.cpp
 
-# Keep release geometry on the exact DS fixed-point path. The optional
-# diagnostic ELF exercises VU1 but never substitutes approximate results.
-VU1_VALIDATE ?= 0
+# Official backend: self-test, exact bounded batches, automatic EE fallback.
+VU1 ?= 1
 DVP_AS ?= dvp-as
 PYTHON ?= python3
-ifeq ($(VU1_VALIDATE),1)
+ifeq ($(VU1),1)
 PS2_SOURCES += src/ps2/vu1_g3d.cpp
 VU1_OBJECT := $(BUILD)/ps2/vu1_microcode.o
 endif
@@ -87,8 +86,8 @@ COMMON_FLAGS := -D_EE -DNOODS_PS2 -G0 -Wall -Wextra -std=gnu++11 \
                 -DNOODS_SYNC_QUANTUM_DEFAULT=$(SYNC_QUANTUM) \
                 -I$(PS2SDK)/ee/include -I$(PS2SDK)/common/include -I$(PS2SDK)/ports/include -I$(GSKIT)/include -Isrc
 
-ifeq ($(VU1_VALIDATE),1)
-COMMON_FLAGS += -DNOODS_VU1_VALIDATE
+ifeq ($(VU1),1)
+COMMON_FLAGS += -DNOODS_VU1
 endif
 
 ifeq ($(PRESENT),vsync)

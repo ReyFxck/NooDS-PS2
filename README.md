@@ -379,12 +379,17 @@ A regra é manter `src/ps2/` como backend/aceleração. O core NDS continua inde
   scanline, preserva janelas OBJ, prioridades e ordem de OAM, e considera
   mosaico vertical. O caminho sem cache mantém os arrays válidos durante o
   desenho. Conversão RGB5 e brilho usam as fórmulas exatas do DS.
-- Para testar o hardware VU1 separadamente: `make -f Makefile.ps2 clean`
-  seguido de `make -f Makefile.ps2 VU1_VALIDATE=1`. A CI também fornece
-  `noods-ps2-vu1-validation.elf`. O microprograma é montado com dvp-as,
-  transferido para a VU1 e iniciado com VIF1 MSCAL/FLUSHE. O diagnóstico
-  executa um autoteste com matriz não simétrica e lote de vértices;
-  divergências ou timeouts desativam a VU1 e mantêm a geometria no EE.
-  Esse ELF não é uma aceleração: compara resultados com a referência.
+- A VU1 agora faz parte de todos os ELFs oficiais, com autoteste e fallback
+  automático para o EE. O único lote candidato, BOX_TEST (8 vértices),
+  é aceito apenas quando os produtos e somas podem ser representados
+  exatamente; a calibração compara com o EE e desativa o lote se não
+  houver ganho mensurável. A geometria individual permanece no EE.
+  Para compilar sem VU1: `make -f Makefile.ps2 clean` seguido de
+  `make -f Makefile.ps2 VU1=0`.
+- A fila PS2 guarda apenas CT16: elimina a cópia RGB6 de 384 KiB por
+  quadro sem mudar renderização, captura ou ordem das telas do DS.
+- O perfil grava a janela mais recente em `host:noods-ps2-profile.txt`
+  (se o sistema de arquivos permitir escrita), com FPS interno, tempos
+  por subsistema, cobertura JIT e estado/calibração da VU1.
 - Testes de regressão: `make -C tests test` (ordem OBJ, geometria, pixels
   renderizados, transparência e brilho, também com NOODS_PS2 no host).

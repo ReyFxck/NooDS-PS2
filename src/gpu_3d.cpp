@@ -22,7 +22,7 @@
 #include "gpu_3d.h"
 #include "core.h"
 
-#ifdef NOODS_VU1_VALIDATE
+#ifdef NOODS_VU1
 #include "ps2/vu1_g3d.h"
 #endif
 
@@ -40,9 +40,7 @@ Matrix Matrix::operator*(Matrix &mtx)
         }
     }
 
-#ifdef NOODS_VU1_VALIDATE
-    VU1G3D::validate(mtx.data, data, result.data, 4);
-#endif
+
     return result;
 }
 
@@ -74,11 +72,7 @@ Vertex Vertex::operator*(Matrix &mtx)
     result.z = ((int64_t)x * mtx.data[2] + (int64_t)y * mtx.data[6] + (int64_t)z * mtx.data[10] + (int64_t)w * mtx.data[14]) >> 12;
     result.w = ((int64_t)x * mtx.data[3] + (int64_t)y * mtx.data[7] + (int64_t)z * mtx.data[11] + (int64_t)w * mtx.data[15]) >> 12;
 
-#ifdef NOODS_VU1_VALIDATE
-    const int32_t input[4] = {x, y, z, w};
-    const int32_t expected[4] = {result.x, result.y, result.z, result.w};
-    VU1G3D::validate(mtx.data, input, expected, 1);
-#endif
+
     return result;
 }
 
@@ -99,7 +93,7 @@ Gpu3D::Gpu3D(Core *core): core(core)
     // Prepare tasks to be used with the scheduler
     runCommandTask = std::bind(&Gpu3D::runCommand, this);
 
-#ifdef NOODS_VU1_VALIDATE
+#ifdef NOODS_VU1
     VU1G3D::init();
 #endif
 }
@@ -1434,7 +1428,29 @@ void Gpu3D::boxTestCmd(std::vector<uint32_t> &params)
         clipDirty = false;
     }
 
-    // Transform the vertices
+    // BOX_TEST is already a natural eight-vertex batch. Never send each
+    // drawing vertex separately through a synchronous VIF1 round-trip.
+#ifdef NOODS_VU1
+    int32_t input[32], output[32];
+    for (int i = 0; i < 8; ++i)
+    {
+        input[i*4] = vertices[i].x;
+        input[i*4+1] = vertices[i].y;
+        input[i*4+2] = vertices[i].z;
+        input[i*4+3] = 1 << 12;
+    }
+    if (VU1G3D::tryTransform(clip.data, input, output, 8))
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            vertices[i].x = output[i*4];
+            vertices[i].y = output[i*4+1];
+            vertices[i].z = output[i*4+2];
+            vertices[i].w = output[i*4+3];
+        }
+    }
+    else
+#endif
     for (int i = 0; i < 8; i++)
     {
         vertices[i].w = 1 << 12;

@@ -26,6 +26,9 @@
 #include "../cpu_backend.h"
 #include "dynarec_r5900.h"
 #include "ps2_file.h"
+#ifdef NOODS_VU1
+#include "vu1_g3d.h"
+#endif
 #include "../settings.h"
 
 #ifndef NOODS_BUILD_REVISION
@@ -1479,6 +1482,7 @@ int main(int argc, char **argv)
         clock_t coreConstructStart = clock();
 #endif
         Core *core = new Core(romPath, "");
+        core->gpu.enableFrameOutput16();
 #ifdef NOODS_PROFILE
         clock_t coreConstructTicks = clock() - coreConstructStart;
         const RomIoProfile &constructRomIo = core->cartridgeNds.getRomIoProfile();
@@ -2513,6 +2517,47 @@ int main(int argc, char **argv)
                     arm7JitCoverage,
                     static_cast<unsigned long long>(arm7JitGuest),
                     arm7JitGuestPerExec);
+
+                // ARMSX2's host log may omit guest stdout. Save a compact
+                // latest-window snapshot without doing file I/O every frame.
+                if (frameNo == 60 || (frameNo % 300) == 0)
+                {
+                    char report[1024];
+#ifdef NOODS_VU1
+                    const auto vu = VU1G3D::stats();
+#else
+                    struct { const char *status; unsigned qualified, rejected, accelerated, checked; }
+                        vu = {"not-built", 0, 0, 0, 0};
+#endif
+                    int length = snprintf(report, sizeof(report),
+                        "revision=%s\nprofile=%d frame=%d fps=%.2f windowFps=%.2f\n"
+                        "coreMs=%.2f romIoMs=%.2f gpu2dAMs=%.2f gpu2dBMs=%.2f gpu3dMs=%.2f "
+                        "spuMs=%.2f schedulerMs=%.3f getFrameMs=%.2f gsUploadMs=%.2f presentMs=%.2f\n"
+                        "arm9Instr=%llu arm7Instr=%llu arm9JitPct=%.2f arm7JitPct=%.2f\n"
+                        "VU1=%s qualified=%u rejected=%u accelerated=%u checked=%u\n",
+                        NOODS_BUILD_REVISION, NOODS_PROFILE_LEVEL, frameNo, emuFps, profWindowFps,
+                        profCoreMs/profFrameDiv, romIoMs/profFrameDiv, gpu2dAMs, gpu2dBMs,
+                        gpu3dMs, spuMs, schedulerEstimatedMs/profFrameDiv,
+                        profGetMs/profFrameDiv, profUploadMs/profFrameDiv, profPresentMs/profFrameDiv,
+                        static_cast<unsigned long long>(runProfile.arm9Opcodes),
+                        static_cast<unsigned long long>(runProfile.arm7Opcodes),
+                        jitCoverage, arm7JitCoverage, vu.status, vu.qualified, vu.rejected,
+                        vu.accelerated, vu.checked);
+                    if (length > 0 && length < static_cast<int>(sizeof(report)))
+                    {
+                        int fd = Ps2File::openWrite("host:noods-ps2-profile.txt");
+                        if (fd >= 0)
+                        {
+                            Ps2File::write(fd, report, length);
+                            Ps2File::close(fd);
+                        }
+                        else if (FILE *file = fopen("host:noods-ps2-profile.txt", "wb"))
+                        {
+                            fwrite(report, 1, length, file);
+                            fclose(file);
+                        }
+                    }
+                }
 
 #if NOODS_PROFILE_LEVEL >= 2
                 for (int slowRank = 0; slowRank < 3; slowRank++)

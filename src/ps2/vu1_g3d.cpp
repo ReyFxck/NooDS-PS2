@@ -1,4 +1,6 @@
 #include "vu1_g3d.h"
+#include "vu1_exact.h"
+#include <ctime>
 
 #include <cstdio>
 #include <cstring>
@@ -21,6 +23,10 @@ namespace VU1G3D
     static bool initialized = false;
     static bool available = false;
     static uint16_t mark = 0;
+    static Stats counters = {"not-initialized", 0, 0, 0, 0};
+    static clock_t vuTicks = 0, eeTicks = 0;
+    static bool benchmarkDone = false, profitable = false;
+    Stats stats() { return counters; }
 
     // EE <-> VU transfers are aligned quadwords. Do not access the mapped
     // registers/memory with ordinary compiler-generated scalar memcpy.
@@ -51,6 +57,7 @@ namespace VU1G3D
         if (available)
             std::printf("[VU1] %s; continuing with exact EE geometry.\n", reason);
         available = false;
+        counters.status = reason;
     }
 
     static bool waitIdle(bool checkMark)
@@ -67,7 +74,7 @@ namespace VU1G3D
     }
 
     static bool run(const int32_t* matrix, const int32_t* input,
-                    float* output, int count)
+                    float* output, int count, int ms = -1, int vs = -1)
     {
         if (!available || count < 1 || count > MAX_VERTICES) return false;
         if (!waitIdle(false))
@@ -81,8 +88,8 @@ namespace VU1G3D
         alignas(16) uint32_t n[4] = { static_cast<uint32_t>(count), 0, 0, 0 };
         // No transpose in memory: a DS row is a column of the transposed
         // matrix, so VU computes exactly the intended row-vector operation.
-        for (int i = 0; i < 16; ++i) m[i] = matrix[i] / 4096.0f;
-        for (int i = 0; i < count * 4; ++i) v[i] = input[i] / 4096.0f;
+        for (int i = 0; i < 16; ++i) m[i] = ms < 0 ? matrix[i] / 4096.0f : static_cast<float>(matrix[i] >> ms);
+        for (int i = 0; i < count * 4; ++i) v[i] = vs < 0 ? input[i] / 4096.0f : static_cast<float>(input[i] >> vs);
         copyToVU(reinterpret_cast<void*>(DATA_BASE + MATRIX), m, sizeof(m));
         copyToVU(reinterpret_cast<void*>(DATA_BASE + COUNT), n, sizeof(n));
         copyToVU(reinterpret_cast<void*>(DATA_BASE + VERTICES_IN), v, count * STRIDE);
@@ -156,15 +163,69 @@ namespace VU1G3D
             fail("microprogram self-test failed");
             return;
         }
-        std::printf("[VU1] Self-test passed; validating against exact EE geometry.\n");
+        counters.status = "self-test-passed; measuring";
+        std::printf("[VU1] Self-test passed; measuring exact batches.\n");
     }
 
-    void validate(const int32_t* matrix, const int32_t* input,
-                  const int32_t* reference, int count)
+    bool tryTransform(const int32_t* matrix, const int32_t* input,
+                      int32_t* output, int count)
     {
-        if (!available || count < 1 || count > MAX_VERTICES) return;
-        alignas(16) float output[MAX_VERTICES * 4];
-        if (run(matrix, input, output, count) && !matches(output, reference, count))
-            fail("fixed-point result mismatch");
+        if (!available || (benchmarkDone && !profitable) ||
+            count < 8 || count > MAX_VERTICES) return false;
+
+        clock_t begin = benchmarkDone ? 0 : clock();
+        unsigned ms, vs;
+        if (!VU1Exact::qualify(matrix, input, count, ms, vs))
+        {
+            ++counters.rejected;
+            if (!benchmarkDone && counters.rejected >= 256)
+            {
+                benchmarkDone = true;
+                counters.status = "too few exact batches; VU idle";
+            }
+            return false;
+        }
+        ++counters.qualified;
+        alignas(16) float result[MAX_VERTICES * 4];
+        if (!run(matrix, input, result, count, ms, vs)) return false;
+        for (int i = 0; i < count * 4; ++i)
+            if (!VU1Exact::recover(result[i], ms, vs, output[i]))
+            {
+                fail("exact batch recovery failed");
+                return false;
+            }
+
+        if (!benchmarkDone || (counters.qualified & 255u) == 0)
+        {
+            clock_t end = clock();
+            if (!benchmarkDone) vuTicks += end - begin;
+            // Measure the EE reference separately, and always check before
+            // accepting output from a calibration or periodic check batch.
+            for (int i = 0; i < count; ++i)
+                for (int j = 0; j < 4; ++j)
+                {
+                    int64_t sum = 0;
+                    for (int k = 0; k < 4; ++k)
+                        sum += static_cast<int64_t>(input[4*i+k]) * matrix[4*k+j];
+                    if (output[4*i+j] != (sum >> 12))
+                    {
+                        fail("exact batch mismatch");
+                        return false;
+                    }
+                }
+            if (!benchmarkDone) eeTicks += clock() - end;
+            ++counters.checked;
+            if (!benchmarkDone && counters.checked >= 16)
+            {
+                benchmarkDone = true;
+                // A synchronous VU round-trip may be slower than the EE.
+                // Require a measurable gain; otherwise stop probing.
+                profitable = eeTicks > 0 && vuTicks < eeTicks / 2;
+                counters.status = profitable ? "accelerated" : "EE faster; VU idle";
+            }
+            return true; // the result was independently checked
+        }
+        ++counters.accelerated;
+        return true;
     }
 }

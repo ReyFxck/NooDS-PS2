@@ -59,6 +59,19 @@ Gpu::~Gpu()
         delete[] recycledFramebuffers.front();
         recycledFramebuffers.pop();
     }
+#ifdef NOODS_PS2
+    while (!framebuffersCT16.empty())
+    {
+        delete[] framebuffersCT16.front();
+        framebuffersCT16.pop();
+    }
+    while (!recycledFramebuffersCT16.empty())
+    {
+        delete[] recycledFramebuffersCT16.front();
+        recycledFramebuffersCT16.pop();
+    }
+#endif
+
 }
 
 void Gpu::scheduleInit()
@@ -123,6 +136,9 @@ uint16_t Gpu::rgb6ToRgb5(uint32_t color)
 
 bool Gpu::getFrame(uint32_t *out, bool gbaCrop)
 {
+#ifdef NOODS_PS2
+    if (output16) return false;
+#endif
     // Check if a new frame is ready
     if (!ready.load())
         return false;
@@ -179,33 +195,41 @@ bool Gpu::getFrame(uint32_t *out, bool gbaCrop)
 }
 
 #ifdef NOODS_PS2
+uint16_t *Gpu::allocateFrame16()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    if (framebuffersCT16.size() >= 2) return nullptr;
+    if (recycledFramebuffersCT16.empty())
+        return new uint16_t[256 * 192 * 2];
+    uint16_t *buffer = recycledFramebuffersCT16.front();
+    recycledFramebuffersCT16.pop();
+    return buffer;
+}
+
+void Gpu::queueFrame16(uint16_t *buffer)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    framebuffersCT16.push(buffer);
+    ready.store(true);
+}
+
 bool Gpu::getFrame16(uint16_t *out)
 {
-    if (!ready.load())
-        return false;
+    if (!output16 || !ready.load()) return false;
 
-    mutex.lock();
-    if (framebuffersCT16.empty())
+    uint16_t *source;
     {
-        mutex.unlock();
-        return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (framebuffersCT16.empty()) return false;
+        source = framebuffersCT16.front();
+        framebuffersCT16.pop();
+        ready.store(!framebuffersCT16.empty());
     }
-    uint16_t *sourceCT16 = framebuffersCT16.front();
-    framebuffersCT16.pop();
-    bool wasEmpty = framebuffersCT16.empty();
-    mutex.unlock();
-
-    // Fast path: just memcpy CT16 data (no conversion needed)
-    memcpy(out, sourceCT16, 256 * 192 * 2 * sizeof(uint16_t));
-
-    // Recycle the CT16 buffer
-    mutex.lock();
-    recycledFramebuffersCT16.push(sourceCT16);
-    ready.store(!wasEmpty);
-    mutex.unlock();
-
-    // Also recycle the RGB6 buffer to keep queues in sync
-    recycleFrame();
+    memcpy(out, source, 256 * 192 * 2 * sizeof(uint16_t));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        recycledFramebuffersCT16.push(source);
+    }
     return true;
 }
 #endif
@@ -281,11 +305,44 @@ void Gpu::gbaScanline308()
             // Trigger V-blank DMA transfers
             core->dma[1].trigger(1);
 
+#ifdef NOODS_PS2
+            if (output16)
+            {
+                if (uint16_t *buffer = allocateFrame16())
+                {
+                    int offset = (powCnt1 & BIT(15)) ? 0 : 256 * 192;
+                    uint32_t base = 0x6800000 + gbaBlock * 0x20000;
+                    gbaBlock = !gbaBlock;
+                    const uint32_t *source = core->gpu2D[0].getFramebuffer();
+                    for (int y = 0; y < 192; ++y)
+                        for (int x = 0; x < 256; ++x)
+                        {
+                            uint32_t color = (x >= 8 && x < 248 && y >= 16 && y < 176)
+                                ? source[(y - 16) * 256 + x - 8]
+                                : core->memory.read<uint16_t>(0, base + (y * 256 + x) * 2);
+                            buffer[offset + y * 256 + x] = gpuRgb5ToGsCt16(color);
+                        }
+                    memset(buffer + 256 * 192 - offset, 0, 256 * 192 * sizeof(uint16_t));
+                    queueFrame16(buffer);
+                }
+            }
+            else
+#endif
             // Allow up to 2 framebuffers to be queued, to preserve frame pacing if emulation runs ahead
             if (framebuffers.size() < 2)
             {
-                // Copy the completed sub-framebuffer to a new framebuffer
-                uint32_t *framebuffer = new uint32_t[256 * 160];
+                // Reuse full-sized buffers across DS/GBA mode transitions.
+                uint32_t *framebuffer = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (!recycledFramebuffers.empty())
+                    {
+                        framebuffer = recycledFramebuffers.front();
+                        recycledFramebuffers.pop();
+                    }
+                }
+                if (!framebuffer)
+                    framebuffer = new uint32_t[256 * 192 * 2];
                 memcpy(&framebuffer[0], core->gpu2D[0].getFramebuffer(), 256 * 160 * sizeof(uint32_t));
 
                 // Add the frame to the queue
@@ -569,75 +626,48 @@ void Gpu::scanline355()
             if (core->gpu3D.shouldSwap())
                 core->gpu3D.swapBuffers();
 
-            // Allow up to 2 framebuffers to be queued, to preserve frame pacing if emulation runs ahead
-            if (framebuffers.size() < 2)
+#ifdef NOODS_PS2
+            if (output16)
             {
-                // Reuse completed buffers to avoid large new[]/delete[] churn on
-                // every V-blank. At most the same small queue depth is retained.
-                uint32_t *framebuffer = nullptr;
-                mutex.lock();
-                if (!recycledFramebuffers.empty())
+                if (uint16_t *buffer = allocateFrame16())
                 {
-                    framebuffer = recycledFramebuffers.front();
-                    recycledFramebuffers.pop();
-                }
-                mutex.unlock();
-
-                if (!framebuffer)
-                    framebuffer = new uint32_t[256 * 192 * 2];
-
-#ifdef NOODS_PS2
-                // Also manage CT16 framebuffers for direct GS upload
-                uint16_t *framebufferCT16 = nullptr;
-                mutex.lock();
-                if (!recycledFramebuffersCT16.empty())
-                {
-                    framebufferCT16 = recycledFramebuffersCT16.front();
-                    recycledFramebuffersCT16.pop();
-                }
-                mutex.unlock();
-
-                if (!framebufferCT16)
-                    framebufferCT16 = new uint16_t[256 * 192 * 2];
-#endif
-
-                if (powCnt1 & BIT(0)) // LCDs enabled
-                {
-                    if (powCnt1 & BIT(15)) // Display swap
+                    if (powCnt1 & BIT(0))
                     {
-                        memcpy(&framebuffer[0],         core->gpu2D[0].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
-                        memcpy(&framebuffer[256 * 192], core->gpu2D[1].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
-#ifdef NOODS_PS2
-                        gpuConvertRgb6ToGsCt16(core->gpu2D[0].getFramebuffer(), &framebufferCT16[0], 256 * 192);
-                        gpuConvertRgb6ToGsCt16(core->gpu2D[1].getFramebuffer(), &framebufferCT16[256 * 192], 256 * 192);
-#endif
+                        int top = (powCnt1 & BIT(15)) ? 0 : 1;
+                        gpuConvertRgb6ToGsCt16(core->gpu2D[top].getFramebuffer(), buffer, 256 * 192);
+                        gpuConvertRgb6ToGsCt16(core->gpu2D[1 - top].getFramebuffer(), buffer + 256 * 192, 256 * 192);
                     }
                     else
-                    {
-                        memcpy(&framebuffer[0],         core->gpu2D[1].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
-                        memcpy(&framebuffer[256 * 192], core->gpu2D[0].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
-#ifdef NOODS_PS2
-                        gpuConvertRgb6ToGsCt16(core->gpu2D[1].getFramebuffer(), &framebufferCT16[0], 256 * 192);
-                        gpuConvertRgb6ToGsCt16(core->gpu2D[0].getFramebuffer(), &framebufferCT16[256 * 192], 256 * 192);
+                        memset(buffer, 0, 256 * 192 * 2 * sizeof(uint16_t));
+                    queueFrame16(buffer);
+                }
+            }
+            else
 #endif
+            if (framebuffers.size() < 2)
+            {
+                uint32_t *framebuffer = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (!recycledFramebuffers.empty())
+                    {
+                        framebuffer = recycledFramebuffers.front();
+                        recycledFramebuffers.pop();
                     }
                 }
-                else
+                if (!framebuffer)
+                    framebuffer = new uint32_t[256 * 192 * 2];
+                if (powCnt1 & BIT(0))
                 {
-                    memset(framebuffer, 0, 256 * 192 * 2 * sizeof(uint32_t));
-#ifdef NOODS_PS2
-                    memset(framebufferCT16, 0, 256 * 192 * 2 * sizeof(uint16_t));
-#endif
+                    int top = (powCnt1 & BIT(15)) ? 0 : 1;
+                    memcpy(framebuffer, core->gpu2D[top].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
+                    memcpy(framebuffer + 256 * 192, core->gpu2D[1 - top].getFramebuffer(), 256 * 192 * sizeof(uint32_t));
                 }
-
-                // Add the frame to the queue
-                mutex.lock();
+                else
+                    memset(framebuffer, 0, 256 * 192 * 2 * sizeof(uint32_t));
+                std::lock_guard<std::mutex> lock(mutex);
                 framebuffers.push(framebuffer);
-#ifdef NOODS_PS2
-                framebuffersCT16.push(framebufferCT16);
-#endif
                 ready.store(true);
-                mutex.unlock();
             }
 
 #ifdef NOODS_PROFILE

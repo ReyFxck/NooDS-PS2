@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-// Diagnostic backend. All offsets here are EE byte offsets; the VU program
+// Guarded geometry backend. All offsets here are EE byte offsets; the VU program
 // addresses the same data in 16-byte quadwords.
 namespace VU1G3D
 {
@@ -23,13 +23,16 @@ namespace VU1G3D
     static_assert(VERTICES_OUT + MAX_VERTICES * STRIDE <= DATA_SIZE,
                   "output exceeds VU1 data memory");
 
-    // Each input vector is a row of DS fixed-point 20.12 values. The four
-    // rows of the DS matrix are the columns of its transposed VU matrix.
-    // Compare to the authoritative EE result, never substitute approximate
-    // float geometry for fixed-point geometry (including MMIO queries).
     void init();
-    void validate(const int32_t* matrix, const int32_t* input,
-                  const int32_t* reference, int count);
+    // Returns exact geometry only; false means the caller must use EE.
+    bool tryTransform(const int32_t* matrix, const int32_t* input,
+                      int32_t* output, int count);
+    struct Stats
+    {
+        const char *status;
+        uint32_t qualified, rejected, accelerated, checked;
+    };
+    Stats stats();
 }
 
 #endif

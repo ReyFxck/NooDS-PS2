@@ -63,8 +63,9 @@ class Gpu
 
         bool getFrame(uint32_t *out, bool gbaCrop);
 #ifdef NOODS_PS2
-        // Native GS CT16 output for the PS2 frontend. The queued emulated
-        // framebuffer is still kept in full precision for capture and effects.
+        // Select presentation format before the first emulated frame. Internal
+        // rendering/capture retains full precision; only queued output changes.
+        void enableFrameOutput16() { output16 = true; }
         bool getFrame16(uint16_t *out);
 #endif
 
@@ -93,7 +94,10 @@ class Gpu
         std::queue<uint32_t*> framebuffers;
         std::queue<uint32_t*> recycledFramebuffers;
 #ifdef NOODS_PS2
-        // CT16 framebuffers for direct GS upload - avoids getFrame16 conversion
+        // Only one presentation queue is populated for a given frontend.
+        bool output16 = false;
+        uint16_t *allocateFrame16();
+        void queueFrame16(uint16_t *buffer);
         std::queue<uint16_t*> framebuffersCT16;
         std::queue<uint16_t*> recycledFramebuffersCT16;
 #endif
