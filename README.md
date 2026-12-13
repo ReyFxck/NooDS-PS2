@@ -430,3 +430,17 @@ A regra é manter `src/ps2/` como backend/aceleração. O core NDS continua inde
   sampling stride. PROFILE reports actual `committedWrites` on ARM7.
 - Host differential regressions cover both CPUs' signed loads, ARM7
   SWP/SWPB, and ARM/Thumb scalar and block-store journals in ARM7 WRAM.
+
+### JIT startup regression guard
+
+The 3fcdcee boot log showed 42,996 / 37,409 ARM7 compile attempts
+per 60 frames, with the second window taking 92.9 seconds. Dynamic
+shadow/differential failures had been retried in the hot loop.
+Both CPU backends now have a hard per-guest-frame compilation/validation
+work budget (16 ARM7, 24 ARM9) that survives executable-cache recycling.
+Failed dynamic states cool down for 60 guest frames before retrying.
+The ARM7 hot-PC sampling and 16-instruction compile policy return to
+the earlier stable settings, while retaining the new transactional stores,
+SWP support, and corrected ARM9 gate. ARM7 stores use a conservative
+compiled-page check instead of repeatedly scanning the full block cache.
+Profile logs expose compile throttling and cooldown separately.

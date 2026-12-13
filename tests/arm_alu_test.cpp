@@ -5,6 +5,7 @@
 #include "../src/ps2/arm_alu.h"
 #include "../src/ps2/arm9_copy_loop.h"
 #include "../src/ps2/arm9_dsp.h"
+#include "../src/ps2/jit_compile_throttle.h"
 
 namespace
 {
@@ -98,6 +99,31 @@ void expectResult(uint32_t opcode, uint8_t rd, uint32_t expected,
 
 int main()
 {
+    // Model the pathological boot: thousands of failed compiler offers per
+    // frame and repeated cache resets. The quota never exceeds 16 attempts.
+    JitCompileThrottle throttle;
+    constexpr uint32_t failedPc = 0x03803150u;
+    throttle.beginFrame(16);
+    assert(throttle.acquire());
+    throttle.defer(failedPc);
+    assert(!throttle.canRetry(failedPc));
+    unsigned attempts = 1;
+    for (unsigned i=0; i<10000; ++i)
+        if (throttle.acquire()) ++attempts;
+    assert(attempts == 16);
+    for (unsigned f=1; f<60; ++f)
+    {
+        throttle.beginFrame(16);
+        assert(!throttle.canRetry(failedPc));
+        unsigned count=0;
+        for (unsigned i=0; i<1000; ++i)
+            if (throttle.acquire()) ++count;
+        assert(count==16);
+    }
+    throttle.beginFrame(16);
+    assert(throttle.canRetry(failedPc));
+    assert(throttle.acquire());
+
     uint32_t registers[16] = {};
     registers[0] = 0x12345678u;
     registers[1] = 0x01020304u;

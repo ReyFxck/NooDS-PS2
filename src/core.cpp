@@ -929,7 +929,7 @@ void Core::addArm9BlockHotPcs(const uint32_t *pcs, size_t count,
 
 void Core::sampleArm7HotPc(uint32_t pc, bool thumb)
 {
-    if (!arm7BlockRunner || !pc || ++arm7HotSampleDivider != 61)
+    if (!arm7BlockRunner || !pc || ++arm7HotSampleDivider != 64)
         return;
     arm7HotSampleDivider = 0;
 

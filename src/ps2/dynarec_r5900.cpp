@@ -129,6 +129,21 @@ DynarecR5900::ActiveRejectKind DynarecR5900::findActiveReject(
     return ACTIVE_REJECT_NONE;
 }
 
+bool DynarecR5900::allowCompileAttempt(uint32_t key)
+{
+    if (!compileThrottle.canRetry(key))
+    {
+        DYNAREC_PROFILE(profile.activeCompileCooldown++);
+        return false;
+    }
+    if (!compileThrottle.acquire())
+    {
+        DYNAREC_PROFILE(profile.activeCompileThrottled++);
+        return false;
+    }
+    return true;
+}
+
 void DynarecR5900::shutdown()
 {
     blocks.clear();
@@ -305,11 +320,13 @@ bool DynarecR5900::blockCodeMatches(const R5900CompiledBlock *candidate) const
 bool DynarecR5900::arm7StoreTouchesCode(const R5900CompiledBlock *block,
     uint32_t address, uint8_t size) const
 {
-    if (writeOverlapsCompiledCode(address, size))
-        return true;
     if (!block || !memory) return true;
     const uint8_t *writePage = memory->getDirectWritePage(1, address);
     if (!writePage) return true;
+    if (maybeCompiledPageBloom(compiledGuestPageBloom, address >> 12) ||
+        maybeCompiledPageBloom(compiledPhysicalPageBloom,
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(writePage)) >> 12))
+        return true;
     const uint32_t width = block->thumb ? 2u : 4u;
     for (unsigned i = 0; i < 2; ++i)
     {
@@ -11265,6 +11282,11 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             candidate->maxMemoryWrites <= 16;
     };
 
+    if (!compileThrottle.canRetry(rejectKey))
+    {
+        DYNAREC_PROFILE(profile.activeCompileCooldown++);
+        return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+    }
     R5900CompiledBlock *block = findMutableBlock(guestPc, thumb);
     auto entryMatches = [&](const R5900CompiledBlock *candidate) {
         return blockCodeMatches(candidate) &&
@@ -11286,6 +11308,9 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
         }
 
+        if (!allowCompileAttempt(rejectKey))
+            return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+
         if (blocks.size() >= 2048 ||
             cache.usedBytes() >= cache.capacity() - cache.capacity() / 8)
         {
@@ -11298,8 +11323,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         {
             const int differential =
                 runArm7ThumbDifferentialSelfTest(cpu, nullptr, nullptr,
-                    nullptr, 24);
-            if (differential == 0) return 0;
+                    nullptr, 16);
+            if (differential == 0) { compileThrottle.defer(rejectKey); return ARM9_BLOCK_RUNNER_PERMANENT_REJECT; }
             if (differential < 0)
             {
                 cacheActiveReject(rejectKey, ACTIVE_REJECT_VERIFY);
@@ -11310,8 +11335,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         else
         {
             int shadow = runArm7AluBranchShadowSelfTest(cpu, nullptr,
-                nullptr, nullptr, 24);
-            if (shadow == 0) return 0;
+                nullptr, nullptr, 16);
+            if (shadow == 0) { compileThrottle.defer(rejectKey); return ARM9_BLOCK_RUNNER_PERMANENT_REJECT; }
             if (shadow < 0)
             {
                 cacheActiveReject(rejectKey, ACTIVE_REJECT_VERIFY);
@@ -11353,10 +11378,12 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
 
         if (!block->differentialVerified)
         {
+            if (!allowCompileAttempt(rejectKey))
+                return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
             int differential = thumb
                 ? runArm7ThumbDifferentialSelfTest(cpu)
                 : runArm7AluBranchDifferentialSelfTest(cpu);
-            if (differential == 0) return 0;
+            if (differential == 0) { compileThrottle.defer(rejectKey); return ARM9_BLOCK_RUNNER_PERMANENT_REJECT; }
             if (differential < 0)
             {
                 cacheActiveReject(rejectKey, ACTIVE_REJECT_VERIFY);
@@ -11490,7 +11517,11 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             for (uint32_t i = writesBefore; i < state.writeCount; ++i)
                 if (arm7StoreTouchesCode(current, state.writes[i].address,
                         state.writes[i].size))
-                    return 0;
+                {
+                    compileThrottle.defer(rejectKey);
+                    compileThrottle.defer(current->guestPc | (current->thumb ? 1u : 0u));
+                    return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+                }
             if (executedBlocks > 1)
                 DYNAREC_PROFILE(profile.activeStoreChainBlocks++);
             break;
@@ -11505,6 +11536,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         uint32_t remaining = cycleBudget - totalCycles;
         // OPTIMIZATION: Look up next block with correct mode (ARM/Thumb)
         bool nextThumb = (state.cpsr & BIT(5)) != 0;
+        if (!compileThrottle.canRetry(state.nextPc | (nextThumb ? 1u : 0u))) break;
         R5900CompiledBlock *next = findMutableBlock(state.nextPc, nextThumb);
         if (!next || !next->activeReady || !next->arm7TimingSafe ||
             !blockCodeMatches(next) ||
@@ -11546,17 +11578,6 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         return 0;
     }
 
-    bool invalidatesCompiledCode = false;
-    for (uint32_t i = 0; i < state.writeCount; i++)
-    {
-        if (writeOverlapsCompiledCode(state.writes[i].address,
-            state.writes[i].size))
-        {
-            invalidatesCompiledCode = true;
-            break;
-        }
-    }
-
     const uint8_t *commitRegs = block->writeRegs;
     uint8_t commitRegCount = block->writeRegCount;
     if (executedBlocks > 1)
@@ -11586,13 +11607,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     if (guestInstructions)
         *guestInstructions = executedGuest;
 
-    int committedCycles = static_cast<int>(totalCycles);
-    if (invalidatesCompiledCode)
-    {
-        DYNAREC_PROFILE(profile.activeCodeWriteInvalidations++);
-        reset();
-    }
-    return committedCycles;
+    return static_cast<int>(totalCycles);
 }
 
 int DynarecR5900::runArm9InterpreterDifferentialSelfTest(Interpreter &cpu,
@@ -11819,6 +11834,11 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // ready bit cannot outlive the code/memory mapping it validated against.
     if (!block || !block->activeReady)
     {
+        if (!compileThrottle.canRetry(rejectKey))
+        {
+            DYNAREC_PROFILE(profile.activeCompileCooldown++);
+            return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+        }
         ActiveRejectKind rejected = findActiveReject(rejectKey);
         if (rejected != ACTIVE_REJECT_NONE)
         {
@@ -11834,6 +11854,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     if (!activeBlockUseful(block))
     {
+        if (!allowCompileAttempt(rejectKey))
+            return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
         // Keep enough room for realistic game code while still placing a hard
         // ceiling on metadata growth. The 2 MiB code cache remains the actual
         // generated-code capacity guard.
@@ -11860,7 +11882,10 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
             : runArm9BlockShadowSelfTest(cpu, nullptr, nullptr, nullptr,
                 activeCompileLimit);
         if (shadow == 0)
-            return 0;
+        {
+            compileThrottle.defer(rejectKey);
+            return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+        }
         if (shadow < 0)
         {
             cacheActiveReject(rejectKey, ACTIVE_REJECT_VERIFY);
@@ -11915,6 +11940,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
         if (!block->differentialVerified)
         {
+            if (!allowCompileAttempt(rejectKey))
+                return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
             int differential = thumb
                 ? runArm9ThumbDifferentialSelfTest(cpu)
                 : runArm9InterpreterDifferentialSelfTest(cpu);

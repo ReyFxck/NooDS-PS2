@@ -996,7 +996,7 @@ size_t logDynarecHotBlocks(DynarecR5900 &dynarec,
     PS2_LOG("[PS2][JIT] unsupported-detail: longMul=%llu signedLoad=%llu\n",
         static_cast<unsigned long long>(profile.longMultiplyRejects),
         static_cast<unsigned long long>(profile.signedLoadRejects));
-    PS2_LOG("[PS2][JIT] active attempts=%llu exec=%llu guest=%llu cycles=%llu chain=%llu storeChain=%llu pipeReuse=%llu codeInv=%llu compileMiss=%llu budgetFallback=%llu writeFallback=%llu verifyFallback=%llu stateFallback=%llu\n",
+    PS2_LOG("[PS2][JIT] active attempts=%llu exec=%llu guest=%llu cycles=%llu chain=%llu storeChain=%llu pipeReuse=%llu codeInv=%llu compileMiss=%llu compileThrottled=%llu compileCooldown=%llu budgetFallback=%llu writeFallback=%llu verifyFallback=%llu stateFallback=%llu\n",
         static_cast<unsigned long long>(profile.activeAttempts),
         static_cast<unsigned long long>(profile.activeExecutions),
         static_cast<unsigned long long>(profile.activeGuestInstructions),
@@ -1006,6 +1006,8 @@ size_t logDynarecHotBlocks(DynarecR5900 &dynarec,
         static_cast<unsigned long long>(profile.activePipelineReuses),
         static_cast<unsigned long long>(profile.activeCodeWriteInvalidations),
         static_cast<unsigned long long>(profile.activeCompileMisses),
+        static_cast<unsigned long long>(profile.activeCompileThrottled),
+        static_cast<unsigned long long>(profile.activeCompileCooldown),
         static_cast<unsigned long long>(profile.activeBudgetFallbacks),
         static_cast<unsigned long long>(profile.activeWriteFallbacks),
         static_cast<unsigned long long>(profile.activeVerifyFallbacks),
@@ -1873,6 +1875,8 @@ int main(int argc, char **argv)
         {
             if (padReady)
                 pollPadIntoNds(core);
+            dynarec.beginFrame();
+            if (arm7ShadowDynarec) arm7ShadowDynarec->beginFrame();
             core->runFrame();
 
             if (!core->gpu.getFrame16(frame))
@@ -2127,6 +2131,8 @@ int main(int argc, char **argv)
 #ifdef NOODS_PROFILE
             clock_t profTick = clock();
 #endif
+            dynarec.beginFrame();
+            if (arm7ShadowDynarec) arm7ShadowDynarec->beginFrame();
             core->runFrame();
 #ifdef NOODS_PROFILE
             const clock_t profFrameCoreTicks = clock() - profTick;
@@ -2454,7 +2460,7 @@ int main(int argc, char **argv)
                         ? static_cast<double>(arm7JitGuest) /
                             static_cast<double>(arm7Jit.activeExecutions)
                         : 0.0;
-                    PS2_LOG("[PS2][ARM7JIT] active attempts=%llu exec=%llu guest=%llu cycles=%llu chain=%llu storeChain=%llu committedWrites=%llu pipeReuse=%llu codeInv=%llu compileMiss=%llu budgetFallback=%llu verifyFallback=%llu stateFallback=%llu\n",
+                    PS2_LOG("[PS2][ARM7JIT] active attempts=%llu exec=%llu guest=%llu cycles=%llu chain=%llu storeChain=%llu committedWrites=%llu pipeReuse=%llu codeInv=%llu compileMiss=%llu compileThrottled=%llu compileCooldown=%llu budgetFallback=%llu verifyFallback=%llu stateFallback=%llu\n",
                         static_cast<unsigned long long>(arm7Jit.activeAttempts),
                         static_cast<unsigned long long>(arm7Jit.activeExecutions),
                         static_cast<unsigned long long>(
@@ -2470,6 +2476,8 @@ int main(int argc, char **argv)
                         static_cast<unsigned long long>(
                             arm7Jit.activeCodeWriteInvalidations),
                         static_cast<unsigned long long>(arm7Jit.activeCompileMisses),
+                        static_cast<unsigned long long>(arm7Jit.activeCompileThrottled),
+                        static_cast<unsigned long long>(arm7Jit.activeCompileCooldown),
                         static_cast<unsigned long long>(arm7Jit.activeBudgetFallbacks),
                         static_cast<unsigned long long>(arm7Jit.activeVerifyFallbacks),
                         static_cast<unsigned long long>(arm7Jit.activeStateFallbacks));

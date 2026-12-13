@@ -277,13 +277,13 @@ class Core
 
         void *arm7BlockRunnerContext = nullptr;
         Arm7BlockRunner arm7BlockRunner = nullptr;
-        static constexpr size_t ARM7_BLOCK_FILTER_SLOTS = 512;
+        static constexpr size_t ARM7_BLOCK_FILTER_SLOTS = 256;
         uint32_t arm7BlockHotPc[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockHotFailures[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockMinCycles[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint16_t arm7BlockHotCount = 0;
 
-        static constexpr size_t ARM7_HOT_SAMPLE_SLOTS = 512;
+        static constexpr size_t ARM7_HOT_SAMPLE_SLOTS = 256;
         uint32_t arm7HotSamplePc[ARM7_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm7HotSampleScore[ARM7_HOT_SAMPLE_SLOTS] = {};
         uint8_t arm7HotSampleDivider = 0;

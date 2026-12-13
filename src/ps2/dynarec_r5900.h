@@ -7,6 +7,7 @@
 
 #include "arm_alu.h"
 #include "arm9_copy_loop.h"
+#include "jit_compile_throttle.h"
 #include "r5900_code_cache.h"
 
 constexpr size_t R5900_ANALYSIS_MAX_INSTRUCTIONS = 32;
@@ -85,6 +86,8 @@ struct R5900DynarecProfile
     uint64_t activeCommittedWrites = 0;
     uint64_t activeCodeWriteInvalidations = 0;
     uint64_t activeCompileMisses = 0;
+    uint64_t activeCompileThrottled = 0;
+    uint64_t activeCompileCooldown = 0;
     uint64_t activeBudgetFallbacks = 0;
     uint64_t activeWriteFallbacks = 0;
     uint64_t activeVerifyFallbacks = 0;
@@ -227,6 +230,7 @@ class DynarecR5900
             size_t maxInstructions = R5900_ANALYSIS_MAX_INSTRUCTIONS);
         bool isDirectArmHalfwordAccess(uint32_t opcode, uint32_t address) const;
         bool isDirectArmWordAccess(uint32_t opcode, uint32_t address) const;
+        void beginFrame() { compileThrottle.beginFrame(targetCpuId ? 16u : 24u); }
         void resetProfile() { profile = R5900DynarecProfile(); }
         const R5900DynarecProfile &getProfile() const { return profile; }
 
@@ -265,6 +269,8 @@ class DynarecR5900
         uint64_t compiledGuestPageBloom[4] = {};
         uint64_t compiledPhysicalPageBloom[4] = {};
         R5900DynarecProfile profile;
+        JitCompileThrottle compileThrottle;
+        bool allowCompileAttempt(uint32_t key);
 
         size_t activeLookupSlot(uint32_t key) const
         {
