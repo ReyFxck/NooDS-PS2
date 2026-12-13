@@ -243,6 +243,7 @@ class Core
 
         static constexpr size_t ARM9_BLOCK_FILTER_SLOTS = 2048;
         uint32_t arm9BlockHotPc[ARM9_BLOCK_FILTER_SLOTS] = {};
+        bool arm9BlockQuotaPaused = false;
         uint8_t arm9BlockFrameDeferred[ARM9_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm9BlockHotFailures[ARM9_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm9BlockMinCycles[ARM9_BLOCK_FILTER_SLOTS] = {};
@@ -296,6 +297,7 @@ class Core
         Arm7BlockRunner arm7BlockRunner = nullptr;
         static constexpr size_t ARM7_BLOCK_FILTER_SLOTS = 1024;
         uint32_t arm7BlockHotPc[ARM7_BLOCK_FILTER_SLOTS] = {};
+        bool arm7BlockQuotaPaused = false;
         uint8_t arm7BlockFrameDeferred[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockHotFailures[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockMinCycles[ARM7_BLOCK_FILTER_SLOTS] = {};

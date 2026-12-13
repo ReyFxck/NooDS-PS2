@@ -144,6 +144,27 @@ namespace
         Settings::setThreaded2D(0); Settings::setThreaded3D(0);
         std::unique_ptr<Core> core(new Core());
         unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
+        // Video bank changes invalidate cached data pointers but not code
+        // mapped outside VRAM. WRAM changes still invalidate all JIT code.
+        const uint32_t staticEpoch = core->memory.getJitMapGeneration();
+        uint32_t dataEpoch = core->memory.getMapGeneration();
+        core->memory.writeVramCnt(0, 0x80u);
+        assert(core->memory.getMapGeneration() != dataEpoch);
+        assert(core->memory.getJitMapGeneration() == staticEpoch);
+        dataEpoch = core->memory.getMapGeneration();
+        core->memory.writeVramCnt(2, 0x82u); // ARM7-only VRAM bank
+        assert(core->memory.getMapGeneration() != dataEpoch);
+        assert(core->memory.getJitMapGeneration() == staticEpoch);
+        core->memory.writeVramCnt(0, 0);
+        core->memory.writeVramCnt(2, 0);
+        core->memory.writeWramCnt(1);
+        assert(core->memory.getJitMapGeneration() != staticEpoch);
+        core->memory.writeWramCnt(0);
+        assert(!Memory::isVramMapAddress(0x05FFFFFFu));
+        assert(Memory::isVramMapAddress(0x06000000u));
+        assert(Memory::isVramMapAddress(0x06FFFFFFu));
+        assert(!Memory::isVramMapAddress(0x07000000u));
+        std::puts("ARM9/ARM7 VRAM-only and executable map generations: OK");
         auto &cpu = core->interpreter[0];
         constexpr uint32_t pc = 0x02008000, ram = 0x02009000;
 

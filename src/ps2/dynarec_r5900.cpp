@@ -29,21 +29,23 @@ namespace
 #ifdef NOODS_PROFILE
 void recordFallback(R5900DynarecProfile &profile, uint32_t pc, uint32_t opcode)
 {
+    R5900FallbackProfile *empty = nullptr;
     for (size_t i = 0; i < 16; i++)
     {
-        R5900FallbackProfile &entry = profile.topFallback[i];
+        auto &entry = profile.topFallback[i];
         if (entry.count && entry.pc == pc && entry.opcode == opcode)
         {
             entry.count++;
             return;
         }
-        if (!entry.count)
-        {
-            entry.pc = pc;
-            entry.opcode = opcode;
-            entry.count = 1;
-            return;
-        }
+        if (!entry.count && !empty) empty = &entry;
+    }
+    if (empty)
+    {
+        empty->pc = pc;
+        empty->opcode = opcode;
+        empty->count = 1;
+        return;
     }
 
     // Bounded Misra-Gries reduction: no allocation and no trace spam.
@@ -66,21 +68,23 @@ void recordActiveFallback(R5900DynarecProfile &profile, uint32_t pc,
     if ((++profile.activeFallbackSampleCounter & 63u) != 0)
         return;
 
+    R5900ActiveFallbackProfile *empty = nullptr;
     for (size_t i = 0; i < 16; i++)
     {
-        R5900ActiveFallbackProfile &entry = profile.topActiveFallback[i];
+        auto &entry = profile.topActiveFallback[i];
         if (entry.count && entry.pc == pc && entry.reason == reason)
         {
             entry.count++;
             return;
         }
-        if (!entry.count)
-        {
-            entry.pc = pc;
-            entry.reason = static_cast<uint8_t>(reason);
-            entry.count = 1;
-            return;
-        }
+        if (!entry.count && !empty) empty = &entry;
+    }
+    if (empty)
+    {
+        empty->pc = pc;
+        empty->reason = static_cast<uint8_t>(reason);
+        empty->count = 1;
+        return;
     }
 
     // Bounded heavy-hitter reduction, matching topFallback[].
@@ -101,7 +105,8 @@ bool DynarecR5900::init(size_t cacheBytes)
     if (!memory || !cache.init(cacheBytes))
         return false;
 
-    mappedGeneration = memory->getMapGeneration();
+    mappedGeneration = memory->getJitMapGeneration();
+    mappedDataGeneration = memory->getMapGeneration();
     blocks.clear();
     clearActiveLookups();
     return emitProbe();
@@ -174,16 +179,18 @@ void DynarecR5900::shutdown()
     blocks.clear();
     clearActiveLookups();
     cache.shutdown();
-    mappedGeneration = 0;
+    mappedGeneration = mappedDataGeneration = 0;
     probeCode = nullptr;
 }
 
 void DynarecR5900::reset()
 {
+    DYNAREC_PROFILE(profile.activeCacheResets++);
     blocks.clear();
     clearActiveLookups();
     cache.reset();
-    mappedGeneration = memory ? memory->getMapGeneration() : 0;
+    mappedGeneration = memory ? memory->getJitMapGeneration() : 0;
+    mappedDataGeneration = memory ? memory->getMapGeneration() : 0;
     probeCode = nullptr;
 }
 
@@ -192,14 +199,50 @@ bool DynarecR5900::synchronizeMemoryMap()
     if (!memory)
         return false;
 
-    uint32_t generation = memory->getMapGeneration();
-    if (generation == mappedGeneration)
+    uint32_t generation = memory->getJitMapGeneration();
+    uint32_t dataGeneration = memory->getMapGeneration();
+    if (generation != mappedGeneration)
+    {
+        reset();
+        DYNAREC_PROFILE(profile.mapInvalidations++);
+        return true;
+    }
+    if (dataGeneration == mappedDataGeneration)
         return false;
 
-    reset();
-    mappedGeneration = generation;
-    DYNAREC_PROFILE(profile.mapInvalidations++);
+    // No embedded non-VRAM page pointer changed. Dynamic page caches can
+    // point anywhere (including VRAM), so discard those for ALL blocks.
+    mappedDataGeneration = dataGeneration;
+    DYNAREC_PROFILE(profile.activeVramRefreshes++);
+    for (auto &block : blocks)
+    {
+        block.cachedReadTag = block.cachedWriteTag = 0;
+        block.cachedReadPage = block.cachedWritePage = nullptr;
+        if (block.mapGeneration == mappedGeneration && block.usesVramMap)
+        {
+            block.mapGeneration = 0;
+            DYNAREC_PROFILE(profile.activeVramBlockInvalidations++);
+        }
+    }
+    // Misses and verification rejects can now have different memory mappings.
+    std::memset(missingBlockValid, 0, sizeof(missingBlockValid));
+    std::memset(activeRejectedKind, 0, sizeof(activeRejectedKind));
     return true;
+}
+
+// Retire all versions of this key, without throwing away unrelated code.
+void DynarecR5900::invalidateBlockKey(uint32_t pc, bool thumb)
+{
+    for (auto &block : blocks)
+        if (block.guestPc == pc && block.thumb == thumb)
+            block.mapGeneration = 0;
+    uint32_t key = pc | (thumb ? 1u : 0u);
+    size_t slot = activeLookupSlot(key);
+    if (activeBlockPc[slot] == key) activeBlockIndex[slot] = 0;
+    if (activeBlockPcAlt[slot] == key) activeBlockIndexAlt[slot] = 0;
+    if (missingBlockKey[slot] == key) missingBlockValid[slot] = false;
+    if (activeRejectedPc[slot] == key) activeRejectedKind[slot] = 0;
+    DYNAREC_PROFILE(profile.activeEntryInvalidations++);
 }
 
 const R5900CompiledBlock *DynarecR5900::findBlock(uint32_t pc, bool thumb) const
@@ -401,6 +444,7 @@ bool DynarecR5900::writeOverlapsCompiledCode(
     uint64_t writeEnd = writeStart + size;
     for (const R5900CompiledBlock &block : blocks)
     {
+        if (block.mapGeneration != mappedGeneration) continue;
         uint64_t codeStart = block.guestPc;
         uint64_t codeEnd = block.guestEndPc;
         if (writeStart < codeEnd && writeEnd > codeStart)
@@ -5666,7 +5710,18 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     block.entryOpcode0 = opcodes[0];
     block.entryOpcode1 = (count > 1) ? opcodes[1] : 0;
     for (size_t i = 0; i < count && i < R5900_ANALYSIS_MAX_INSTRUCTIONS; ++i)
+    {
         std::memcpy(block.codeOpcodes + i * sizeof(opcodes[i]), &opcodes[i], sizeof(opcodes[i]));
+        const uint32_t pc = guestPc + static_cast<uint32_t>(i * 4);
+        block.usesVramMap |= Memory::isVramMapAddress(pc);
+        Ps2ArmAlu::DecodedLiteralLoad literal;
+        if (Ps2ArmAlu::decodeLiteralLoad(opcodes[i], &literal))
+        {
+            const uint32_t address = literal.addOffset
+                ? pc + 8u + literal.immediateOffset : pc + 8u - literal.immediateOffset;
+            block.usesVramMap |= Memory::isVramMapAddress(address);
+        }
+    }
     if (!targetCpuId)
     {
         block.copyLoop = Arm9CopyLoop::decode(opcodes, count, guestPc);
@@ -6459,7 +6514,14 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     block.entryOpcode0 = opcodes[0];
     block.entryOpcode1 = count > 1 ? opcodes[1] : 0;
     for (size_t i = 0; i < count && i < R5900_ANALYSIS_MAX_INSTRUCTIONS; ++i)
+    {
         std::memcpy(block.codeOpcodes + i * sizeof(opcodes[i]), &opcodes[i], sizeof(opcodes[i]));
+        const uint32_t pc = guestPc + static_cast<uint32_t>(i * 2);
+        block.usesVramMap |= Memory::isVramMapAddress(pc);
+        Ps2Thumb::Decoded d;
+        if (Ps2Thumb::decode(opcodes[i], pc, &d) && d.kind == Ps2Thumb::LITERAL_LOAD)
+            block.usesVramMap |= Memory::isVramMapAddress(d.target);
+    }
     block.thumb = true;
     block.internalSelfLoop = internalSelfLoop;
     block.hostCode = code;
@@ -11654,7 +11716,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     };
     if (block && !entryMatches(block))
     {
-        reset();
+        if (!blockCodeMatches(block)) invalidateBlockKey(guestPc, thumb);
         return 0;
     }
     if (!conservativeArm7LiveSafe(block))
@@ -11712,7 +11774,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         }
     }
 
-    if (!block->activeReady && !entryMatches(block)) { reset(); return 0; }
+    if (!block->activeReady && !entryMatches(block)) { if (!blockCodeMatches(block)) invalidateBlockKey(guestPc, thumb); return 0; }
 
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
@@ -12222,7 +12284,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         // CPU, DMA and aliases may change code without changing the map.
         // Drop stale compiled code and let the interpreter consume the
         // already-prefetched pipeline before attempting a new compilation.
-        reset();
+        if (!blockCodeMatches(block)) invalidateBlockKey(guestPc, thumb);
         return 0;
     }
 
@@ -12307,7 +12369,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         (block->guestInstructions >= 2 &&
          block->entryOpcode1 != CpuBackendAccess::pipelineOpcode(cpu, 1))))
     {
-        reset();
+        if (!blockCodeMatches(block)) invalidateBlockKey(guestPc, thumb);
         return 0;
     }
 

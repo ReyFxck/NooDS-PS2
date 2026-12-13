@@ -220,8 +220,16 @@ void Core::runGbaFrame()
 
 void Core::runNdsFrame()
 {
-    if (arm9BlockRunner) memset(arm9BlockFrameDeferred, 0, sizeof(arm9BlockFrameDeferred));
-    if (arm7BlockRunner) memset(arm7BlockFrameDeferred, 0, sizeof(arm7BlockFrameDeferred));
+    if (arm9BlockRunner)
+    {
+        arm9BlockQuotaPaused = false;
+        memset(arm9BlockFrameDeferred, 0, sizeof(arm9BlockFrameDeferred));
+    }
+    if (arm7BlockRunner)
+    {
+        arm7BlockQuotaPaused = false;
+        memset(arm7BlockFrameDeferred, 0, sizeof(arm7BlockFrameDeferred));
+    }
     // Run a frame in NDS mode
     while (frameCycles < 263 * 355 * 6) // 263 scanlines, 355 dots, 6 ARM9 cycles
     {
@@ -364,6 +372,7 @@ void Core::runNdsFrame()
                                     if (nextCycles == ARM9_BLOCK_RUNNER_FRAME_DEFER)
                                     {
                                         arm9BlockFrameDeferred[nextSlot] = 1;
+                                        arm9BlockQuotaPaused = true;
                                     }
                                     else if (nextCycles ==
                                         ARM9_BLOCK_RUNNER_PERMANENT_REJECT)
@@ -423,6 +432,7 @@ void Core::runNdsFrame()
                             else if (arm9StepCycles == ARM9_BLOCK_RUNNER_FRAME_DEFER)
                             {
                                 arm9BlockFrameDeferred[hotSlot] = 1;
+                                arm9BlockQuotaPaused = true;
                                 arm9StepCycles = 0;
                             }
                             else if (arm9StepCycles ==
@@ -625,6 +635,7 @@ void Core::runNdsFrame()
                                     if (nextCycles == ARM9_BLOCK_RUNNER_FRAME_DEFER)
                                     {
                                         arm7BlockFrameDeferred[nextSlot] = 1;
+                                        arm7BlockQuotaPaused = true;
                                     }
                                     else if (nextCycles ==
                                         ARM9_BLOCK_RUNNER_PERMANENT_REJECT)
@@ -687,6 +698,7 @@ void Core::runNdsFrame()
                             else if (arm7StepCycles == ARM9_BLOCK_RUNNER_FRAME_DEFER)
                             {
                                 arm7BlockFrameDeferred[hotSlot] = 1;
+                                arm7BlockQuotaPaused = true;
                                 arm7StepCycles = 0;
                             }
                             else if (arm7StepCycles ==
@@ -837,7 +849,7 @@ void Core::runNdsFrame()
 
 void Core::sampleArm9HotPc(uint32_t pc, bool thumb)
 {
-    if (!arm9BlockRunner || !pc || ++arm9HotSampleDivider != 61)
+    if (!arm9BlockRunner || arm9BlockQuotaPaused || !pc || ++arm9HotSampleDivider != 61)
         return;
     arm9HotSampleDivider = 0;
 
@@ -951,7 +963,7 @@ void Core::addArm9BlockHotPcs(const uint32_t *pcs, size_t count,
 
 void Core::sampleArm7HotPc(uint32_t pc, bool thumb)
 {
-    if (!arm7BlockRunner || !pc || ++arm7HotSampleDivider != 67)
+    if (!arm7BlockRunner || arm7BlockQuotaPaused || !pc || ++arm7HotSampleDivider != 67)
         return;
     arm7HotSampleDivider = 0;
 

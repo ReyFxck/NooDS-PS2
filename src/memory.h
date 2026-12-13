@@ -292,6 +292,11 @@ class Memory
         }
 
         uint32_t getMapGeneration() const { return mapGeneration; }
+        uint32_t getJitMapGeneration() const { return jitMapGeneration; }
+        static bool isVramMapAddress(uint32_t address)
+        {
+            return address >= 0x06000000u && address < 0x07000000u;
+        }
 
 #ifdef NOODS_PS2
         void beginWriteJournal(MemoryWriteJournal *journal, bool cpu);
@@ -363,6 +368,15 @@ class Memory
 #endif
 
         uint32_t mapGeneration = 1;
+        uint32_t jitMapGeneration = 1;
+        void noteMapChange(uint32_t start, uint32_t end)
+        {
+            if (++mapGeneration == 0) mapGeneration = 1;
+            // VRAM-only changes cannot alter embedded non-VRAM pointers.
+            // All other remaps remain conservative full executable invalidations.
+            if (!(start >= 0x06000000u && end <= 0x07000000u && start < end))
+                if (++jitMapGeneration == 0) jitMapGeneration = 1;
+        }
 
 #ifdef NOODS_PROFILE
         bool profileEnabled = false;

@@ -71,6 +71,10 @@ struct R5900DynarecProfile
     uint64_t supportedInstructions = 0;
     uint64_t fallbackCount = 0;
     uint64_t mapInvalidations = 0;
+    uint64_t activeVramRefreshes = 0;
+    uint64_t activeVramBlockInvalidations = 0;
+    uint64_t activeEntryInvalidations = 0;
+    uint64_t activeCacheResets = 0;
     uint64_t longMultiplyRejects = 0;
     uint64_t signedLoadRejects = 0;
 
@@ -153,6 +157,7 @@ struct R5900CompiledBlock
     bool arm7TimingSafe = false;
     bool differentialVerified = false;
     bool activeReady = false;
+    bool usesVramMap = false;
 
     uint32_t *hostCode = nullptr;
     uint32_t hostWords = 0;
@@ -167,8 +172,8 @@ class DynarecR5900
         void shutdown();
         void reset();
 
-        // Called before block lookup. Remaps of TCM/WRAM/VRAM make direct
-        // pointers embedded in old code unsafe, so they invalidate all blocks.
+        // Non-VRAM remaps invalidate all blocks; VRAM remaps clear data
+        // caches and invalidate only blocks with embedded VRAM dependencies.
         bool synchronizeMemoryMap();
 
         const R5900CompiledBlock *findBlock(uint32_t pc, bool thumb) const;
@@ -280,6 +285,7 @@ class DynarecR5900
         uint8_t activeRejectedKind[ACTIVE_CACHE_SLOTS] = {};
 
         uint32_t mappedGeneration = 0;
+        uint32_t mappedDataGeneration = 0;
         uint32_t *probeCode = nullptr;
         uint64_t compiledGuestPageBloom[4] = {};
         uint64_t compiledPhysicalPageBloom[4] = {};
@@ -295,6 +301,7 @@ class DynarecR5900
                 (ACTIVE_CACHE_SLOTS - 1);
         }
         void clearActiveLookups();
+        void invalidateBlockKey(uint32_t pc, bool thumb);
         void cacheActiveBlock(uint32_t key, uint16_t indexPlusOne);
         void cacheActiveReject(uint32_t pc, ActiveRejectKind kind);
         ActiveRejectKind findActiveReject(uint32_t pc) const;

@@ -2547,7 +2547,7 @@ int main(int argc, char **argv)
                 // latest-window snapshot without doing file I/O every frame.
                 if (frameNo == 60 || (frameNo % 300) == 0)
                 {
-                    char report[4096];
+                    char report[4608];
 #ifdef NOODS_VU1
                     const auto vu = VU1G3D::stats();
 #else
@@ -2570,14 +2570,18 @@ int main(int argc, char **argv)
                         vu.accelerated, vu.checked);
                     // Include the actual fallback reasons even when guest stdout
                     // is suppressed. All counters refer to this same window.
-                    auto appendJit = [&](const char *name, const R5900DynarecProfile &j,
-                        uint64_t filterHits, uint64_t drops, uint64_t skips)
+                    auto appendJit = [&](const char *name, const DynarecR5900 &backend,
+                        uint64_t filterHits, uint64_t drops, uint64_t skips,
+                        uint64_t collisions, uint64_t promotions)
                     {
                         if (length < 0 || length >= static_cast<int>(sizeof(report))) return;
+                        const auto &j = backend.getProfile();
                         int n = snprintf(report + length, sizeof(report) - length,
                             "%s attempts=%llu exec=%llu guest=%llu compile=%llu quota=%llu "
                             "cooldown=%llu budget=%llu verify=%llu state=%llu memory=%llu "
-                            "prefixRetries=%llu filterHits=%llu filterDrops=%llu filterBudget=%llu\n",
+                            "prefixRetries=%llu filterHits=%llu filterDrops=%llu filterBudget=%llu\n"
+                            "%s cacheBytes=%lu/%lu blocks=%lu resets=%llu mapReset=%llu vramRefresh=%llu "
+                            "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
                             (unsigned long long)j.activeExecutions,
@@ -2592,7 +2596,18 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activePrefixRetries,
                             (unsigned long long)filterHits,
                             (unsigned long long)drops,
-                            (unsigned long long)skips);
+                            (unsigned long long)skips,
+                            name, (unsigned long)backend.codeCacheUsed(),
+                            (unsigned long)backend.codeCacheCapacity(),
+                            (unsigned long)backend.blockCount(),
+                            (unsigned long long)j.activeCacheResets,
+                            (unsigned long long)j.mapInvalidations,
+                            (unsigned long long)j.activeVramRefreshes,
+                            (unsigned long long)j.activeVramBlockInvalidations,
+                            (unsigned long long)j.activeEntryInvalidations,
+                            (unsigned long long)j.activeCodeWriteInvalidations,
+                            (unsigned long long)collisions,
+                            (unsigned long long)promotions);
                         if (n < 0) { length = -1; return; }
                         length += n;
                         for (unsigned i = 0; i < 16; ++i)
@@ -2608,12 +2623,14 @@ int main(int argc, char **argv)
                             length += n;
                         }
                     };
-                    appendJit("ARM9", jitProfile, runProfile.arm9BlockFilterHits,
-                        runProfile.arm9BlockFilterDrops, runProfile.arm9BlockBudgetSkips);
+                    appendJit("ARM9", dynarec, runProfile.arm9BlockFilterHits,
+                        runProfile.arm9BlockFilterDrops, runProfile.arm9BlockBudgetSkips,
+                        runProfile.arm9BlockFilterCollisions, runProfile.arm9AutoHotPromotions);
                     if (arm7ShadowDynarec && arm7ActiveExecutorEnabled)
-                        appendJit("ARM7", arm7ShadowDynarec->getProfile(),
+                        appendJit("ARM7", *arm7ShadowDynarec,
                             runProfile.arm7BlockFilterHits, runProfile.arm7BlockFilterDrops,
-                            runProfile.arm7BlockBudgetSkips);
+                            runProfile.arm7BlockBudgetSkips,
+                            runProfile.arm7BlockFilterCollisions, runProfile.arm7AutoHotPromotions);
                     if (length > 0 && length < static_cast<int>(sizeof(report)))
                     {
                         int fd = Ps2File::openWrite("host:noods-ps2-profile.txt");
