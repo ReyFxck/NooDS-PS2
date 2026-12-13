@@ -99,6 +99,7 @@ bool DynarecR5900::init(size_t cacheBytes)
 
     mappedGeneration = memory->getMapGeneration();
     blocks.clear();
+    clearActiveLookups();
     return emitProbe();
 }
 
@@ -106,11 +107,28 @@ void DynarecR5900::clearActiveLookups()
 {
     std::memset(activeBlockPc, 0, sizeof(activeBlockPc));
     std::memset(activeBlockIndex, 0, sizeof(activeBlockIndex));
+    std::memset(activeBlockIndexAlt, 0, sizeof(activeBlockIndexAlt));
     std::memset(activeRejectedPc, 0, sizeof(activeRejectedPc));
     std::memset(activeRejectedKind, 0, sizeof(activeRejectedKind));
     std::memset(compiledGuestPageBloom, 0, sizeof(compiledGuestPageBloom));
     std::memset(compiledPhysicalPageBloom, 0,
         sizeof(compiledPhysicalPageBloom));
+}
+
+void DynarecR5900::cacheActiveBlock(uint32_t key, uint16_t indexPlusOne)
+{
+    const size_t slot = activeLookupSlot(key);
+    // Promote the newest entry, retaining a colliding PC as the second way.
+    // Remove an older entry for the same key when a block is recompiled.
+    if (activeBlockIndex[slot] && activeBlockPc[slot] != key)
+    {
+        activeBlockPcAlt[slot] = activeBlockPc[slot];
+        activeBlockIndexAlt[slot] = activeBlockIndex[slot];
+    }
+    else if (activeBlockIndexAlt[slot] && activeBlockPcAlt[slot] == key)
+        activeBlockIndexAlt[slot] = 0;
+    activeBlockPc[slot] = key;
+    activeBlockIndex[slot] = indexPlusOne;
 }
 
 void DynarecR5900::cacheActiveReject(uint32_t pc, ActiveRejectKind kind)
@@ -191,7 +209,7 @@ const R5900CompiledBlock *DynarecR5900::findBlock(uint32_t pc, bool thumb) const
 
 R5900CompiledBlock *DynarecR5900::findMutableBlock(uint32_t pc, bool thumb)
 {
-    // Both ARM and Thumb live backends use the same direct-mapped lookup.
+    // Both ARM and Thumb live backends use the same two-way lookup.
     // Keep mode in bit 0 of the cache key; guest PCs themselves stay aligned.
     const uint32_t key = pc | (thumb ? 1u : 0u);
     size_t slot = activeLookupSlot(key);
@@ -210,6 +228,23 @@ R5900CompiledBlock *DynarecR5900::findMutableBlock(uint32_t pc, bool thumb)
         activeBlockIndex[slot] = 0;
     }
 
+    indexPlusOne = activeBlockIndexAlt[slot];
+    if (indexPlusOne && activeBlockPcAlt[slot] == key)
+    {
+        size_t index = static_cast<size_t>(indexPlusOne - 1);
+        if (index < blocks.size())
+        {
+            R5900CompiledBlock &block = blocks[index];
+            if (block.guestPc == pc && block.thumb == thumb &&
+                block.mapGeneration == mappedGeneration)
+            {
+                cacheActiveBlock(key, indexPlusOne);
+                return &block;
+            }
+        }
+        activeBlockIndexAlt[slot] = 0;
+    }
+
     // Search newest-first on a direct-cache miss. A PC may have an older,
     // shorter shadow block plus a newer active compilation; collisions in the
     // direct lookup must not resurrect the stale/partial version.
@@ -221,8 +256,7 @@ R5900CompiledBlock *DynarecR5900::findMutableBlock(uint32_t pc, bool thumb)
         {
             if (i < 0xFFFFu)
             {
-                activeBlockPc[slot] = key;
-                activeBlockIndex[slot] = static_cast<uint16_t>(i + 1);
+                cacheActiveBlock(key, static_cast<uint16_t>(i + 1));
             }
             return &blocks[i];
         }
@@ -5782,8 +5816,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     if (blocks.size() <= 0xFFFFu)
     {
         size_t slot = activeLookupSlot(guestPc);
-        activeBlockPc[slot] = guestPc;
-        activeBlockIndex[slot] = static_cast<uint16_t>(blocks.size());
+        cacheActiveBlock(guestPc, static_cast<uint16_t>(blocks.size()));
         if (activeRejectedPc[slot] == guestPc)
         {
             activeRejectedPc[slot] = 0;
@@ -6335,8 +6368,7 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     {
         const uint32_t key = guestPc | 1u;
         size_t slot = activeLookupSlot(key);
-        activeBlockPc[slot] = key;
-        activeBlockIndex[slot] = static_cast<uint16_t>(blocks.size());
+        cacheActiveBlock(key, static_cast<uint16_t>(blocks.size()));
         if (activeRejectedPc[slot] == key)
         {
             activeRejectedPc[slot] = 0;
@@ -11267,9 +11299,14 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         return 0;
     }
 
-    synchronizeMemoryMap();
     const bool thumb = CpuBackendAccess::isThumb(cpu);
     uint32_t guestPc = CpuBackendAccess::nextInstructionAddress(cpu);
+    if (cycleBudget < 2u)
+    {
+        DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
+        return -2;
+    }
+    synchronizeMemoryMap();
     const uint32_t rejectKey = guestPc | (thumb ? 1u : 0u);
     constexpr uint32_t MIN_ARM7_ACTIVE_INSTRUCTIONS = 2;
 
@@ -11499,12 +11536,13 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         {
             uint16_t newWrites = static_cast<uint16_t>(
                 currentWriteMask & ~unionWriteMask);
-            for (uint8_t i = 0; i < current->writeRegCount; i++)
-            {
-                uint8_t reg = current->writeRegs[i];
-                if (newWrites & static_cast<uint16_t>(1u << reg))
-                    unionCommitRegs[unionCommitRegCount++] = reg;
-            }
+            if (newWrites)
+                for (uint8_t i = 0; i < current->writeRegCount; i++)
+                {
+                    uint8_t reg = current->writeRegs[i];
+                    if (newWrites & static_cast<uint16_t>(1u << reg))
+                        unionCommitRegs[unionCommitRegCount++] = reg;
+                }
         }
         initializedMask |= currentWriteMask;
         unionWriteMask |= currentWriteMask;
@@ -11539,9 +11577,9 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         if (!compileThrottle.canRetry(state.nextPc | (nextThumb ? 1u : 0u))) break;
         R5900CompiledBlock *next = findMutableBlock(state.nextPc, nextThumb);
         if (!next || !next->activeReady || !next->arm7TimingSafe ||
-            !blockCodeMatches(next) ||
             next->guestInstructions < MIN_ARM7_ACTIVE_INSTRUCTIONS ||
-            !next->cycles || next->cycles > remaining)
+            !next->cycles || next->cycles > remaining ||
+            !blockCodeMatches(next))
             break;
 
         if (next->writesMemory &&
@@ -11551,13 +11589,14 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             break;
 
         uint16_t nextInputMask = next->inputMask;
-        for (uint8_t i = 0; i < next->inputRegCount; i++)
-        {
-            uint8_t reg = next->inputRegs[i];
-            uint16_t bit = static_cast<uint16_t>(1u << reg);
-            if (!(initializedMask & bit))
-                state.r[reg] = CpuBackendAccess::readReg(cpu, reg);
-        }
+        if (nextInputMask & ~initializedMask)
+            for (uint8_t i = 0; i < next->inputRegCount; i++)
+            {
+                uint8_t reg = next->inputRegs[i];
+                uint16_t bit = static_cast<uint16_t>(1u << reg);
+                if (!(initializedMask & bit))
+                    state.r[reg] = CpuBackendAccess::readReg(cpu, reg);
+            }
         initializedMask |= nextInputMask;
 
         if (!buildingUnionCommit)
@@ -11586,11 +11625,26 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         commitRegCount = unionCommitRegCount;
     }
 
-    // Recovery mode deliberately uses the ordinary refill path. Reusing the
-    // next compiled block's cached opcodes is a separate optimization and must
-    // not be coupled to the first ARM7 live-correctness retest.
-    bool committed = CpuBackendAccess::commitBlockStateSparse(cpu, state.r,
-        commitRegs, commitRegCount, state.cpsr, state.nextPc);
+    // Only reuse opcodes on read-only chains; store commits keep the
+    // ordinary refill path and the existing self-modification guards.
+    R5900CompiledBlock *pipelineBlock = nullptr;
+    if (!state.writeCount && current &&
+        current->guestPc == state.nextPc &&
+        current->thumb == ((state.cpsr & BIT(5)) != 0) &&
+        current->guestInstructions >= 2)
+    {
+        // The current block was checked before execution. A read-only
+        // self-loop keeps its entry bytes intact without another lookup.
+        pipelineBlock = current;
+    }
+    bool committed = pipelineBlock
+        ? CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, state.r,
+            commitRegs, commitRegCount, state.cpsr, state.nextPc,
+            pipelineBlock->entryOpcode0, pipelineBlock->entryOpcode1)
+        : CpuBackendAccess::commitBlockStateSparse(cpu, state.r,
+            commitRegs, commitRegCount, state.cpsr, state.nextPc);
+    if (committed && pipelineBlock)
+        DYNAREC_PROFILE(profile.activePipelineReuses++);
 
     if (!committed)
     {
@@ -12008,7 +12062,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // transactional write journal both have room. Direct RAM stores can chain
     // too: writes are visible to later ARM9 blocks exactly as in the
     // interpreter, but remain rollback-capable until the final CPU-state
-    // commit. THUMB transitions still terminate immediately.
+    // commit. Thumb read-only chains stay within the same instruction mode.
     // A one-store copy loop can consume the full 16-entry transactional
     // journal before returning to Core. Multi-store blocks are still bounded by
     // maxMemoryWrites below, and cycleBudget remains the hard scheduler fence.
@@ -12151,17 +12205,19 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         {
             uint16_t newWrites = static_cast<uint16_t>(
                 currentWriteMask & ~unionWriteMask);
-            for (uint8_t i = 0; i < current->writeRegCount; i++)
-            {
-                uint8_t reg = current->writeRegs[i];
-                if (newWrites & static_cast<uint16_t>(1u << reg))
-                    unionCommitRegs[unionCommitRegCount++] = reg;
-            }
+            if (newWrites)
+                for (uint8_t i = 0; i < current->writeRegCount; i++)
+                {
+                    uint8_t reg = current->writeRegs[i];
+                    if (newWrites & static_cast<uint16_t>(1u << reg))
+                        unionCommitRegs[unionCommitRegCount++] = reg;
+                }
         }
         initializedMask |= currentWriteMask;
         unionWriteMask |= currentWriteMask;
 
-        if (current->thumb || (state.cpsr & BIT(5)))
+        const bool nextThumb = (state.cpsr & BIT(5)) != 0;
+        if (current->thumb != nextThumb || (nextThumb && state.writeCount))
             break;
 
         // Stop before looking up/importing a successor when this dispatch has
@@ -12170,7 +12226,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
             break;
 
         uint32_t remaining = cycleBudget - totalCycles;
-        R5900CompiledBlock *next = findMutableBlock(state.nextPc, false);
+        R5900CompiledBlock *next = findMutableBlock(state.nextPc, nextThumb);
         if (next && !blockCodeMatches(next)) next = nullptr;
         if (next && next->guestInstructions >= 2)
             pipelineHint = next;
@@ -12182,7 +12238,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         // journal demand fits. Unknown write demand stays at the old safe
         // boundary. Also never execute compiled bytes after an earlier store
         // in this transaction has overwritten that guest-code range.
-        if ((next->writesMemory &&
+        if ((nextThumb && next->writesMemory) ||
+            (next->writesMemory &&
              (!next->maxMemoryWrites ||
               state.writeCount + next->maxMemoryWrites >
                   WRITE_JOURNAL_CAPACITY)) ||
@@ -12192,13 +12249,14 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         pipelineHint = nullptr;
 
         uint16_t nextInputMask = next->inputMask;
-        for (uint8_t i = 0; i < next->inputRegCount; i++)
-        {
-            uint8_t reg = next->inputRegs[i];
-            uint16_t bit = static_cast<uint16_t>(1u << reg);
-            if (!(initializedMask & bit))
-                state.r[reg] = CpuBackendAccess::readReg(cpu, reg);
-        }
+        if (nextInputMask & ~initializedMask)
+            for (uint8_t i = 0; i < next->inputRegCount; i++)
+            {
+                uint8_t reg = next->inputRegs[i];
+                uint16_t bit = static_cast<uint16_t>(1u << reg);
+                if (!(initializedMask & bit))
+                    state.r[reg] = CpuBackendAccess::readReg(cpu, reg);
+            }
         initializedMask |= nextInputMask;
         if (!buildingUnionCommit)
         {
@@ -12247,12 +12305,13 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     bool committed = false;
     R5900CompiledBlock *pipelineBlock = nullptr;
-    if (!block->thumb && !(state.cpsr & BIT(5)))
+    if (block->thumb == ((state.cpsr & BIT(5)) != 0) &&
+        (!block->thumb || !wroteMemory))
     {
         pipelineBlock = pipelineHint;
         if (!pipelineBlock)
         {
-            R5900CompiledBlock *next = findMutableBlock(state.nextPc, false);
+            R5900CompiledBlock *next = findMutableBlock(state.nextPc, block->thumb);
             if (next && next->guestInstructions >= 2 && blockCodeMatches(next))
                 pipelineBlock = next;
         }
@@ -12268,7 +12327,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     if (pipelineBlock)
     {
-        committed = CpuBackendAccess::commitBlockStateSparseKnownArmPipeline(
+        committed = CpuBackendAccess::commitBlockStateSparseKnownPipeline(
             cpu, state.r, commitRegs, commitRegCount, state.cpsr,
             state.nextPc, pipelineBlock->entryOpcode0,
             pipelineBlock->entryOpcode1);

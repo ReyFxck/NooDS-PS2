@@ -143,6 +143,48 @@ namespace
         auto &cpu = core->interpreter[0];
         constexpr uint32_t pc = 0x02008000, ram = 0x02009000;
 
+        // Known-pipeline commits must match real memory refills on both
+        // processors and both modes, including a 4KB page boundary.
+        for (unsigned processor = 0; processor < 2; ++processor)
+            for (bool thumb : {false, true})
+                for (bool crossPage : {false, true})
+                {
+                    auto &target = core->interpreter[processor];
+                    uint32_t width = thumb ? 2u : 4u;
+                    uint32_t address = crossPage ? 0x02008000u - width : pc;
+                    uint32_t op0 = thumb ? 0x2001u : 0xE3A00001u;
+                    uint32_t op1 = thumb ? 0x3002u : 0xE2800002u;
+                    if (thumb)
+                    {
+                        core->memory.write<uint16_t>(processor, address, op0);
+                        core->memory.write<uint16_t>(processor, address + width, op1);
+                    }
+                    else
+                    {
+                        core->memory.write<uint32_t>(processor, address, op0);
+                        core->memory.write<uint32_t>(processor, address + width, op1);
+                    }
+                    uint32_t regs[16] = {};
+                    regs[3] = 0x12345678;
+                    uint8_t writes[] = {3};
+                    CpuBackendAccess::writeCpsr(target, 0x1Fu);
+                    uint32_t cpsr = 0x1Fu | (thumb ? BIT(5) : 0u);
+                    assert(CpuBackendAccess::commitBlockStateSparse(target, regs,
+                        writes, 1, cpsr, address));
+                    assert(CpuBackendAccess::pipelineOpcode(target, 0) == op0);
+                    assert(CpuBackendAccess::pipelineOpcode(target, 1) == op1);
+                    uint32_t expectedPc = CpuBackendAccess::readReg(target, 15);
+                    CpuBackendAccess::branchTo(target, address + 16, !thumb);
+                    assert(CpuBackendAccess::commitBlockStateSparseKnownPipeline(
+                        target, regs, writes, 1, cpsr, address, op0, op1));
+                    assert(CpuBackendAccess::readReg(target, 15) == expectedPc);
+                    assert(CpuBackendAccess::nextInstructionAddress(target) == address);
+                    assert(CpuBackendAccess::readReg(target, 3) == regs[3]);
+                    assert(CpuBackendAccess::readCpsr(target) == cpsr);
+                    assert(CpuBackendAccess::pipelineOpcode(target, 0) == op0);
+                    assert(CpuBackendAccess::pipelineOpcode(target, 1) == op1);
+                }
+
         // Differential tests using the real NooDS interpreter, not just two
         // copies of the same portable DSP helper implementation.
         const uint32_t dspOps[] = {0xE16F0F11,0xE1020051,0xE1220051,0xE1420051,0xE1620051,

@@ -129,17 +129,15 @@ class CpuBackendAccess
             return true;
         }
 
-        // A generated ARM self-loop already owns the exact first two opcodes
-        // of its entry block. Reusing them is architecturally identical to an
-        // ARM flushPipeline() back to the same PC and avoids two memory/page
-        // lookups on every taken polling-loop iteration.
-        static bool commitBlockStateSparseKnownArmPipeline(Interpreter &cpu,
+        // Verified ARM/Thumb entry opcodes can replace a pipeline refill.
+        // Callers must validate the bytes and exclude overlapping stores.
+        static bool commitBlockStateSparseKnownPipeline(Interpreter &cpu,
             const uint32_t regs[16], const uint8_t *writeRegs,
             uint8_t writeRegCount, uint32_t cpsr, uint32_t nextPc,
             uint32_t opcode0, uint32_t opcode1)
         {
             if (!regs || (writeRegCount && !writeRegs) ||
-                (cpsr & BIT(5)) || ((cpsr ^ cpu.cpsr) & 0x1Fu))
+                ((cpsr ^ cpu.cpsr) & 0x1Fu))
                 return false;
 
             for (uint8_t i = 0; i < writeRegCount; i++)
@@ -150,11 +148,13 @@ class CpuBackendAccess
                 *cpu.registers[reg] = regs[reg];
             }
 
-            uint32_t pc = nextPc & ~3u;
+            const bool thumb = (cpsr & BIT(5)) != 0;
+            const uint32_t width = thumb ? 2u : 4u;
+            const uint32_t pc = nextPc & ~(width - 1u);
             cpu.cpsr = cpsr;
-            *cpu.registers[15] = pc + 4u;
-            cpu.pipeline[0] = opcode0;
-            cpu.pipeline[1] = opcode1;
+            *cpu.registers[15] = pc + width;
+            cpu.pipeline[0] = thumb ? (opcode0 & 0xFFFFu) : opcode0;
+            cpu.pipeline[1] = thumb ? (opcode1 & 0xFFFFu) : opcode1;
             return true;
         }
 

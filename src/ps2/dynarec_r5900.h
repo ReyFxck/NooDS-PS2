@@ -256,11 +256,14 @@ class DynarecR5900
         R5900CodeCache cache;
         std::vector<R5900CompiledBlock> blocks;
 
-        // Direct-mapped live lookup caches. Collisions are harmless: at worst
+        // Two-way live block lookup; rejection cache remains direct-mapped.
+        // Collisions are harmless: at worst
         // a PC is revalidated once. This avoids linear scans on every ARM9
         // scheduler step after the active cache starts filling.
         uint32_t activeBlockPc[ACTIVE_CACHE_SLOTS] = {};
         uint16_t activeBlockIndex[ACTIVE_CACHE_SLOTS] = {};
+        uint32_t activeBlockPcAlt[ACTIVE_CACHE_SLOTS] = {};
+        uint16_t activeBlockIndexAlt[ACTIVE_CACHE_SLOTS] = {};
         uint32_t activeRejectedPc[ACTIVE_CACHE_SLOTS] = {};
         uint8_t activeRejectedKind[ACTIVE_CACHE_SLOTS] = {};
 
@@ -280,6 +283,7 @@ class DynarecR5900
                 (ACTIVE_CACHE_SLOTS - 1);
         }
         void clearActiveLookups();
+        void cacheActiveBlock(uint32_t key, uint16_t indexPlusOne);
         void cacheActiveReject(uint32_t pc, ActiveRejectKind kind);
         ActiveRejectKind findActiveReject(uint32_t pc) const;
         R5900CompiledBlock *findMutableBlock(uint32_t pc, bool thumb);
