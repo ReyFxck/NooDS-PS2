@@ -2583,7 +2583,7 @@ int main(int argc, char **argv)
                             "prefixRetries=%llu filterHits=%llu filterDrops=%llu filterBudget=%llu\n"
                             "%s cacheBytes=%lu/%lu blocks=%lu resets=%llu mapReset=%llu vramRefresh=%llu "
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
-                            "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu\n",
+                            "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
                             (unsigned long long)j.activeExecutions,
@@ -2613,7 +2613,10 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeCodeWriteChecks,
                             (unsigned long long)j.activeCodeWriteProbes,
                             (unsigned long long)j.activeCodeWriteHits,
-                            (unsigned long long)j.activeCommittedWrites);
+                            (unsigned long long)j.activeCommittedWrites,
+                            (unsigned long long)j.activeSelfLoopReuses,
+                            (unsigned long long)j.activeCodeChainStops,
+                            (unsigned long long)j.activeCopyPrefixes);
                         if (n < 0) { length = -1; return; }
                         length += n;
                         for (unsigned i = 0; i < 16; ++i)

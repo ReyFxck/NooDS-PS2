@@ -11571,16 +11571,14 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     }
     R5900CompiledBlock *block = findMutableBlock(guestPc, thumb);
     auto entryMatches = [&](const R5900CompiledBlock *candidate) {
-        return candidate->entryOpcode0 == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
+        const bool codeMatches = blockCodeMatches(candidate);
+        if (!codeMatches) invalidateBlockKey(guestPc, thumb);
+        return codeMatches &&
+            candidate->entryOpcode0 == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
             (candidate->guestInstructions < 2 ||
-             candidate->entryOpcode1 == CpuBackendAccess::pipelineOpcode(cpu, 1)) &&
-            blockCodeMatches(candidate);
+             candidate->entryOpcode1 == CpuBackendAccess::pipelineOpcode(cpu, 1));
     };
-    if (block && !entryMatches(block))
-    {
-        if (!blockCodeMatches(block)) invalidateBlockKey(guestPc, thumb);
-        return 0;
-    }
+    if (block && !entryMatches(block)) return 0;
     if (!conservativeArm7LiveSafe(block))
     {
         ActiveRejectKind rejected = findActiveReject(rejectKey);
@@ -11636,7 +11634,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         }
     }
 
-    if (!block->activeReady && !entryMatches(block)) { if (!blockCodeMatches(block)) invalidateBlockKey(guestPc, thumb); return 0; }
+    if (!block->activeReady && !entryMatches(block)) return 0;
 
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
@@ -11701,6 +11699,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     uint32_t liveCpsr = CpuBackendAccess::readCpsr(cpu);
     state.cpsr = liveCpsr;
     initArmSystemState(state,cpu);
+    const uint32_t initialSpsr = state.spsr;
     state.memory = memory;
     state.memoryFault = 0;
     state.writeCount = 0;
@@ -11835,12 +11834,14 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         // OPTIMIZATION: Look up next block with correct mode (ARM/Thumb)
         bool nextThumb = (state.cpsr & BIT(5)) != 0;
         if (!compileThrottle.canRetry(state.nextPc | (nextThumb ? 1u : 0u))) break;
-        R5900CompiledBlock *next = findMutableBlock(state.nextPc, nextThumb);
+        const bool repeat = current->guestPc == state.nextPc && current->thumb == nextThumb;
+        R5900CompiledBlock *next = repeat ? current : findMutableBlock(state.nextPc, nextThumb);
         if (!next || !next->activeReady || !next->arm7TimingSafe ||
             !conservativeArm7LiveSafe(next) ||
             !next->cycles || next->cycles > remaining ||
-            !blockCodeMatches(next))
+            (!repeat && !blockCodeMatches(next)))
             break;
+        if (repeat) DYNAREC_PROFILE(profile.activeSelfLoopReuses++);
 
         if (next->writesMemory &&
             (!next->maxMemoryWrites ||
@@ -11912,7 +11913,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         return 0;
     }
 
-    if (state.spsrValid) CpuBackendAccess::writeSpsr(cpu,state.spsr);
+    if (state.spsrValid && state.spsr != initialSpsr) CpuBackendAccess::writeSpsr(cpu,state.spsr);
     liveWrites.dismiss();
 
     DYNAREC_PROFILE(profile.activeCommittedWrites += state.writeCount);
@@ -12138,17 +12139,16 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     }
     R5900CompiledBlock *block = findMutableBlock(guestPc, thumb);
 
-    if (block && (block->entryOpcode0 != CpuBackendAccess::pipelineOpcode(cpu, 0) ||
-        (block->guestInstructions >= 2 &&
-         block->entryOpcode1 != CpuBackendAccess::pipelineOpcode(cpu, 1)) ||
-        !blockCodeMatches(block)))
-    {
-        // CPU, DMA and aliases may change code without changing the map.
-        // Drop stale compiled code and let the interpreter consume the
-        // already-prefetched pipeline before attempting a new compilation.
-        if (!blockCodeMatches(block)) invalidateBlockKey(guestPc, thumb);
-        return 0;
-    }
+    auto entryMatches = [&](const R5900CompiledBlock *candidate) {
+        const bool codeMatches = blockCodeMatches(candidate);
+        if (!codeMatches) invalidateBlockKey(guestPc, thumb);
+        return codeMatches &&
+            candidate->entryOpcode0 == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
+            (candidate->guestInstructions < 2 ||
+             candidate->entryOpcode1 == CpuBackendAccess::pipelineOpcode(cpu, 1));
+    };
+    // CPU, DMA and aliases may change code without changing the map.
+    if (block && !entryMatches(block)) return 0;
 
     // Once a block has passed every live-execution gate, successful hot-path
     // dispatches no longer need the reject-table lookup or repeated
@@ -12156,11 +12156,6 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // ready bit cannot outlive the code/memory mapping it validated against.
     if (!block || !block->activeReady)
     {
-        if (!compileThrottle.canRetry(rejectKey))
-        {
-            DYNAREC_PROFILE(profile.activeCompileCooldown++);
-            return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
-        }
         ActiveRejectKind rejected = findActiveReject(rejectKey);
         if (rejected != ACTIVE_REJECT_NONE)
         {
@@ -12226,14 +12221,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         }
     }
 
-    if (!block->activeReady && (!blockCodeMatches(block) ||
-        block->entryOpcode0 != CpuBackendAccess::pipelineOpcode(cpu, 0) ||
-        (block->guestInstructions >= 2 &&
-         block->entryOpcode1 != CpuBackendAccess::pipelineOpcode(cpu, 1))))
-    {
-        if (!blockCodeMatches(block)) invalidateBlockKey(guestPc, thumb);
-        return 0;
-    }
+    if (!block->activeReady && !entryMatches(block)) return 0;
 
     // Skip generated execution when even the block's exact minimum timing
     // cannot fit before the next ARM7/task deadline. The Core learns this
@@ -12242,7 +12230,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
         : block->guestInstructions;
-    if (block->pollLoop.valid) minimumCycles = 2;
+    if (block->pollLoop.valid || block->copyLoop.valid) minimumCycles = 2;
     if (minimumCycles > cycleBudget)
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
@@ -12307,6 +12295,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     uint32_t liveCpsr = CpuBackendAccess::readCpsr(cpu);
     state.cpsr = liveCpsr;
     initArmSystemState(state,cpu);
+    const uint32_t initialSpsr = state.spsr;
     state.memory = memory;
     state.memoryFault = 0;
     state.writeCount = 0;
@@ -12341,60 +12330,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     constexpr uint32_t MAX_INTERNAL_CHAIN_BLOCKS = 16;
     R5900CompiledBlock *current = block;
 
-    auto writesOverlapBlockCode = [&](const R5900CompiledBlock *candidate)
-    {
-        if (!candidate || !state.writeCount || !memory)
-            return false;
-
-        uint64_t codeStart = candidate->guestPc;
-        uint64_t codeEnd = candidate->guestEndPc;
-        bool cpuId = state.cpuId != 0;
-
-        for (uint32_t i = 0; i < state.writeCount; i++)
-        {
-            const ArmMemoryWrite &write = state.writes[i];
-            uint64_t writeStart = write.address;
-            uint64_t writeEnd = writeStart + write.size;
-
-            // Fast guest-address overlap catches the normal non-aliased case.
-            if (writeStart < codeEnd && writeEnd > codeStart)
-                return true;
-
-            // DS RAM regions can be mirrored. Compare the actual direct-page
-            // bases and offsets too so a write through an alias cannot modify
-            // the bytes of a compiled successor behind our back.
-            uint8_t *writePage =
-                memory->getDirectWritePage(cpuId, write.address);
-            if (!writePage)
-                continue;
-
-            uint32_t codeAddress = candidate->guestPc;
-            while (codeAddress < candidate->guestEndPc)
-            {
-                uint8_t *codePage =
-                    memory->getDirectReadPage(cpuId, codeAddress);
-                uint32_t pageBase = codeAddress & ~0xFFFu;
-                uint32_t pageEnd = std::min<uint32_t>(
-                    candidate->guestEndPc, pageBase + 0x1000u);
-
-                if (codePage && codePage == writePage)
-                {
-                    uint32_t writeOffset = write.address & 0xFFFu;
-                    uint32_t writeOffsetEnd = writeOffset + write.size;
-                    uint32_t codeOffset = codeAddress & 0xFFFu;
-                    uint32_t codeOffsetEnd = pageEnd - pageBase;
-                    if (writeOffset < codeOffsetEnd &&
-                        writeOffsetEnd > codeOffset)
-                        return true;
-                }
-
-                if (pageEnd <= codeAddress)
-                    break;
-                codeAddress = pageEnd;
-            }
-        }
-        return false;
-    };
+    bool invalidatesCompiledCode = false;
 
     while (current && executedBlocks < MAX_INTERNAL_CHAIN_BLOCKS)
     {
@@ -12418,6 +12354,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                     return readDirectArm9Halfword(&state, address, value);
                 });
         }
+        bool copyExecuted = false;
         if (!state.guestExecuted && current->copyLoop.valid)
         {
             // The journal and deadline bound real iterations. Never batch
@@ -12433,7 +12370,11 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                 },
                 [&](uint32_t address) {
                     return writeOverlapsCompiledCode(address, 4);
-                });
+                }, true);
+            copyExecuted = state.guestExecuted != 0;
+            if (copyExecuted && (state.nextPc > current->guestPc &&
+                state.nextPc < current->guestEndPc))
+                DYNAREC_PROFILE(profile.activeCopyPrefixes++);
         }
         if (!state.guestExecuted)
             function(&state);
@@ -12509,6 +12450,28 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         initializedMask |= currentWriteMask;
         unionWriteMask |= currentWriteMask;
 
+        // Copy-loop stores have already passed this exact check before
+        // writing. For ordinary generated blocks inspect only new journal
+        // entries. Never chain across a write into any compiled code.
+        if (!copyExecuted)
+        {
+            for (uint32_t i = writesBefore; i < state.writeCount; ++i)
+                if (writeOverlapsCompiledCode(state.writes[i].address,
+                    state.writes[i].size))
+                {
+                    invalidatesCompiledCode = true;
+                    break;
+                }
+        }
+        if (invalidatesCompiledCode)
+        {
+            DYNAREC_PROFILE(profile.activeCodeChainStops++);
+            // A block that has changed its own instruction bytes may have
+            // executed a stale instruction. Roll back instead of committing.
+            if (!blockCodeMatches(current)) return 0;
+            break;
+        }
+
         const bool nextThumb = (state.cpsr & BIT(5)) != 0;
         if (current->thumb != nextThumb || (nextThumb && state.writeCount))
             break;
@@ -12520,8 +12483,10 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
         uint32_t remaining = cycleBudget - totalCycles;
         if (!compileThrottle.canRetry(state.nextPc | (nextThumb ? 1u : 0u))) break;
-        R5900CompiledBlock *next = findMutableBlock(state.nextPc, nextThumb);
-        if (next && !blockCodeMatches(next)) next = nullptr;
+        const bool repeat = current->guestPc == state.nextPc && current->thumb == nextThumb;
+        R5900CompiledBlock *next = repeat ? current : findMutableBlock(state.nextPc, nextThumb);
+        if (next && !repeat && !blockCodeMatches(next)) next = nullptr;
+        if (repeat) DYNAREC_PROFILE(profile.activeSelfLoopReuses++);
         if (next && next->guestInstructions >= 2)
             pipelineHint = next;
         if (!next || !next->activeReady || !activeBlockUseful(next) ||
@@ -12536,8 +12501,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
             (next->writesMemory &&
              (!next->maxMemoryWrites ||
               state.writeCount + next->maxMemoryWrites >
-                  WRITE_JOURNAL_CAPACITY)) ||
-            writesOverlapBlockCode(next))
+                  WRITE_JOURNAL_CAPACITY)))
             break;
 
         pipelineHint = nullptr;
@@ -12572,20 +12536,6 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     }
 
     bool wroteMemory = state.writeCount != 0;
-    bool invalidatesCompiledCode = false;
-    if (wroteMemory)
-    {
-        for (uint32_t i = 0; i < state.writeCount; i++)
-        {
-            if (writeOverlapsCompiledCode(state.writes[i].address,
-                state.writes[i].size))
-            {
-                invalidatesCompiledCode = true;
-                break;
-            }
-        }
-    }
-
     // The common single-block case reuses its compile-time sparse write list.
     // Multi-block chains build the union incrementally from each compact
     // writeRegs[] list, avoiding a final r0-r14 mask scan.
@@ -12600,23 +12550,19 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     bool committed = false;
     R5900CompiledBlock *pipelineBlock = nullptr;
     if (block->thumb == ((state.cpsr & BIT(5)) != 0) &&
-        (!block->thumb || !wroteMemory))
+        (!block->thumb || !wroteMemory) && !invalidatesCompiledCode)
     {
         pipelineBlock = pipelineHint;
         if (!pipelineBlock)
         {
             R5900CompiledBlock *next = findMutableBlock(state.nextPc, block->thumb);
-            if (next && next->guestInstructions >= 2 && blockCodeMatches(next))
+            if (next && next->guestInstructions >= 2 &&
+                (next == current || blockCodeMatches(next)))
                 pipelineBlock = next;
         }
 
-        // Stores no longer force a blind pipeline refill. The transactional
-        // journal records every direct write and writesOverlapBlockCode()
-        // compares both guest ranges and aliased physical pages. Reuse compiled
-        // entry opcodes only when those writes provably did not touch them.
-        if (pipelineBlock && wroteMemory &&
-            writesOverlapBlockCode(pipelineBlock))
-            pipelineBlock = nullptr;
+        // Every store was checked before reaching this boundary. Any
+        // code overlap has already stopped the chain and disabled reuse.
     }
 
     if (pipelineBlock)
@@ -12640,7 +12586,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         return 0;
     }
 
-    if (state.spsrValid) CpuBackendAccess::writeSpsr(cpu,state.spsr);
+    if (state.spsrValid && state.spsr != initialSpsr) CpuBackendAccess::writeSpsr(cpu,state.spsr);
     liveWrites.dismiss();
 
     DYNAREC_PROFILE(profile.activeCommittedWrites += state.writeCount);

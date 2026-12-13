@@ -712,6 +712,74 @@ int main()
             assert(!std::memcmp(a,b,sizeof(a)) && !std::memcmp(&ma,&mb,sizeof(ma)));
         }
 
+    // Deadline tails: compare every partial native copy-loop result with
+    // a reference that executes the individual ARM instructions in order.
+    for (unsigned cond = 0; cond < 14; ++cond)
+        for (unsigned trial = 0; trial < 200; ++trial)
+        {
+            const uint32_t pc = 0x02000100;
+            uint32_t ops[4] = {0xE150000Cu, (cond<<28)|0x08B00004u,
+                (cond<<28)|0x08A10004u, (cond<<28)|0x0AFFFFFBu};
+            auto d = Arm9CopyLoop::decode(ops, 4, pc);
+            assert(d.valid);
+            uint32_t a[16] = {}, b[16] = {}, fa = nextRandom(), fb = fa;
+            a[0] = nextRandom() % 12 * 4;
+            a[1] = 128;
+            a[12] = nextRandom() % 20 * 4;
+            a[2] = nextRandom();
+            std::memcpy(b, a, sizeof(a));
+            HalfwordMemory ma = {}, mb = {};
+            for (unsigned i=0; i<128; i+=4) writeWord(&ma,i,nextRandom());
+            mb = ma;
+            uint32_t na=pc, nb=pc, ca=0, cb=0;
+            unsigned budget=nextRandom()%64;
+            unsigned ia=Arm9CopyLoop::run(d,a,fa,pc,na,ca,budget,16,
+                [&](uint32_t adr,uint32_t *v){return readWord(&ma,adr,v);},
+                [&](uint32_t adr,uint32_t v){return writeWord(&ma,adr,v);},
+                [](uint32_t){return false;},true);
+            unsigned ib=0;
+            while (budget-cb >= 2)
+            {
+                assert(nb == pc);
+                assert(Ps2ArmAlu::execute(ops[0],b,&fb));
+                ++cb; ++ib; nb=pc+4;
+                bool taken=Ps2ArmAlu::conditionPassed(cond,fb);
+                unsigned memCost=taken?2:1, branchCost=taken?3:1;
+                if (memCost>budget-cb) break;
+                assert(Ps2ArmAlu::executeSingleBlockTransfer(ops[1],b,&fb,&mb,readWord,writeWord));
+                cb+=memCost; ++ib; nb=pc+8;
+                if (memCost>budget-cb) break;
+                assert(Ps2ArmAlu::executeSingleBlockTransfer(ops[2],b,&fb,&mb,readWord,writeWord));
+                cb+=memCost; ++ib; nb=pc+12;
+                if(branchCost>budget-cb) break;
+                assert(Ps2ArmAlu::executeBranch(ops[3],pc+12,fb,&nb,b));
+                cb+=branchCost; ++ib;
+                if(!taken) break;
+            }
+            assert(ia==ib && ca==cb && na==nb && fa==fb);
+            assert(!std::memcmp(a,b,sizeof(a)) && !std::memcmp(&ma,&mb,sizeof(ma)));
+        }
+
+    // No store is permitted in a deadline tail when the address aliases
+    // compiled code or the journal is full; resume with the completed load.
+    {
+        uint32_t ops[4] = {0xE150000Cu, 0xB8B00004u, 0xB8A10004u, 0xBAFFFFFBu};
+        auto d=Arm9CopyLoop::decode(ops,4,0x02000100);
+        assert(d.valid);
+        for (unsigned guard = 0; guard < 2; ++guard)
+        {
+            uint32_t r[16]={}, flags=0, next=0x02000100, cycles=0;
+            r[0]=0; r[1]=128; r[12]=4;
+            unsigned writes=0;
+            unsigned guest=Arm9CopyLoop::run(d,r,flags,0x02000100,next,cycles,7,guard?0:1,
+                [](uint32_t,uint32_t *v){*v=123;return true;},
+                [&](uint32_t,uint32_t){++writes;return true;},
+                [](uint32_t){return true;},true);
+            assert(guest==2 && cycles==3 && next==0x02000108 &&
+                r[0]==4 && r[1]==128 && r[2]==123 && !writes);
+        }
+    }
+
     Ps2ArmAlu::DecodedMultiBlockTransfer multiBlock;
     assert(Ps2ArmAlu::decodeMultiBlockTransfer(
         0xE8B0000Eu, &multiBlock)); // LDMIA r0!,{r1-r3}

@@ -79,6 +79,9 @@ struct R5900DynarecProfile
     uint64_t activeCodeWriteChecks = 0;
     uint64_t activeCodeWriteProbes = 0;
     uint64_t activeCodeWriteHits = 0;
+    uint64_t activeSelfLoopReuses = 0;
+    uint64_t activeCodeChainStops = 0;
+    uint64_t activeCopyPrefixes = 0;
     uint64_t longMultiplyRejects = 0;
     uint64_t signedLoadRejects = 0;
 

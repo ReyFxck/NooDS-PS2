@@ -52,7 +52,7 @@ inline uint32_t compare(uint32_t a, uint32_t b, uint32_t cpsr)
 template<class Read, class Write, class Stop>
 unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr, uint32_t pc,
     uint32_t &nextPc, uint32_t &cycles, unsigned budget, unsigned maxStores,
-    Read read, Write write, Stop stop)
+    Read read, Write write, Stop stop, bool allowPrefix = false)
 {
     unsigned instructions = 0;
     for (;;)
@@ -60,7 +60,45 @@ unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr, uint32_t pc,
         const uint32_t flags = compare(r[d.compareLeft], r[d.compareRight], cpsr);
         bool taken = Ps2ArmAlu::conditionPassed(d.condition, flags);
         const unsigned cost = taken ? 8u : 4u;
-        if (cycles > budget || cost > budget - cycles) break;
+        if (cycles > budget) break;
+        const unsigned remaining = budget - cycles;
+        if (cost > remaining)
+        {
+            // A scheduler slot may end between CMP, LDM, STM and B.
+            // Execute only a real instruction prefix, then refill at its
+            // precise PC. Keep the full-iteration mode for the live gate.
+            if (!allowPrefix || remaining < 2) break;
+            unsigned prefix = 1;
+            unsigned prefixCycles = 1;
+            if (!taken)
+            {
+                prefix = remaining; // each condition-failed op costs 1
+                prefixCycles = remaining;
+            }
+            else if (remaining >= 3)
+            {
+                uint32_t value;
+                if (!read(r[d.source], &value)) break;
+                // Complete the load even if a store cannot fit or qualify.
+                // The interpreter can resume at STM with the loaded value.
+                r[d.value] = value;
+                r[d.source] += 4;
+                prefix = 2;
+                prefixCycles = 3;
+                if (remaining >= 5 && maxStores && !stop(r[d.destination]) &&
+                    write(r[d.destination], value))
+                {
+                    r[d.destination] += 4;
+                    prefix = 3;
+                    prefixCycles = 5;
+                }
+            }
+            cpsr = flags;
+            cycles += prefixCycles;
+            instructions += prefix;
+            nextPc = pc + prefix * 4;
+            break;
+        }
         if (taken)
         {
             if (!maxStores || stop(r[d.destination])) break;
