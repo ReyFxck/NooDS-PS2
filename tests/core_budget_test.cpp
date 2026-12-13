@@ -649,6 +649,44 @@ namespace
         std::puts("ARM9 opcode/loop differential: OK");
     }
 
+    int fakeDeferredRunner(void *context, Interpreter &, uint32_t, uint32_t *instructions)
+    {
+        ++*static_cast<unsigned *>(context);
+        *instructions = 0;
+        return ARM9_BLOCK_RUNNER_FRAME_DEFER;
+    }
+
+    void testFrameDeferred()
+    {
+        const auto b9 = fixture(0x1000, true), b7 = fixture(0x4000, true), fw = fixture(0x40000, false);
+        Settings::setBios9Path(b9); Settings::setBios7Path(b7); Settings::setFirmwarePath(fw);
+        Settings::setThreaded2D(0); Settings::setThreaded3D(0);
+        std::unique_ptr<Core> core(new Core());
+        unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
+        core->setSyncQuantum(16);
+        unsigned calls[2] = {};
+        uint32_t key9, key7;
+        // ARM7 BIOS starts at address zero; use shared RAM to avoid the
+        // hot filter's zero sentinel.
+        key9 = 0x02008000; key7 = 0x02009000;
+        core->memory.write<uint32_t>(0, key9, 0xEAFFFFFEu);
+        core->memory.write<uint32_t>(1, key7, 0xEAFFFFFEu);
+        CpuBackendAccess::branchTo(core->interpreter[0], key9, false);
+        CpuBackendAccess::branchTo(core->interpreter[1], key7, false);
+        core->addArm9BlockHotPcs(&key9, 1);
+        core->addArm7BlockHotPcs(&key7, 1);
+        core->setArm9BlockRunner(&calls[0], fakeDeferredRunner);
+        core->setArm7BlockRunner(&calls[1], fakeDeferredRunner);
+        for (unsigned frame = 1; frame <= 2; ++frame)
+        {
+            core->runNdsFrame();
+            assert(calls[0] == frame && calls[1] == frame);
+            assert(core->arm9BlockHotPc[core->arm9BlockFilterSlot(key9)] == key9);
+            assert(core->arm7BlockHotPc[core->arm7BlockFilterSlot(key7)] == key7);
+        }
+        std::puts("ARM9/ARM7 compile quota preserves hot PCs across frames: OK");
+    }
+
     Ctx runFrame(uint32_t quantum)
     {
         const std::string b9 = fixture(0x1000, true), b7 = fixture(0x4000, true), fw = fixture(0x40000, false);
@@ -681,6 +719,7 @@ int main()
 {
     testPureFunction();
     testArm9Instructions();
+    testFrameDeferred();
 
     Ctx base = runFrame(0);
     assert(!base.violation);

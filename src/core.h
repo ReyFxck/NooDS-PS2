@@ -144,6 +144,7 @@ class Core
         // abs(value) cycles before the backend should be called again. A
         // backend may return ARM9_BLOCK_RUNNER_PERMANENT_REJECT (declared in
         // cpu_backend.h) so the scheduler drops that hot PC immediately.
+        // FRAME_DEFER retains the hot PC and pauses it until the next frame.
         using Arm9BlockRunner =
             int (*)(void*, Interpreter&, uint32_t, uint32_t*);
         void setArm9BlockRunner(void *context, Arm9BlockRunner runner)
@@ -242,6 +243,7 @@ class Core
 
         static constexpr size_t ARM9_BLOCK_FILTER_SLOTS = 2048;
         uint32_t arm9BlockHotPc[ARM9_BLOCK_FILTER_SLOTS] = {};
+        uint8_t arm9BlockFrameDeferred[ARM9_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm9BlockHotFailures[ARM9_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm9BlockMinCycles[ARM9_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm9BlockBackEdge[ARM9_BLOCK_FILTER_SLOTS] = {}; // 1 = has backward branch
@@ -294,6 +296,7 @@ class Core
         Arm7BlockRunner arm7BlockRunner = nullptr;
         static constexpr size_t ARM7_BLOCK_FILTER_SLOTS = 1024;
         uint32_t arm7BlockHotPc[ARM7_BLOCK_FILTER_SLOTS] = {};
+        uint8_t arm7BlockFrameDeferred[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockHotFailures[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockMinCycles[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint16_t arm7BlockHotCount = 0;

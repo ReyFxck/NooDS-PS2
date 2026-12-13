@@ -220,6 +220,8 @@ void Core::runGbaFrame()
 
 void Core::runNdsFrame()
 {
+    if (arm9BlockRunner) memset(arm9BlockFrameDeferred, 0, sizeof(arm9BlockFrameDeferred));
+    if (arm7BlockRunner) memset(arm7BlockFrameDeferred, 0, sizeof(arm7BlockFrameDeferred));
     // Run a frame in NDS mode
     while (frameCycles < 263 * 355 * 6) // 263 scanlines, 355 dots, 6 ARM9 cycles
     {
@@ -246,7 +248,7 @@ void Core::runNdsFrame()
                     const uint32_t guestKey =
                         arm9BlockKey(guestPc, guestThumb);
                     size_t hotSlot = arm9BlockFilterSlot(guestKey);
-                    if (arm9BlockHotPc[hotSlot] == guestKey)
+                    if (arm9BlockHotPc[hotSlot] == guestKey && !arm9BlockFrameDeferred[hotSlot])
                     {
 #ifdef NOODS_PROFILE
                         if (profileEnabled)
@@ -315,7 +317,7 @@ void Core::runNdsFrame()
                                         arm9BlockKey(nextPc, nextThumb);
                                     size_t nextSlot =
                                         arm9BlockFilterSlot(nextKey);
-                                    if (arm9BlockHotPc[nextSlot] != nextKey)
+                                    if (arm9BlockHotPc[nextSlot] != nextKey || arm9BlockFrameDeferred[nextSlot])
                                         break;
 
 #ifdef NOODS_PROFILE
@@ -359,7 +361,11 @@ void Core::runNdsFrame()
                                         continue;
                                     }
 
-                                    if (nextCycles ==
+                                    if (nextCycles == ARM9_BLOCK_RUNNER_FRAME_DEFER)
+                                    {
+                                        arm9BlockFrameDeferred[nextSlot] = 1;
+                                    }
+                                    else if (nextCycles ==
                                         ARM9_BLOCK_RUNNER_PERMANENT_REJECT)
                                     {
                                         arm9BlockHotPc[nextSlot] = 0;
@@ -413,6 +419,11 @@ void Core::runNdsFrame()
 
                                 arm9StepCycles =
                                     static_cast<int>(usedCycles);
+                            }
+                            else if (arm9StepCycles == ARM9_BLOCK_RUNNER_FRAME_DEFER)
+                            {
+                                arm9BlockFrameDeferred[hotSlot] = 1;
+                                arm9StepCycles = 0;
                             }
                             else if (arm9StepCycles ==
                                 ARM9_BLOCK_RUNNER_PERMANENT_REJECT)
@@ -507,7 +518,7 @@ void Core::runNdsFrame()
                     const uint32_t guestKey =
                         arm7BlockKey(guestPc, guestThumb);
                     size_t hotSlot = arm7BlockFilterSlot(guestKey);
-                    if (arm7BlockHotPc[hotSlot] == guestKey)
+                    if (arm7BlockHotPc[hotSlot] == guestKey && !arm7BlockFrameDeferred[hotSlot])
                     {
 #ifdef NOODS_PROFILE
                         if (profileEnabled)
@@ -569,7 +580,7 @@ void Core::runNdsFrame()
                                         arm7BlockKey(nextPc, nextThumb);
                                     size_t nextSlot =
                                         arm7BlockFilterSlot(nextKey);
-                                    if (arm7BlockHotPc[nextSlot] != nextKey)
+                                    if (arm7BlockHotPc[nextSlot] != nextKey || arm7BlockFrameDeferred[nextSlot])
                                         break;
 
 #ifdef NOODS_PROFILE
@@ -611,7 +622,11 @@ void Core::runNdsFrame()
                                         continue;
                                     }
 
-                                    if (nextCycles ==
+                                    if (nextCycles == ARM9_BLOCK_RUNNER_FRAME_DEFER)
+                                    {
+                                        arm7BlockFrameDeferred[nextSlot] = 1;
+                                    }
+                                    else if (nextCycles ==
                                         ARM9_BLOCK_RUNNER_PERMANENT_REJECT)
                                     {
                                         arm7BlockHotPc[nextSlot] = 0;
@@ -668,6 +683,11 @@ void Core::runNdsFrame()
 
                                 arm7StepCycles =
                                     static_cast<int>(usedCycles);
+                            }
+                            else if (arm7StepCycles == ARM9_BLOCK_RUNNER_FRAME_DEFER)
+                            {
+                                arm7BlockFrameDeferred[hotSlot] = 1;
+                                arm7StepCycles = 0;
                             }
                             else if (arm7StepCycles ==
                                 ARM9_BLOCK_RUNNER_PERMANENT_REJECT)
@@ -865,6 +885,7 @@ void Core::sampleArm9HotPc(uint32_t pc, bool thumb)
         arm9BlockHotPc[hotSlot] = key;
         arm9BlockHotFailures[hotSlot] = 0;
         arm9BlockMinCycles[hotSlot] = 1;
+        arm9BlockFrameDeferred[hotSlot] = 0;
         arm9BlockBackEdge[hotSlot] = 0;
         arm9BlockIterCycles[hotSlot] = 0;
 #ifdef NOODS_PROFILE
@@ -905,6 +926,7 @@ void Core::addArm9BlockHotPcs(const uint32_t *pcs, size_t count,
 #endif
             arm9BlockHotFailures[slot] = 0;
             arm9BlockMinCycles[slot] = 1;
+            arm9BlockFrameDeferred[slot] = 0;
         }
 
         arm9BlockHotPc[slot] = key;
@@ -977,6 +999,7 @@ void Core::sampleArm7HotPc(uint32_t pc, bool thumb)
         arm7BlockHotPc[hotSlot] = key;
         arm7BlockHotFailures[hotSlot] = 0;
         arm7BlockMinCycles[hotSlot] = 1;
+        arm7BlockFrameDeferred[hotSlot] = 0;
 #ifdef NOODS_PROFILE
         if (profileEnabled)
         {
@@ -1016,6 +1039,7 @@ void Core::addArm7BlockHotPcs(const uint32_t *pcs, size_t count)
 #endif
             arm7BlockHotFailures[slot] = 0;
             arm7BlockMinCycles[slot] = 1;
+            arm7BlockFrameDeferred[slot] = 0;
         }
         arm7BlockHotPc[slot] = key;
     }

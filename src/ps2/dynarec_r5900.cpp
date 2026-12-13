@@ -11667,7 +11667,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         }
 
         if (!allowCompileAttempt(rejectKey))
-            return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+            return ARM9_BLOCK_RUNNER_FRAME_DEFER;
 
         if (blocks.size() >= 2048 ||
             cache.usedBytes() >= cache.capacity() - cache.capacity() / 8)
@@ -11681,7 +11681,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         {
             const int differential =
                 runArm7ThumbDifferentialSelfTest(cpu, nullptr, nullptr,
-                    nullptr, cycleBudget < 8 ? 4 : 24);
+                    nullptr, std::min<uint32_t>(cycleBudget, cycleBudget < 8 ? 4u : 24u));
             if (differential == 0) { compileThrottle.defer(rejectKey); return ARM9_BLOCK_RUNNER_PERMANENT_REJECT; }
             if (differential < 0)
             {
@@ -11693,7 +11693,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         else
         {
             int shadow = runArm7AluBranchShadowSelfTest(cpu, nullptr,
-                nullptr, nullptr, cycleBudget < 8 ? 4 : 24);
+                nullptr, nullptr, std::min<uint32_t>(cycleBudget, cycleBudget < 8 ? 4u : 24u));
             if (shadow == 0) { compileThrottle.defer(rejectKey); return ARM9_BLOCK_RUNNER_PERMANENT_REJECT; }
             if (shadow < 0)
             {
@@ -11738,7 +11738,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         if (!block->differentialVerified)
         {
             if (!allowCompileAttempt(rejectKey))
-                return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+                return ARM9_BLOCK_RUNNER_FRAME_DEFER;
             int differential = thumb
                 ? runArm7ThumbDifferentialSelfTest(cpu)
                 : runArm7AluBranchDifferentialSelfTest(cpu);
@@ -12253,7 +12253,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     if (!activeBlockUseful(block))
     {
         if (!allowCompileAttempt(rejectKey))
-            return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+            return ARM9_BLOCK_RUNNER_FRAME_DEFER;
         // Keep enough room for realistic game code while still placing a hard
         // ceiling on metadata growth. The 2 MiB code cache remains the actual
         // generated-code capacity guard.
@@ -12268,13 +12268,14 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
         DYNAREC_PROFILE(profile.activeCompileMisses++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_COMPILE));
 
-        // Compilation length is intentionally independent from cycleBudget.
-        // Active hot blocks may extend to 24 instructions while the code cache
-        // has room; after 75% occupancy, fall back to the original 16-op size
-        // so late hot-PC discovery cannot consume the remaining cache too fast.
+        // Never produce a straight-line block longer than the current slot's
+        // cycle budget. Three ops are retained for the ARM polling-loop
+        // recognizer, which can safely execute a two-op prefix.
         size_t activeCompileLimit =
             (cycleBudget < 8u) ? 4u :
             ((cache.usedBytes() * 4u < cache.capacity() * 3u) ? 24u : 16u);
+        activeCompileLimit = std::min<size_t>(activeCompileLimit,
+            std::max<uint32_t>(thumb ? 2u : 3u, cycleBudget));
         int shadow = thumb
             ? runArm9ThumbDifferentialSelfTest(cpu, nullptr, nullptr,
                 nullptr, activeCompileLimit)
@@ -12317,6 +12318,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
         : block->guestInstructions;
+    if (block->pollLoop.valid) minimumCycles = 2;
     if (minimumCycles > cycleBudget)
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
@@ -12340,7 +12342,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         if (!block->differentialVerified)
         {
             if (!allowCompileAttempt(rejectKey))
-                return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+                return ARM9_BLOCK_RUNNER_FRAME_DEFER;
             int differential = thumb
                 ? runArm9ThumbDifferentialSelfTest(cpu)
                 : runArm9InterpreterDifferentialSelfTest(cpu);

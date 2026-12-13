@@ -40,22 +40,25 @@ template<typename Read>
 unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     uint32_t pc, uint32_t &nextPc, uint32_t &cycles, uint32_t budget, Read read)
 {
-    if (!d.valid || budget < 3) return 0;
+    if (!d.valid || budget < 2) return 0;
     const uint32_t address = d.add ? r[d.base] + d.offset : r[d.base] - d.offset;
     uint16_t half;
     if (!read(address & ~1u, &half)) return 0;
     const uint32_t value = half & r[d.mask];
     // LDRH and ANDS take one cycle each; BNE takes three when taken,
     // one otherwise. All inputs are invariant within this scheduler slot.
-    uint32_t iterations = value ? budget / 5u : 1u;
-    if (!iterations) return 0;
+    uint32_t iterations = value ? budget / 5u : (budget >= 3u ? 1u : 0u);
+    // If the branch cannot fit, execute only LDRH/ANDS and resume at BNE.
+    // After complete taken iterations we can also use a two-cycle tail.
+    const bool prefix = value ? (iterations < 64u && budget % 5u >= 2u)
+                              : (iterations == 0u);
     if (iterations > 64) iterations = 64;
     r[d.result] = value;
     // LSL #0 preserves carry, and logical operations preserve overflow.
     cpsr = (cpsr & ~0xC0000000u) | (value ? 0u : 0x40000000u);
-    nextPc = value ? pc : pc + 12u;
-    cycles = value ? iterations * 5u : 3u;
-    return iterations * 3u;
+    nextPc = prefix ? pc + 8u : (value ? pc : pc + 12u);
+    cycles = iterations * (value ? 5u : 3u) + (prefix ? 2u : 0u);
+    return iterations * 3u + (prefix ? 2u : 0u);
 }
 }
 #endif

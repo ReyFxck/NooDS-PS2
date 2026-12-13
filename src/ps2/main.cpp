@@ -2547,7 +2547,7 @@ int main(int argc, char **argv)
                 // latest-window snapshot without doing file I/O every frame.
                 if (frameNo == 60 || (frameNo % 300) == 0)
                 {
-                    char report[1024];
+                    char report[4096];
 #ifdef NOODS_VU1
                     const auto vu = VU1G3D::stats();
 #else
@@ -2568,6 +2568,52 @@ int main(int argc, char **argv)
                         static_cast<unsigned long long>(runProfile.arm7Opcodes),
                         jitCoverage, arm7JitCoverage, vu.status, vu.qualified, vu.rejected,
                         vu.accelerated, vu.checked);
+                    // Include the actual fallback reasons even when guest stdout
+                    // is suppressed. All counters refer to this same window.
+                    auto appendJit = [&](const char *name, const R5900DynarecProfile &j,
+                        uint64_t filterHits, uint64_t drops, uint64_t skips)
+                    {
+                        if (length < 0 || length >= static_cast<int>(sizeof(report))) return;
+                        int n = snprintf(report + length, sizeof(report) - length,
+                            "%s attempts=%llu exec=%llu guest=%llu compile=%llu quota=%llu "
+                            "cooldown=%llu budget=%llu verify=%llu state=%llu memory=%llu "
+                            "prefixRetries=%llu filterHits=%llu filterDrops=%llu filterBudget=%llu\n",
+                            name,
+                            (unsigned long long)j.activeAttempts,
+                            (unsigned long long)j.activeExecutions,
+                            (unsigned long long)j.activeGuestInstructions,
+                            (unsigned long long)j.activeCompileMisses,
+                            (unsigned long long)j.activeCompileThrottled,
+                            (unsigned long long)j.activeCompileCooldown,
+                            (unsigned long long)j.activeBudgetFallbacks,
+                            (unsigned long long)j.activeVerifyFallbacks,
+                            (unsigned long long)j.activeStateFallbacks,
+                            (unsigned long long)j.activeMemoryFaults,
+                            (unsigned long long)j.activePrefixRetries,
+                            (unsigned long long)filterHits,
+                            (unsigned long long)drops,
+                            (unsigned long long)skips);
+                        if (n < 0) { length = -1; return; }
+                        length += n;
+                        for (unsigned i = 0; i < 16; ++i)
+                        {
+                            const auto &entry = j.topActiveFallback[i];
+                            if (!entry.count || length < 0 || length >= static_cast<int>(sizeof(report)))
+                                continue;
+                            n = snprintf(report + length, sizeof(report) - length,
+                                "%s fallback pc=%08lX reason=%s samples=%lu\n",
+                                name, (unsigned long)entry.pc, activeFallbackReasonName(entry.reason),
+                                (unsigned long)entry.count);
+                            if (n < 0) { length = -1; return; }
+                            length += n;
+                        }
+                    };
+                    appendJit("ARM9", jitProfile, runProfile.arm9BlockFilterHits,
+                        runProfile.arm9BlockFilterDrops, runProfile.arm9BlockBudgetSkips);
+                    if (arm7ShadowDynarec && arm7ActiveExecutorEnabled)
+                        appendJit("ARM7", arm7ShadowDynarec->getProfile(),
+                            runProfile.arm7BlockFilterHits, runProfile.arm7BlockFilterDrops,
+                            runProfile.arm7BlockBudgetSkips);
                     if (length > 0 && length < static_cast<int>(sizeof(report)))
                     {
                         int fd = Ps2File::openWrite("host:noods-ps2-profile.txt");

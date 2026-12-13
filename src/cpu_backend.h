@@ -9,6 +9,8 @@
 // compile/state/differential gate. It is deliberately far outside any valid
 // cycle requirement so Core can evict the filter entry immediately.
 constexpr int ARM9_BLOCK_RUNNER_PERMANENT_REJECT = -0x40000000;
+// Frame quota exhausted: keep the hot PC, but retry next frame.
+constexpr int ARM9_BLOCK_RUNNER_FRAME_DEFER = -0x40000001;
 
 // Architecture-neutral access layer for alternative CPU execution engines.
 // It intentionally exposes only the active ARM register bank and calls back
