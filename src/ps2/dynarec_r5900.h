@@ -82,6 +82,7 @@ struct R5900DynarecProfile
     uint64_t activePipelineReuses = 0;
     uint64_t activeInternalChainBlocks = 0;
     uint64_t activeStoreChainBlocks = 0;
+    uint64_t activeCommittedWrites = 0;
     uint64_t activeCodeWriteInvalidations = 0;
     uint64_t activeCompileMisses = 0;
     uint64_t activeBudgetFallbacks = 0;
@@ -276,6 +277,9 @@ class DynarecR5900
         void cacheActiveReject(uint32_t pc, ActiveRejectKind kind);
         ActiveRejectKind findActiveReject(uint32_t pc) const;
         R5900CompiledBlock *findMutableBlock(uint32_t pc, bool thumb);
+        bool arm7StoreTouchesCode(const R5900CompiledBlock *block,
+            uint32_t address, uint8_t size) const;
+        bool blockCodeMatches(const R5900CompiledBlock *candidate) const;
         void rememberCompiledCodePages(const R5900CompiledBlock &block);
         bool writeOverlapsCompiledCode(uint32_t address, uint8_t size) const;
         bool emitArmAluBlock(uint32_t opcode, uint32_t **entry, uint8_t *rd);

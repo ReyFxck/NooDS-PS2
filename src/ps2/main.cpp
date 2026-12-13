@@ -1627,7 +1627,7 @@ int main(int argc, char **argv)
         bool arm7ActiveExecutorEnabled = false;
         bool arm7ShadowHardFailure = false;
         uint32_t arm7ShadowAttempts = 0;
-        if (arm7ShadowDynarec && arm7ShadowDynarec->init(256 * 1024))
+        if (arm7ShadowDynarec && arm7ShadowDynarec->init(512 * 1024))
         {
             uint32_t arm7Probe = 0;
             arm7ShadowReady = arm7ShadowDynarec->runProbe(&arm7Probe);
@@ -1648,12 +1648,9 @@ int main(int argc, char **argv)
 
         if (arm7ShadowReady)
         {
-            // Re-enable only the conservative recovery executor. The backend
-            // now admits read-only, non-self-loop blocks, executes one block
-            // per architectural commit, disables resident/scheduler chaining
-            // and uses the ordinary pipeline refill path. Every hot block still
-            // has to pass the existing shadow + Interpreter differential gate
-            // before it can commit live state.
+            // ARM/Thumb blocks use the original interpreter as their
+            // differential reference, including direct-memory stores.
+            // Any write ends the resident chain at a commit boundary.
             core->setArm7BlockRunner(arm7ShadowDynarec,
                 [](void *context, Interpreter &cpu,
                     uint32_t cycleBudget,
@@ -1664,7 +1661,7 @@ int main(int argc, char **argv)
                             guestInstructions);
                 });
             arm7ActiveExecutorEnabled = true;
-            PS2_LOG("[PS2][OK] ARM7 conservative live dynarec armed: read-only non-self-loop blocks, one commit per scheduler slot.\n");
+            PS2_LOG("[PS2][OK] ARM7 guarded live dynarec armed: ARM/Thumb direct loads/stores, transactional commits.\n");
         }
 
         bool arm9ActiveExecutorEnabled = false;
@@ -2457,7 +2454,7 @@ int main(int argc, char **argv)
                         ? static_cast<double>(arm7JitGuest) /
                             static_cast<double>(arm7Jit.activeExecutions)
                         : 0.0;
-                    PS2_LOG("[PS2][ARM7JIT] active attempts=%llu exec=%llu guest=%llu cycles=%llu chain=%llu storeChain=%llu pipeReuse=%llu codeInv=%llu compileMiss=%llu budgetFallback=%llu verifyFallback=%llu stateFallback=%llu\n",
+                    PS2_LOG("[PS2][ARM7JIT] active attempts=%llu exec=%llu guest=%llu cycles=%llu chain=%llu storeChain=%llu committedWrites=%llu pipeReuse=%llu codeInv=%llu compileMiss=%llu budgetFallback=%llu verifyFallback=%llu stateFallback=%llu\n",
                         static_cast<unsigned long long>(arm7Jit.activeAttempts),
                         static_cast<unsigned long long>(arm7Jit.activeExecutions),
                         static_cast<unsigned long long>(
@@ -2467,6 +2464,7 @@ int main(int argc, char **argv)
                             arm7Jit.activeInternalChainBlocks),
                         static_cast<unsigned long long>(
                             arm7Jit.activeStoreChainBlocks),
+                        static_cast<unsigned long long>(arm7Jit.activeCommittedWrites),
                         static_cast<unsigned long long>(
                             arm7Jit.activePipelineReuses),
                         static_cast<unsigned long long>(

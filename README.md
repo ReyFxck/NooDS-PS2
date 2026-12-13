@@ -412,3 +412,21 @@ A regra é manter `src/ps2/` como backend/aceleração. O core NDS continua inde
 - Testes host: `make -C tests test`, incluindo comparação direta com
   o interpretador de DSP, memória, BLX e loops. A validação de velocidade
   e compatibilidade em hardware PS2 continua necessária.
+
+### ARM9 gate repair and expanded ARM7 dynarec
+
+- Signed halfword loads use the memory bus's aligned value. ARM7 LDRSH
+  on an odd address sign-extends the upper byte; ARM9 sign-extends the
+  aligned halfword. The boot test no longer expects an unaligned host read.
+- ARM7 direct-memory ARM and Thumb stores, including block transfers and
+  stack writes, can enter live execution after a successful real
+  Interpreter differential with the ARM7 write journal. SWP/SWPB use
+  ARM7's four-cycle timing; ARMv5-only doubleword operations stay ARM9-only.
+- Stores terminate the resident chain. Writes into compiled/prefetched
+  code roll back to the interpreter; the compiled opcodes are checked
+  again before entry and chaining. MMIO and unsupported cases fall back.
+- ARM7 cache increased to 512 KiB, with recycling, 24-instruction maximum
+  blocks, 512-slot hot discovery/filter tables and a non-power-of-two
+  sampling stride. PROFILE reports actual `committedWrites` on ARM7.
+- Host differential regressions cover both CPUs' signed loads, ARM7
+  SWP/SWPB, and ARM/Thumb scalar and block-store journals in ARM7 WRAM.

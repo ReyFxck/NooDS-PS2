@@ -267,6 +267,62 @@ void DynarecR5900::rememberCompiledCodePages(
     }
 }
 
+bool DynarecR5900::blockCodeMatches(const R5900CompiledBlock *candidate) const
+{
+    if (!memory || !candidate || !candidate->guestInstructions ||
+        candidate->guestInstructions > R5900_ANALYSIS_MAX_INSTRUCTIONS)
+        return false;
+    uint32_t size = candidate->thumb ? 2u : 4u;
+    uint32_t i = 0;
+    while (i < candidate->guestInstructions)
+    {
+        uint32_t address = candidate->guestPc + i * size;
+        const uint8_t *page = memory->getDirectReadPageCached(targetCpuId != 0, address);
+        if (!page) return false;
+        uint32_t offset = address & 0xFFFu;
+        uint32_t count = std::min(candidate->guestInstructions - i,
+            (0x1000u - offset) / size);
+        if (!count) return false;
+        if (!candidate->thumb)
+        {
+            if (std::memcmp(page + offset, candidate->codeOpcodes + i,
+                count * size)) return false;
+        }
+        else
+        {
+            for (uint32_t j = 0; j < count; ++j)
+            {
+                uint16_t opcode;
+                std::memcpy(&opcode, page + offset + j * size, size);
+                if (opcode != candidate->codeOpcodes[i+j]) return false;
+            }
+        }
+        i += count;
+    }
+    return true;
+}
+
+bool DynarecR5900::arm7StoreTouchesCode(const R5900CompiledBlock *block,
+    uint32_t address, uint8_t size) const
+{
+    if (writeOverlapsCompiledCode(address, size))
+        return true;
+    if (!block || !memory) return true;
+    const uint8_t *writePage = memory->getDirectWritePage(1, address);
+    if (!writePage) return true;
+    const uint32_t width = block->thumb ? 2u : 4u;
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        uint32_t fetch = block->guestEndPc + i * width;
+        const uint8_t *readPage = memory->getDirectReadPage(1, fetch);
+        if (readPage == writePage &&
+            (address & 0xFFFu) < (fetch & 0xFFFu) + width &&
+            (fetch & 0xFFFu) < (address & 0xFFFu) + size)
+            return true;
+    }
+    return false;
+}
+
 bool DynarecR5900::writeOverlapsCompiledCode(
     uint32_t address, uint8_t size) const
 {
@@ -1095,15 +1151,13 @@ bool applyArmHalfwordTransfer(ArmAluState *state, uint32_t opcode)
         else
         {
             uint16_t value = 0;
-            if (!readDirectArm9Halfword(state, address, &value))
+            if (!readDirectArm9Halfword(state, address & ~1u, &value))
             {
                 state->memoryFault = 1;
                 return false;
             }
-            int32_t signedValue = static_cast<int16_t>(value);
-            if (state->cpuId && (address & 1u))
-                signedValue >>= 8;
-            state->r[decoded.rd] = static_cast<uint32_t>(signedValue);
+            state->r[decoded.rd] = Ps2ArmAlu::signedHalfwordValue(
+                value, address, state->cpuId != 0);
         }
 
         if (decoded.writeBack)
@@ -4596,10 +4650,10 @@ bool applyArm9Dsp(ArmAluState *state, uint32_t opcode)
 
 bool applyArm9MemoryOp(ArmAluState *state, uint32_t opcode)
 {
-    if (!state || state->cpuId) return false;
-    unsigned cycles = Arm9MemoryOps::execute(Arm9MemoryOps::decode(opcode),
+    if (!state) return false;
+    unsigned cycles = Arm9MemoryOps::execute(Arm9MemoryOps::decode(opcode, state->cpuId != 0),
         state->r, state->cpsr, state, readDirectArm9Word,
-        writeDirectArm9Word, readDirectArm9Byte, writeDirectArm9Byte);
+        writeDirectArm9Word, readDirectArm9Byte, writeDirectArm9Byte, state->cpuId != 0);
     state->cycles += cycles;
     if (!cycles) state->memoryFault = 1;
     return cycles != 0;
@@ -4676,7 +4730,7 @@ size_t emitArmInstruction(uint32_t opcode, uint32_t pc, uint32_t *code,
 {
     if (!targetCpuId && Arm9Branch::isBlxImmediate(opcode))
         return emitArm9BlxImmediate(opcode, pc, code, registerCycles, registerCpsr);
-    if (!targetCpuId && Arm9MemoryOps::decode(opcode).kind != Arm9MemoryOps::NONE)
+    if (Arm9MemoryOps::decode(opcode, targetCpuId != 0).kind != Arm9MemoryOps::NONE)
         return emitArmStateHelper(opcode, code, registerCycles, registerCpsr, &applyArm9MemoryOp);
     if (!targetCpuId && Arm9Dsp::decode(opcode).kind != Arm9Dsp::NONE)
         return emitArmStateHelper(opcode, code, registerCycles, registerCpsr, &applyArm9Dsp);
@@ -4821,9 +4875,9 @@ bool DynarecR5900::emitArmAluBlock(uint32_t opcode, uint32_t **entry, uint8_t *r
 uint32_t maxArmInstructionCycles(uint32_t opcode, uint8_t targetCpuId = 0)
 {
     if (!targetCpuId && Arm9Branch::isBlxImmediate(opcode)) return 3;
-    auto memOp = Arm9MemoryOps::decode(opcode);
-    if (!targetCpuId && memOp.kind != Arm9MemoryOps::NONE)
-        return 2;
+    auto memOp = Arm9MemoryOps::decode(opcode, targetCpuId != 0);
+    if (memOp.kind != Arm9MemoryOps::NONE)
+        return targetCpuId ? 4 : 2;
     auto dsp = Arm9Dsp::decode(opcode);
     if (!targetCpuId && dsp.kind != Arm9Dsp::NONE)
         return dsp.cycles;
@@ -4895,9 +4949,9 @@ uint32_t maxArmInstructionCycles(uint32_t opcode, uint8_t targetCpuId = 0)
 uint32_t minArmInstructionCycles(uint32_t opcode, uint8_t targetCpuId = 0)
 {
     if (!targetCpuId && Arm9Branch::isBlxImmediate(opcode)) return 3;
-    auto memOp = Arm9MemoryOps::decode(opcode);
-    if (!targetCpuId && memOp.kind != Arm9MemoryOps::NONE)
-        return memOp.condition == 14 ? 2 : 1;
+    auto memOp = Arm9MemoryOps::decode(opcode, targetCpuId != 0);
+    if (memOp.kind != Arm9MemoryOps::NONE)
+        return memOp.condition == 14 ? (targetCpuId ? 4 : 2) : 1;
     auto dsp = Arm9Dsp::decode(opcode);
     if (!targetCpuId && dsp.kind != Arm9Dsp::NONE)
         return dsp.condition == 14 ? dsp.cycles : 1;
@@ -5055,7 +5109,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
             registerCpsr = writesRegisterCpsr = true;
             continue;
         }
-        if (!targetCpuId && Arm9MemoryOps::decode(opcodes[i]).kind != Arm9MemoryOps::NONE)
+        if (Arm9MemoryOps::decode(opcodes[i], targetCpuId != 0).kind != Arm9MemoryOps::NONE)
         {
             registerCpsr = true; // helper reads condition flags
             continue;
@@ -5461,8 +5515,8 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
             block.writesFlags = true;
             continue;
         }
-        auto memOp = Arm9MemoryOps::decode(opcodes[i]);
-        if (!targetCpuId && memOp.kind != Arm9MemoryOps::NONE)
+        auto memOp = Arm9MemoryOps::decode(opcodes[i], targetCpuId != 0);
+        if (memOp.kind != Arm9MemoryOps::NONE)
         {
             block.readMask |= memOp.reads;
             block.writeMask |= memOp.writes;
@@ -5841,7 +5895,7 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
             internalSelfLoop = true;
     }
 
-    const size_t maxWords = count * 160 + 16;
+    const size_t maxWords = count * 384 + 16;
     uint32_t *code = cache.reserveWords(maxWords);
     if (!code)
         return false;
@@ -8954,7 +9008,7 @@ bool DynarecR5900::runArmAluSelfTest()
             portable.memory = memory;
             portable.cpuId = 1;
             if (!applyArmHalfwordTransfer(&portable, 0xE1D010F0u) ||
-                portable.r[1] != 0xFFFFFF80u ||
+                portable.r[1] != 0xFFFFFFFFu ||
                 portable.cycles != 3u)
                 return false;
         }
@@ -10256,6 +10310,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
 
     uint32_t opcodes[MAX_BLOCK_INSTRUCTIONS] = {};
     size_t count = 0;
+    unsigned journalDemand = 0;
     uint32_t guestPc = CpuBackendAccess::nextInstructionAddress(cpu);
 
     for (size_t i = 0; i < maxInstructions; i++)
@@ -10281,6 +10336,30 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
                 (static_cast<uint32_t>(page[offset + 1]) << 8) |
                 (static_cast<uint32_t>(page[offset + 2]) << 16) |
                 (static_cast<uint32_t>(page[offset + 3]) << 24);
+        }
+
+        // Keep all possible stores within the rollback journal, including
+        // conditional STM. Stop before a later instruction can overflow it.
+        unsigned stores = Arm9MemoryOps::decode(opcode, true).stores;
+        Ps2ArmAlu::DecodedMultiBlockTransfer mb;
+        Ps2ArmAlu::DecodedSingleBlockTransfer sb;
+        Ps2ArmAlu::DecodedSingleTransfer word;
+        Ps2ArmAlu::DecodedByteTransfer byte;
+        Ps2ArmAlu::DecodedHalfwordTransfer half;
+        if (Ps2ArmAlu::decodeMultiBlockTransfer(opcode, &mb) && !mb.load)
+            stores = mb.count;
+        else if ((Ps2ArmAlu::decodeSingleBlockTransfer(opcode, &sb) && !sb.load) ||
+                 (Ps2ArmAlu::decodeSingleTransfer(opcode, &word) && !word.load) ||
+                 (Ps2ArmAlu::decodeByteTransfer(opcode, &byte) && !byte.load) ||
+                 (Ps2ArmAlu::decodeHalfwordTransfer(opcode, &half) && !half.load))
+            stores = 1;
+        if (journalDemand + stores > 16) break;
+        journalDemand += stores;
+
+        if (Arm9MemoryOps::decode(opcode, true).kind != Arm9MemoryOps::NONE)
+        {
+            opcodes[count++] = opcode;
+            continue;
         }
 
         Ps2ArmAlu::Decoded decoded;
@@ -10408,6 +10487,11 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
     ArmMemoryWriteGuard expectedWrites(&expected);
     for (size_t i = 0; i < count; i++)
     {
+        if (Arm9MemoryOps::decode(opcodes[i], true).kind != Arm9MemoryOps::NONE)
+        {
+            if (!applyArm9MemoryOp(&expected, opcodes[i])) return 0;
+            continue;
+        }
         Ps2ArmAlu::Decoded decoded;
         if (Ps2ArmAlu::decode(opcodes[i], &decoded))
         {
@@ -10627,8 +10711,7 @@ bool DynarecR5900::compileThumbBlock(const Interpreter &cpu,
         // differential-gated.
         if (targetCpuId != 0 &&
             (decoded.kind == Ps2Thumb::BRANCH_LINK_EXCHANGE ||
-             decoded.kind == Ps2Thumb::LONG_BRANCH_LINK_EXCHANGE ||
-             decoded.kind == Ps2Thumb::ARM_STORE))
+             decoded.kind == Ps2Thumb::LONG_BRANCH_LINK_EXCHANGE))
             break;
 
         if (decoded.kind == Ps2Thumb::ARM_STORE)
@@ -10680,7 +10763,13 @@ int DynarecR5900::runArm7ThumbDifferentialSelfTest(Interpreter &cpu,
         block = findMutableBlock(guestPc, true);
     }
     if (!block || !block->hostCode || !block->guestInstructions ||
-        block->writesMemory || block->maxMemoryWrites)
+        block->maxMemoryWrites > 16)
+        return 0;
+
+    if (!blockCodeMatches(block) ||
+        block->entryOpcode0 != CpuBackendAccess::pipelineOpcode(cpu, 0) ||
+        (block->guestInstructions >= 2 &&
+         block->entryOpcode1 != CpuBackendAccess::pipelineOpcode(cpu, 1)))
         return 0;
 
     uint32_t savedRegs[16] = {};
@@ -10729,8 +10818,15 @@ int DynarecR5900::runArm7ThumbDifferentialSelfTest(Interpreter &cpu,
         generatedGuard.restoreNow();
     }
 
+    if (block->writesMemory && !generatedWriteCount) return 0;
+    if (generatedWriteCount > block->maxMemoryWrites) return -1;
+    for (uint32_t i = 0; i < generatedWriteCount; ++i)
+        if (arm7StoreTouchesCode(block, generatedWrites[i].address,
+                generatedWrites[i].size))
+            return 0;
+
     MemoryWriteJournal interpreterWrites;
-    memory->beginWriteJournal(&interpreterWrites, false);
+    memory->beginWriteJournal(&interpreterWrites, true);
     bool interpreterOk = true;
     uint32_t interpreterCycles = 0;
     for (uint32_t i = 0; i < block->guestInstructions; i++)
@@ -10768,6 +10864,8 @@ int DynarecR5900::runArm7ThumbDifferentialSelfTest(Interpreter &cpu,
     bool cyclesMatch = (interpreterCycles >= block->minCycles && interpreterCycles <= block->cycles) &&
                        (generated.cycles >= block->minCycles && generated.cycles <= block->cycles) &&
                        ((interpreterCycles > generated.cycles) ? (interpreterCycles - generated.cycles <= 2) : (generated.cycles - interpreterCycles <= 2));
+
+    if (block->writesMemory) cyclesMatch = cyclesMatch && interpreterCycles == generated.cycles;
 
     bool match = interpreterOk && writesMatch &&
         CpuBackendAccess::readCpsr(cpu) == generated.cpsr &&
@@ -10998,7 +11096,14 @@ int DynarecR5900::runArm7AluBranchDifferentialSelfTest(Interpreter &cpu,
 
     uint32_t guestPc = CpuBackendAccess::nextInstructionAddress(cpu);
     R5900CompiledBlock *block = findMutableBlock(guestPc, false);
-    if (!block || !block->hostCode || !block->guestInstructions)
+    if (!block || !block->hostCode || !block->guestInstructions ||
+        block->maxMemoryWrites > 16)
+        return 0;
+
+    if (!blockCodeMatches(block) ||
+        block->entryOpcode0 != CpuBackendAccess::pipelineOpcode(cpu, 0) ||
+        (block->guestInstructions >= 2 &&
+         block->entryOpcode1 != CpuBackendAccess::pipelineOpcode(cpu, 1)))
         return 0;
 
     uint32_t savedRegs[16] = {};
@@ -11036,8 +11141,15 @@ int DynarecR5900::runArm7AluBranchDifferentialSelfTest(Interpreter &cpu,
         generatedGuard.restoreNow();
     }
 
+    if (block->writesMemory && !generatedWriteCount) return 0;
+    if (generatedWriteCount > block->maxMemoryWrites) return -1;
+    for (uint32_t i = 0; i < generatedWriteCount; ++i)
+        if (arm7StoreTouchesCode(block, generatedWrites[i].address,
+                generatedWrites[i].size))
+            return 0;
+
     MemoryWriteJournal interpreterWrites;
-    memory->beginWriteJournal(&interpreterWrites, false);
+    memory->beginWriteJournal(&interpreterWrites, true);
 
     bool interpreterOk = true;
     uint32_t interpreterCycles = 0;
@@ -11075,6 +11187,8 @@ int DynarecR5900::runArm7AluBranchDifferentialSelfTest(Interpreter &cpu,
     bool cyclesMatch = (interpreterCycles >= block->minCycles && interpreterCycles <= block->cycles) &&
                        (generated.cycles >= block->minCycles && generated.cycles <= block->cycles) &&
                        ((interpreterCycles > generated.cycles) ? (interpreterCycles - generated.cycles <= 2) : (generated.cycles - interpreterCycles <= 2));
+
+    if (block->writesMemory) cyclesMatch = cyclesMatch && interpreterCycles == generated.cycles;
 
     bool match = interpreterOk && writesMatch &&
         CpuBackendAccess::readCpsr(cpu) == generated.cpsr &&
@@ -11142,24 +11256,27 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     const uint32_t rejectKey = guestPc | (thumb ? 1u : 0u);
     constexpr uint32_t MIN_ARM7_ACTIVE_INSTRUCTIONS = 2;
 
-    // Recovery mode after the live-ARM7 black-screen regression: only admit
-    // one read-only, non-resident block at a time. Shadow+differential support
-    // remains wider so stores/self-loops keep getting validated without being
-    // allowed to mutate live state. Re-expand each feature independently once
-    // this conservative path survives long runtime tests.
-    // OPTIMIZATION: Allow memory writes (stores) and self-loops, but require
-    // arm7TimingSafe and sufficient instructions. The transactional write
-    // journal handles store safety.
+    // ARM7 direct-memory stores are eligible only after the exact same
+    // transactional differential gate as reads. Never run privileged ops.
     auto conservativeArm7LiveSafe = [](const R5900CompiledBlock *candidate)
     {
-        return candidate &&
-            candidate->arm7TimingSafe &&
-            candidate->guestInstructions >= MIN_ARM7_ACTIVE_INSTRUCTIONS;
-        // Note: writesMemory and internalSelfLoop are now allowed
-        // The write journal and cycle limit handle safety
+        return candidate && candidate->arm7TimingSafe &&
+            candidate->guestInstructions >= MIN_ARM7_ACTIVE_INSTRUCTIONS &&
+            candidate->maxMemoryWrites <= 16;
     };
 
     R5900CompiledBlock *block = findMutableBlock(guestPc, thumb);
+    auto entryMatches = [&](const R5900CompiledBlock *candidate) {
+        return blockCodeMatches(candidate) &&
+            candidate->entryOpcode0 == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
+            (candidate->guestInstructions < 2 ||
+             candidate->entryOpcode1 == CpuBackendAccess::pipelineOpcode(cpu, 1));
+    };
+    if (block && !entryMatches(block))
+    {
+        reset();
+        return 0;
+    }
     if (!conservativeArm7LiveSafe(block))
     {
         ActiveRejectKind rejected = findActiveReject(rejectKey);
@@ -11169,11 +11286,11 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
         }
 
-        if (blocks.size() >= 2048)
+        if (blocks.size() >= 2048 ||
+            cache.usedBytes() >= cache.capacity() - cache.capacity() / 8)
         {
-            cacheActiveReject(rejectKey, ACTIVE_REJECT_VERIFY);
-            DYNAREC_PROFILE(profile.activeVerifyFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_VERIFY));
-            return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
+            reset();
+            block = nullptr;
         }
 
         DYNAREC_PROFILE(profile.activeCompileMisses++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_COMPILE));
@@ -11181,8 +11298,9 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         {
             const int differential =
                 runArm7ThumbDifferentialSelfTest(cpu, nullptr, nullptr,
-                    nullptr, 16);
-            if (differential <= 0)
+                    nullptr, 24);
+            if (differential == 0) return 0;
+            if (differential < 0)
             {
                 cacheActiveReject(rejectKey, ACTIVE_REJECT_VERIFY);
                 DYNAREC_PROFILE(profile.activeVerifyFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_VERIFY));
@@ -11192,8 +11310,9 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         else
         {
             int shadow = runArm7AluBranchShadowSelfTest(cpu, nullptr,
-                nullptr, nullptr, 16);
-            if (shadow <= 0)
+                nullptr, nullptr, 24);
+            if (shadow == 0) return 0;
+            if (shadow < 0)
             {
                 cacheActiveReject(rejectKey, ACTIVE_REJECT_VERIFY);
                 DYNAREC_PROFILE(profile.activeVerifyFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_VERIFY));
@@ -11210,6 +11329,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         }
     }
 
+    if (!block->activeReady && !entryMatches(block)) { reset(); return 0; }
+
     uint32_t minimumCycles = block->minCycles
         ? block->minCycles
         : block->guestInstructions;
@@ -11222,7 +11343,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     if (!block->activeReady)
     {
         if (!conservativeArm7LiveSafe(block) ||
-            block->maxMemoryWrites ||
+            block->maxMemoryWrites > 16 ||
             ((block->readMask | block->writeMask) & 0x8000u))
         {
             cacheActiveReject(rejectKey, ACTIVE_REJECT_STATE);
@@ -11235,7 +11356,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             int differential = thumb
                 ? runArm7ThumbDifferentialSelfTest(cpu)
                 : runArm7AluBranchDifferentialSelfTest(cpu);
-            if (differential <= 0)
+            if (differential == 0) return 0;
+            if (differential < 0)
             {
                 cacheActiveReject(rejectKey, ACTIVE_REJECT_VERIFY);
                 DYNAREC_PROFILE(profile.activeVerifyFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_VERIFY));
@@ -11256,10 +11378,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     }
 
     // Keep guest state resident across a short chain of already-verified
-    // ARM7 blocks. Unlike the ARM9 chain, this first ARM7 version stops after
-    // the first actual memory write, so no later compiled code can observe or
-    // be invalidated by a store before the final architectural commit.
-    ArmAluState state;
+    // ARM7 read-only blocks, ending at the first actual store.
+    ArmAluState state = {};
     uint16_t initializedMask = block->inputMask;
     uint16_t unionWriteMask = static_cast<uint16_t>(block->writeMask & 0x7FFFu);
     for (uint8_t i = 0; i < block->inputRegCount; i++)
@@ -11285,11 +11405,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     ArmMemoryWriteGuard liveWrites(&state);
     constexpr uint32_t WRITE_JOURNAL_CAPACITY =
         sizeof(state.writes) / sizeof(state.writes[0]);
-    // Keep the recovery path to one generated block per architectural commit.
-    // The previous 8-block resident chain was heavily exercised in the broken
-    // run, while isolated differential gates still passed.
-    // OPTIMIZATION: Allow chaining up to 4 blocks to reduce dispatch overhead.
-    // Stores are allowed; the transactional write journal ensures safety.
+    // Keep chains bounded; a store terminates the chain and is committed
+    // only after checking the memory journal and compiled-code overlap.
     constexpr uint32_t MAX_ARM7_RESIDENT_BLOCKS = 4;
 
     uint32_t totalCycles = 0;
@@ -11368,11 +11485,15 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         bool wroteThisBlock = state.writeCount > writesBefore;
         if (wroteThisBlock)
         {
+            // Roll back self-modifying code before the interpreter executes
+            // it. Commit ordinary data stores before any later guest block.
+            for (uint32_t i = writesBefore; i < state.writeCount; ++i)
+                if (arm7StoreTouchesCode(current, state.writes[i].address,
+                        state.writes[i].size))
+                    return 0;
             if (executedBlocks > 1)
                 DYNAREC_PROFILE(profile.activeStoreChainBlocks++);
-            // OPTIMIZATION: Allow chaining after stores. The transactional
-            // write journal tracks all writes and commits atomically at the end.
-            // Do NOT break here - continue chaining if budget allows.
+            break;
         }
 
         // OPTIMIZATION: Allow THUMB blocks in chains. The differential
@@ -11386,6 +11507,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         bool nextThumb = (state.cpsr & BIT(5)) != 0;
         R5900CompiledBlock *next = findMutableBlock(state.nextPc, nextThumb);
         if (!next || !next->activeReady || !next->arm7TimingSafe ||
+            !blockCodeMatches(next) ||
             next->guestInstructions < MIN_ARM7_ACTIVE_INSTRUCTIONS ||
             !next->cycles || next->cycles > remaining)
             break;
@@ -11457,6 +11579,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
 
     liveWrites.dismiss();
 
+    DYNAREC_PROFILE(profile.activeCommittedWrites += state.writeCount);
     DYNAREC_PROFILE(profile.activeExecutions += executedBlocks);
     DYNAREC_PROFILE(profile.activeGuestInstructions += executedGuest);
     DYNAREC_PROFILE(profile.activeCycles += totalCycles);
@@ -11678,41 +11801,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     R5900CompiledBlock *block = findMutableBlock(guestPc, thumb);
 
-    auto codeMatches = [&](const R5900CompiledBlock *candidate)
-    {
-        if (!candidate || !candidate->guestInstructions ||
-            candidate->guestInstructions > R5900_ANALYSIS_MAX_INSTRUCTIONS)
-            return false;
-        uint32_t size = candidate->thumb ? 2u : 4u;
-        uint32_t i = 0;
-        while (i < candidate->guestInstructions)
-        {
-            uint32_t address = candidate->guestPc + i * size;
-            const uint8_t *page = memory->getDirectReadPageCached(0, address);
-            if (!page) return false;
-            uint32_t offset = address & 0xFFFu;
-            uint32_t count = std::min(candidate->guestInstructions - i,
-                (0x1000u - offset) / size);
-            if (!count) return false;
-            if (!candidate->thumb)
-            {
-                if (std::memcmp(page + offset, candidate->codeOpcodes + i,
-                    count * size)) return false;
-            }
-            else
-            {
-                for (uint32_t j = 0; j < count; ++j)
-                {
-                    uint16_t opcode;
-                    std::memcpy(&opcode, page + offset + j * size, size);
-                    if (opcode != candidate->codeOpcodes[i+j]) return false;
-                }
-            }
-            i += count;
-        }
-        return true;
-    };
-    if (block && (!codeMatches(block) ||
+    if (block && (!blockCodeMatches(block) ||
         block->entryOpcode0 != CpuBackendAccess::pipelineOpcode(cpu, 0) ||
         (block->guestInstructions >= 2 &&
          block->entryOpcode1 != CpuBackendAccess::pipelineOpcode(cpu, 1))))
@@ -11788,7 +11877,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         }
     }
 
-    if (!block->activeReady && (!codeMatches(block) ||
+    if (!block->activeReady && (!blockCodeMatches(block) ||
         block->entryOpcode0 != CpuBackendAccess::pipelineOpcode(cpu, 0) ||
         (block->guestInstructions >= 2 &&
          block->entryOpcode1 != CpuBackendAccess::pipelineOpcode(cpu, 1))))
@@ -12055,7 +12144,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
         uint32_t remaining = cycleBudget - totalCycles;
         R5900CompiledBlock *next = findMutableBlock(state.nextPc, false);
-        if (next && !codeMatches(next)) next = nullptr;
+        if (next && !blockCodeMatches(next)) next = nullptr;
         if (next && next->guestInstructions >= 2)
             pipelineHint = next;
         if (!next || !next->activeReady || !activeBlockUseful(next) ||
@@ -12137,7 +12226,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         if (!pipelineBlock)
         {
             R5900CompiledBlock *next = findMutableBlock(state.nextPc, false);
-            if (next && next->guestInstructions >= 2 && codeMatches(next))
+            if (next && next->guestInstructions >= 2 && blockCodeMatches(next))
                 pipelineBlock = next;
         }
 

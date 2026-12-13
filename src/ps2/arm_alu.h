@@ -8,6 +8,18 @@
 // lets host CI exercise all edge cases before the runtime differential gate.
 namespace Ps2ArmAlu
 {
+    // The memory bus aligns halfwords before reading. ARM7 LDRSH on an
+    // odd address sign-extends the upper byte of that aligned halfword.
+    inline uint32_t signedHalfwordValue(uint16_t alignedValue,
+        uint32_t address, bool arm7)
+    {
+        if (arm7 && (address & 1u))
+            return static_cast<uint32_t>(static_cast<int32_t>(
+                static_cast<int8_t>(alignedValue >> 8)));
+        return static_cast<uint32_t>(static_cast<int32_t>(
+            static_cast<int16_t>(alignedValue)));
+    }
+
     enum InstructionKind : uint8_t
     {
         KIND_DATA = 0,

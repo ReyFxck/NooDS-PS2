@@ -31,6 +31,7 @@
 #include "../src/ps2/arm9_memory_ops.h"
 #include "../src/ps2/arm9_branch.h"
 #include "../src/ps2/arm9_copy_loop.h"
+#include "../src/ps2/thumb_alu.h"
 
 namespace
 {
@@ -282,6 +283,95 @@ namespace
         for(unsigned i=0;i<5;++i) assert(core->memory.read<uint32_t>(0,0x070003D0u+i*4)==copy[i]);
         core->memory.rollbackWriteJournal(journal);
 #endif
+        // Reproduce the hardware self-test regression with distinct bytes
+        // on both sides of an odd address; compare the shared signed helper
+        // to the real ARM9 and ARM7 interpreters.
+        for (unsigned cpuId = 0; cpuId < 2; ++cpuId)
+        {
+            auto &c = core->interpreter[cpuId];
+            for (unsigned i = 0; i < 512; ++i)
+            {
+                uint16_t half = static_cast<uint16_t>(rnd());
+                core->memory.write<uint16_t>(cpuId, ram, half);
+                core->memory.write<uint8_t>(cpuId, ram+2, static_cast<uint8_t>(rnd()));
+                for (unsigned odd = 0; odd < 2; ++odd)
+                {
+                    CpuBackendAccess::writeCpsr(c, 0x1F);
+                    CpuBackendAccess::writeReg(c, 0, ram+odd);
+                    core->memory.write<uint32_t>(cpuId, pc, 0xE1D010F0u);
+                    CpuBackendAccess::branchTo(c, pc, false);
+                    assert(c.runOpcode() == (cpuId ? 3 : 1));
+                    assert(CpuBackendAccess::readReg(c, 1) ==
+                        Ps2ArmAlu::signedHalfwordValue(half, ram+odd, cpuId != 0));
+                }
+            }
+        }
+
+        // ARM7 SWP/SWPB direct RAM, all valid condition codes and exact cycles.
+        auto &cpu7 = core->interpreter[1];
+        for (uint32_t base : {0xE1020093u, 0xE1420093u})
+            for (unsigned trial=0; trial<300; ++trial)
+            {
+                uint32_t op = (base & 0x0FFFFFFFu) | ((trial%15)<<28);
+                auto d=Arm9MemoryOps::decode(op,true);
+                assert(d.kind == Arm9MemoryOps::SWP || d.kind == Arm9MemoryOps::SWPB);
+                uint32_t r[16]={}, cpsr=(rnd()&0xF8000000u)|0x1F;
+                r[2]=ram+32; r[3]=rnd();
+                CpuBackendAccess::writeCpsr(cpu7,cpsr);
+                for(int i=0;i<15;++i) CpuBackendAccess::writeReg(cpu7,i,r[i]);
+                Buffer buf;
+                for(unsigned i=0;i<32;++i)
+                    core->memory.write<uint32_t>(1,ram+i*4,buf.words[i]=rnd());
+                core->memory.write<uint32_t>(1,pc,op);
+                CpuBackendAccess::branchTo(cpu7,pc,false);
+                unsigned cycles=Arm9MemoryOps::execute(d,r,cpsr,&buf,rw,ww,rb,wb,true);
+                assert(cycles && cpu7.runOpcode()==static_cast<int>(cycles));
+                for(int i=0;i<15;++i) assert(CpuBackendAccess::readReg(cpu7,i)==r[i]);
+                for(unsigned i=0;i<32;++i) assert(core->memory.read<uint32_t>(1,ram+i*4)==buf.words[i]);
+            }
+        assert(Arm9MemoryOps::decode(0xE1C200D8u,true).kind == Arm9MemoryOps::NONE);
+
+#ifdef NOODS_PS2
+        // Actual ARM7-only WRAM, with ARM and Thumb scalar/multi stores.
+        // The old differential gate opened the ARM9 journal and would
+        // leave these writes behind. Verify exact address, width, order
+        // and restoration through the ARM7 memory map.
+        constexpr uint32_t wram=0x03800100u;
+        assert(core->memory.getDirectWritePage(1,wram));
+        const uint32_t armStores[]={0xE5801000u,0xE5C01000u,0xE1C010B0u,0xE8A00006u};
+        const uint16_t thumbStores[]={0x6001u,0x7001u,0x8001u,0xC006u};
+        const unsigned sizes[]={4,1,2,4};
+        for (unsigned thumb=0;thumb<2;++thumb)
+            for (unsigned i=0;i<4;++i)
+            {
+                core->memory.write<uint32_t>(1,wram,0x11223344u);
+                core->memory.write<uint32_t>(1,wram+4,0x55667788u);
+                CpuBackendAccess::writeCpsr(cpu7,0x1F);
+                CpuBackendAccess::writeReg(cpu7,0,wram);
+                CpuBackendAccess::writeReg(cpu7,1,0xAABBCCDDu);
+                CpuBackendAccess::writeReg(cpu7,2,0x10203040u);
+                if(thumb)
+                {
+                    Ps2Thumb::Decoded d;
+                    assert(Ps2Thumb::decode(thumbStores[i],pc,&d) && d.kind==Ps2Thumb::ARM_STORE);
+                    core->memory.write<uint16_t>(1,pc,thumbStores[i]);
+                }
+                else core->memory.write<uint32_t>(1,pc,armStores[i]);
+                CpuBackendAccess::branchTo(cpu7,pc,thumb != 0);
+                MemoryWriteJournal journal;
+                core->memory.beginWriteJournal(&journal,true);
+                assert(cpu7.runOpcode()>0);
+                core->memory.endWriteJournal(&journal);
+                assert(!journal.overflow && journal.count==(i==3 ? 2u : 1u));
+                assert(journal.entries[0].address==wram && journal.entries[0].size==sizes[i]);
+                if(i==3)
+                    assert(journal.entries[1].address==wram+4 && journal.entries[1].after==0x10203040u);
+                core->memory.rollbackWriteJournal(journal);
+                assert(core->memory.read<uint32_t>(1,wram)==0x11223344u);
+                assert(core->memory.read<uint32_t>(1,wram+4)==0x55667788u);
+            }
+#endif
+        std::puts("ARM7 signed loads, SWP and transactional ARM/Thumb stores: OK");
         std::puts("ARM9 opcode/loop differential: OK");
     }
 

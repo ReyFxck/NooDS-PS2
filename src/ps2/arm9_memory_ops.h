@@ -13,7 +13,7 @@ struct Decoded
     uint8_t offset = 0, stores = 0;
     uint16_t reads = 0, writes = 0;
 };
-inline Decoded decode(uint32_t op)
+inline Decoded decode(uint32_t op, bool arm7 = false)
 {
     Decoded d;
     d.condition = op >> 28;
@@ -25,7 +25,7 @@ inline Decoded decode(uint32_t op)
         d.reads = (1u<<d.rn) | (1u<<d.rm);
         d.writes = 1u<<d.rd; d.stores = 1;
     }
-    else if ((op & 0x0E1000D0u) == 0x000000D0u)
+    else if (!arm7 && (op & 0x0E1000D0u) == 0x000000D0u)
     {
         d.kind = op & (1u<<5) ? STRD : LDRD;
         d.immediate = op & (1u<<22); d.pre = op & (1u<<24);
@@ -53,9 +53,9 @@ inline Decoded decode(uint32_t op)
 
 inline unsigned execute(const Decoded &d, uint32_t *r, uint32_t cpsr,
     void *ctx, Ps2ArmAlu::ReadWord rw, Ps2ArmAlu::WriteWord ww,
-    Ps2ArmAlu::ReadByte rb, Ps2ArmAlu::WriteByte wb)
+    Ps2ArmAlu::ReadByte rb, Ps2ArmAlu::WriteByte wb, bool arm7 = false)
 {
-    if (d.kind == NONE) return 0;
+    if (d.kind == NONE || (arm7 && d.kind != SWP && d.kind != SWPB)) return 0;
     if (!Ps2ArmAlu::conditionPassed(d.condition, cpsr)) return 1;
     if (d.kind == SWP || d.kind == SWPB)
     {
@@ -84,7 +84,7 @@ inline unsigned execute(const Decoded &d, uint32_t *r, uint32_t cpsr,
         else if (!ww(ctx,address,r[d.rd]) || !ww(ctx,address+4,r[d.rd+1])) return 0;
         if (d.writeBack) r[d.rn] = adjusted;
     }
-    return 2;
+    return arm7 ? 4 : 2;
 }
 }
 #endif
