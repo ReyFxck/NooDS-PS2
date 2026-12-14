@@ -127,6 +127,30 @@ int main()
         for (int j = 0; j < 128; j++)
             put16(oam + j * 8, 0x0200); // disabled
 
+        if (engine == 1)
+        {
+            // Blank engine B still renders the live palette backdrop and
+            // master brightness, including arbitrary no-layer windows.
+            for (unsigned n = 0; n < 96; ++n)
+            {
+                const int line = n % 192;
+                put16(palette, randomWord());
+                gpu.writeDispCnt(~0u, 0x10000u | ((n & 7u) << 13));
+                gpu.writeBldCnt(0xFFFF, 0);
+                gpu.writeMasterBright(0xFFFF, ((n / 32u) << 14) | (n & 31u));
+                auto *frame = gpu.getFramebuffer() + line * 256;
+                uint32_t ref[256], raw[256];
+                gpu.setReferenceTextRenderer(true);
+                gpu.drawScanline(line);
+                std::copy(frame, frame + 256, ref);
+                std::copy(gpu.getRawLine(), gpu.getRawLine() + 256, raw);
+                gpu.setReferenceTextRenderer(false);
+                gpu.drawScanline(line);
+                assert(!std::memcmp(ref, frame, sizeof(ref)));
+                assert(!std::memcmp(raw, gpu.getRawLine(), sizeof(raw)));
+            }
+        }
+
         for (unsigned n = 0; n < 4096; n++)
         {
             int line = n % 192;

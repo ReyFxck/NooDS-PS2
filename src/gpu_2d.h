@@ -145,6 +145,8 @@ struct Gpu2DRunProfile
     uint64_t objOrderHits = 0;
     uint64_t objOrderMisses = 0;
     uint64_t objOrderInvalidations = 0;
+    uint64_t objOrderAvoidedRebuilds = 0;
+    uint64_t uniformBackdropLines = 0;
 #endif
 #if NOODS_PROFILE_LEVEL >= 2
     uint64_t extendedModeCount[GPU2D_EXTENDED_MODE_COUNT] = {};

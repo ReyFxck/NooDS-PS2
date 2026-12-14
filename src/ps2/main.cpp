@@ -2666,6 +2666,12 @@ int main(int argc, char **argv)
                             phaseMs(GPU2D_PROFILE_BRIGHTNESS),
                             (unsigned long)core->gpu2D[engine].readDispCnt(),
                             (unsigned)core->gpu2D[engine].readBldCnt());
+                        appendReport("GPU2D_%c objCacheLines=%llu objCacheRebuilds=%llu objCacheAvoided=%llu backdropFastLines=%llu\n",
+                            engine ? 'B' : 'A',
+                            (unsigned long long)g.objOrderHits,
+                            (unsigned long long)g.objOrderInvalidations,
+                            (unsigned long long)g.objOrderAvoidedRebuilds,
+                            (unsigned long long)g.uniformBackdropLines);
                     }
 #if NOODS_PROFILE_LEVEL >= 2
                     for (unsigned cpu = 0; cpu < 2; ++cpu)
@@ -2714,7 +2720,7 @@ int main(int argc, char **argv)
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
                             "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu\n"
-                            "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu\n",
+                            "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
                             (unsigned long long)j.activeExecutions,
@@ -2755,7 +2761,10 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeCounterLoops,(unsigned long long)j.activeCounterGuest,
                             (unsigned long long)j.activePollLoops,(unsigned long long)j.activePollGuest,name,
                             ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
-                            (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed);
+                            (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed,
+                            (unsigned long long)j.activeMetadataColdEvictions,
+                            (unsigned long long)j.activeMetadataResets,
+                            (unsigned long long)j.activeCodeCapacityResets);
                         if (n < 0) { length = -1; return; }
                         length += n;
                         for (unsigned i = 0; i < 16; ++i)

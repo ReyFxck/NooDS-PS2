@@ -172,6 +172,7 @@ DynarecR5900::ActiveRejectKind DynarecR5900::findActiveReject(
 
 void DynarecR5900::beginFrame()
 {
+    ++usageFrame;
     // Cap cold work without penalizing already verified blocks. ARM7 keeps
     // its own allowance so ARM9 scene loads cannot starve it.
     const uint64_t ticks = static_cast<uint64_t>(CLOCKS_PER_SEC) *
@@ -295,7 +296,10 @@ const R5900CompiledBlock *DynarecR5900::findBlock(uint32_t pc, bool thumb) const
 
 R5900CompiledBlock *DynarecR5900::findMutableBlock(uint32_t pc, bool thumb)
 {
-    return const_cast<R5900CompiledBlock *>(findBlock(pc, thumb));
+    auto *block = const_cast<R5900CompiledBlock *>(findBlock(pc, thumb));
+    if (block && block->lastUseFrame != usageFrame)
+        block->lastUseFrame = usageFrame;
+    return block;
 }
 
 void DynarecR5900::rememberCompiledCodePages(const R5900CompiledBlock &block, uint32_t id)
@@ -322,8 +326,31 @@ bool DynarecR5900::compactRetiredBlocks()
     const auto retired = [&](const R5900CompiledBlock &b) {
         return b.mapGeneration != mappedGeneration;
     };
-    const size_t count = std::count_if(blocks.begin(), blocks.end(), retired);
-    if (count < 64) return false; // Don't repeatedly compact a nearly all-live cache.
+    size_t count = std::count_if(blocks.begin(), blocks.end(), retired);
+    if (count < 64)
+    {
+        // Metadata exhaustion alone should not discard a hot working set
+        // when executable bytes are still available. First count eligible
+        // cold entries, then evict at most 256 in one cold dispatch. Do not
+        // do partial work if the cache is almost entirely live and hot.
+        const auto cold = [&](const R5900CompiledBlock &b) {
+            return !retired(b) && jitMetadataCold(usageFrame, b.lastUseFrame);
+        };
+        const size_t available = std::count_if(blocks.begin(), blocks.end(), cold);
+        if (available + count < 64) return false;
+        size_t evicted = 0;
+        for (auto &b : blocks)
+        {
+            if (evicted >= 256) break;
+            if (cold(b))
+            {
+                b.mapGeneration = 0;
+                ++evicted;
+            }
+        }
+        count += evicted;
+        DYNAREC_PROFILE(profile.activeMetadataColdEvictions += evicted);
+    }
     blocks.erase(std::remove_if(blocks.begin(), blocks.end(), retired), blocks.end());
     blockDirectory.clear();
     codePageIndex.clear();
@@ -5687,6 +5714,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 4);
     block.mapGeneration = mappedGeneration;
+    block.lastUseFrame = usageFrame;
     block.guestInstructions = static_cast<uint32_t>(count);
     block.minCycles = sequenceMinCycles;
     // Conservative per-iteration upper bound, shared with the generated
@@ -6505,6 +6533,7 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 2);
     block.mapGeneration = mappedGeneration;
+    block.lastUseFrame = usageFrame;
     block.guestInstructions = static_cast<uint32_t>(count);
     block.minCycles = minCycles;
     block.cycles = maxCycles;
@@ -11879,6 +11908,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         if (blocks.size() >= 2048 ||
             cache.usedBytes() >= cache.capacity() - cache.capacity() / 8)
         {
+            DYNAREC_PROFILE(if (blocks.size() >= 2048) profile.activeMetadataResets++;
+                if (cache.usedBytes() >= cache.capacity() - cache.capacity() / 8) profile.activeCodeCapacityResets++);
             reset();
             block = nullptr;
         }
@@ -12492,6 +12523,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         {
             // Recycle at a scheduler boundary; never retain a pointer into
             // the old cache. New hot code can compile even after long play.
+            DYNAREC_PROFILE(if (blocks.size() >= 2048) profile.activeMetadataResets++;
+                if (cache.usedBytes() >= cache.capacity() - cache.capacity() / 16) profile.activeCodeCapacityResets++);
             reset();
             block = nullptr;
         }

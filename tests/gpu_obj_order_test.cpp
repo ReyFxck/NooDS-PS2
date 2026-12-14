@@ -18,6 +18,29 @@ int main()
     gpu2dBuildObjBuckets(buckets, oam, true, 1);
     assert(buckets[0].windowCount == 43 && buckets[0].normalCount == 85);
     assert(buckets[0].order[0] == 0 && buckets[0].order[42] == 126);
+    // Flip every attribute bit individually; only order-relevant bits
+    // should invalidate the cached lists. Compare every retained list.
+    uint8_t changed[1024];
+    std::memcpy(changed, oam, sizeof(changed));
+    const uint64_t mask = 0x00000C00C000DFFFull;
+    for (unsigned bit = 0; bit < 64; ++bit)
+    {
+        changed[bit / 8] ^= 1u << (bit % 8);
+        assert(gpu2dObjOrderChanged(oam, changed) == ((mask >> bit) & 1u));
+        if (!gpu2dObjOrderChanged(oam, changed))
+        {
+            Gpu2DObjLineBucket updated[192] = {};
+            gpu2dBuildObjBuckets(updated, changed, true, 1);
+            for (int line = 0; line < 192; ++line)
+            {
+                const unsigned count = buckets[line].windowCount + buckets[line].normalCount;
+                assert(updated[line].windowCount == buckets[line].windowCount);
+                assert(updated[line].normalCount == buckets[line].normalCount);
+                assert(!std::memcmp(updated[line].order, buckets[line].order, count));
+            }
+        }
+        changed[bit / 8] ^= 1u << (bit % 8);
+    }
     std::mt19937 rng(42);
     const int heights[4][4] = {{8,16,32,64},{8,8,16,32},{16,32,32,64},{0,0,0,0}};
     // Compare every cached list against a direct per-scanline scan, including

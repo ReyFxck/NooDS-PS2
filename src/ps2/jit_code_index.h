@@ -6,6 +6,13 @@
 #include <cstring>
 #include <vector>
 
+// Unsigned subtraction handles frame-counter wrap. Only metadata unused
+// for at least a guest second is eligible for cold eviction.
+inline bool jitMetadataCold(uint32_t now, uint32_t lastUse)
+{
+    return static_cast<uint32_t>(now - lastUse) >= 60u;
+}
+
 // Stable indices, not pointers into the vector of compiled blocks. Entries
 // are retained until cache recycling; retiring a block requires no deletion.
 class JitBlockDirectory

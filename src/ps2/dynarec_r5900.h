@@ -91,6 +91,8 @@ struct R5900DynarecProfile
     uint64_t activeSelectiveRetired = 0;
     uint64_t activeMetadataCompactions = 0;
     uint64_t activeMetadataReclaimed = 0;
+    uint64_t activeMetadataColdEvictions = 0;
+    uint64_t activeMetadataResets = 0, activeCodeCapacityResets = 0;
     uint64_t longMultiplyRejects = 0;
     uint64_t signedLoadRejects = 0;
 
@@ -155,6 +157,7 @@ struct R5900CompiledBlock
     uint32_t guestPc = 0;
     uint32_t guestEndPc = 0;
     uint32_t mapGeneration = 0;
+    uint32_t lastUseFrame = 0;
     uint32_t guestInstructions = 0;
     uint32_t minCycles = 0;
     uint32_t cycles = 0;
@@ -310,6 +313,7 @@ class DynarecR5900
         uint32_t activeRejectedPc[ACTIVE_CACHE_SLOTS] = {};
         uint8_t activeRejectedKind[ACTIVE_CACHE_SLOTS] = {};
 
+        uint32_t usageFrame = 0;
         uint32_t mappedGeneration = 0;
         uint32_t mappedDataGeneration = 0;
         uint32_t *probeCode = nullptr;

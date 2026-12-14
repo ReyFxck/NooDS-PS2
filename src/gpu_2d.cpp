@@ -436,6 +436,37 @@ void Gpu2D::drawScanline(int line)
         }
     }
 
+    // With no enabled layers on engine B there is no capture consumer or
+    // affine state to advance in text mode. Convert and brighten the
+    // uniform backdrop once rather than per pixel; preserve the raw line
+    // (RGB5) just as the ordinary B display path does.
+    if (engine && plainTextMode && ((dispCnt >> 16) & 3u) == 1 &&
+        !(dispCnt & 0x1F00u) && bldCnt == 0)
+    {
+#ifdef NOODS_PS2_PORTABLE_TEST
+        if (!referenceTextRenderer)
+#endif
+        {
+#ifdef NOODS_PROFILE
+            ProfileScope profile(this, GPU2D_PROFILE_OUTPUT);
+#endif
+#if defined(NOODS_PROFILE) && defined(NOODS_PS2)
+            if (profileEnabled) runProfile.uniformBackdropLines++;
+#endif
+            const uint32_t backdrop = gpu2dLoad16(palette, 0) & ~BIT(15);
+            uint32_t color = gpu2dRgb5ToRgb6(backdrop);
+            if (masterBrightFactor && (masterBrightMode == 1 || masterBrightMode == 2))
+            {
+                const uint8_t *table = masterBrightMode == 1 ? masterBrightUp : masterBrightDown;
+                color = table[color & 63u] | (table[(color >> 6) & 63u] << 6) |
+                    (table[(color >> 12) & 63u] << 12);
+            }
+            gpu2dFill32(layers[0], 256, backdrop);
+            gpu2dFill32(&framebuffer[line * 256], 256, color);
+            return;
+        }
+    }
+
     {
 #ifdef NOODS_PROFILE
         ProfileScope profile(this, GPU2D_PROFILE_CLEAR);
@@ -2395,21 +2426,34 @@ void Gpu2D::drawObjects(int line, bool window)
 
 #ifdef NOODS_PS2
     const bool cacheable = !gba && !Settings::getThreaded2D() && line >= 0 && line < 192;
-    if (cacheable && (!objBucketsValid || objCacheWindow != window ||
-        objCacheMosaic != objMosaicSize || std::memcmp(objOamSnapshot, oam, 1024) != 0))
+    if (cacheable)
     {
-        // OAM changed (typically after VBlank copy at 0210F48C -> 070007E8).
-        // Build Y-buckets for all 192 lines in stable priority order.
-        std::memcpy(objOamSnapshot, oam, 1024);
+        bool rebuild = !objBucketsValid || objCacheWindow != window ||
+            objCacheMosaic != objMosaicSize;
+        if (!rebuild && std::memcmp(objOamSnapshot, oam, 1024) != 0)
+        {
+            rebuild = gpu2dObjOrderChanged(objOamSnapshot, oam);
+            // Keep the snapshot current even when only X, palette, tile
+            // or affine coefficients changed.
+            if (!rebuild)
+            {
+                std::memcpy(objOamSnapshot, oam, 1024);
 #ifdef NOODS_PROFILE
-        if (profileEnabled) runProfile.objOrderInvalidations++;
+                if (profileEnabled) runProfile.objOrderAvoidedRebuilds++;
 #endif
-        objCacheWindow = window;
-        objCacheMosaic = objMosaicSize;
-
-        gpu2dBuildObjBuckets(objLineBuckets, oam, window, objMosaicSize);
-
-        objBucketsValid = true;
+            }
+        }
+        if (rebuild)
+        {
+            std::memcpy(objOamSnapshot, oam, 1024);
+#ifdef NOODS_PROFILE
+            if (profileEnabled) runProfile.objOrderInvalidations++;
+#endif
+            objCacheWindow = window;
+            objCacheMosaic = objMosaicSize;
+            gpu2dBuildObjBuckets(objLineBuckets, oam, window, objMosaicSize);
+            objBucketsValid = true;
+        }
     }
 
     // Use pre-built bucket for this scanline

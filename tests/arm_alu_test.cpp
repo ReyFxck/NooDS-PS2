@@ -247,6 +247,10 @@ int main()
     }
 
     {
+        assert(!jitMetadataCold(100, 41));
+        assert(jitMetadataCold(100, 40));
+        assert(!jitMetadataCold(20, 0xFFFFFFF0u));
+        assert(jitMetadataCold(60, 0xFFFFFFF0u));
         JitBlockDirectory directory;
         for (uint32_t i = 0; i < 2048; ++i)
             assert(directory.insert(i * 4096 + (i & 1), i + 1));
@@ -318,6 +322,18 @@ int main()
                     && begin < r.end && end > r.begin;
             }
             assert(index.overlaps(guest, physical, begin, end, isLive) == expected);
+            if (i < 500)
+            {
+                std::vector<bool> found(regions.size(), false);
+                index.visit(guest, physical, begin, end,
+                    [&](uint32_t id) { assert(id < found.size()); found[id] = true; });
+                for (uint32_t j = 0; j < regions.size(); ++j)
+                {
+                    const auto &r = regions[j];
+                    assert(found[j] == ((r.guest == guest || r.physical == physical)
+                        && begin < r.end && end > r.begin));
+                }
+            }
         }
     }
 
