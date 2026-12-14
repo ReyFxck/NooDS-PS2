@@ -14,30 +14,29 @@ namespace VU1Exact
         return bits ? __builtin_ctz(bits) : 0;
     }
 
-    inline uint64_t magnitude(int32_t value)
+    inline uint32_t scaledMagnitude(const int32_t *values, int count, unsigned &commonShift)
     {
-        return value < 0 ? static_cast<uint64_t>(-static_cast<int64_t>(value)) : value;
+        uint32_t bits = 0, maximum = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            const uint32_t raw = static_cast<uint32_t>(values[i]);
+            bits |= raw;
+            const uint32_t abs = values[i] < 0 ? 0u - raw : raw;
+            if (abs > maximum) maximum = abs;
+        }
+        commonShift = bits ? __builtin_ctz(bits) : 0;
+        // Every value, including the one with maximum magnitude, is
+        // divisible by this power of two; no rounding changes the bound.
+        return maximum >> commonShift;
     }
 
     inline bool qualify(const int32_t *matrix, const int32_t *input, int count,
                         unsigned &ms, unsigned &vs)
     {
-        ms = shift(matrix, 16);
-        vs = shift(input, count * 4);
-        uint64_t m = 0, v = 0;
-        for (int i = 0; i < 16; ++i)
-        {
-            uint64_t a = magnitude(matrix[i] >> ms);
-            if (a > m) m = a;
-        }
-        for (int i = 0; i < count * 4; ++i)
-        {
-            uint64_t a = magnitude(input[i] >> vs);
-            if (a > v) v = a;
-        }
-        // Avoid overflow in the bound calculation. Also restrict conversion
-        // of zero-product operands to exactly representable integers.
-        return m <= (1u << 22) && v <= (1u << 22) && m * v <= (1u << 20);
+        const uint32_t m = scaledMagnitude(matrix, 16, ms);
+        const uint32_t v = scaledMagnitude(input, count * 4, vs);
+        return m <= (1u << 22) && v <= (1u << 22) &&
+            uint64_t(m) * v <= (1u << 20);
     }
 
     inline bool recover(float value, unsigned ms, unsigned vs, int32_t &out)

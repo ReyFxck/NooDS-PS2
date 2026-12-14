@@ -423,8 +423,46 @@ static bool testScanlineCaches()
     return true;
 }
 
+template<unsigned Bits, typename Packed>
+bool testSparseTiles()
+{
+    uint8_t palette[512];
+    for (auto &byte : palette) byte=nextRandom();
+    for (unsigned trial=0;trial<10000;++trial)
+    for (bool flip : {false,true})
+    {
+        Packed indices=Packed(nextRandom());
+        if (Bits==8) indices=Packed((uint64_t(indices)<<32u)|nextRandom());
+        // Intentionally exercise zero and sparse indices as well as dense rows.
+        if (trial%3==0) indices &= Packed(0x00FF00FF00FF00FFull);
+        if (trial%7==0) indices=0;
+        uint32_t output[8], expected[8];
+        int8_t ids[8], expectedIds[8];
+        unsigned count=0;
+        for (unsigned i=0;i<8;++i)
+        {
+            output[i]=expected[i]=nextRandom();
+            ids[i]=expectedIds[i]=5;
+        }
+        for (unsigned i=0;i<8;++i)
+        {
+            unsigned idx=(indices>>(i*Bits))&((1u<<Bits)-1);
+            if (!idx) continue;
+            unsigned x=flip?7-i:i;
+            expected[x]=0x8000u|gpu2dLoad16(palette,idx*2u);
+            expectedIds[x]=2;
+            ++count;
+        }
+        if (gpu2dWriteSparseTextTile<Bits>(output,ids,palette,indices,flip,2)!=count ||
+            std::memcmp(output,expected,sizeof(output)) || std::memcmp(ids,expectedIds,sizeof(ids)))
+            return false;
+    }
+    return true;
+}
+
 int main()
 {
+    if (!testSparseTiles<4,uint32_t>() || !testSparseTiles<8,uint64_t>()) return 1;
     if (!testScanlineCaches()) { std::fprintf(stderr, "scanline cache mismatch\n"); return 1; }
     if (!testWrapPowerOfTwo())
     {

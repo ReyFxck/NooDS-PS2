@@ -36,6 +36,7 @@
 #include "../src/ps2/arm9_cache_loop.h"
 #include "../src/ps2/arm9_fill_loop.h"
 #include "../src/ps2/arm7_irq_prefix.h"
+#include "../src/ps2/arm9_call_wait.h"
 #include "../src/ps2/native_alu_trace.h"
 #include "../src/ps2/arm_word_batch.h"
 #include "r5900_leaf_sim.h"
@@ -573,6 +574,7 @@ namespace
         assert(!ArmSystemOps::decode(0xEE010F10u).kind); // CP15 control write
         std::puts("ARM9/ARM7 extra memory and system operations: OK");
         // Replay the precise LDRH/ANDS/BNE loop that dominates the game log.
+        for (bool arm7 : {false,true})
         for (uint32_t alu : {0xE1120000u,0xE0122000u,0xE3120001u,0xE3520000u,0xE3320000u,0xE3720001u})
         for (unsigned condition : {0u,1u,2u,3u,4u,5u,10u,11u})
         {
@@ -599,33 +601,84 @@ namespace
             regs[1] = ram + (trial & 1);
             uint16_t value = static_cast<uint16_t>(rnd());
             uint32_t cpsr = (rnd() & 0xF8000000u) | 0x1Fu;
-            uint32_t cycles = 0, nextPC = pc + entry*4u, budget = trial % 400;
-            CpuBackendAccess::writeCpsr(cpu, cpsr);
-            for (unsigned i = 0; i < 15; ++i) CpuBackendAccess::writeReg(cpu,i,regs[i]);
-            core->memory.write<uint16_t>(0, ram + 0x36, value);
+            uint32_t cycles = 0, nextPC = pc + entry*4u, budget = trial % 7 ? trial % 400 : trial * 8;
+            auto &pollCpu = core->interpreter[arm7];
+            CpuBackendAccess::writeCpsr(pollCpu, cpsr);
+            for (unsigned i = 0; i < 15; ++i) CpuBackendAccess::writeReg(pollCpu,i,regs[i]);
+            core->memory.write<uint16_t>(arm7, ram + 0x36, value);
             for (unsigned i = 0; i < 3; ++i)
-                core->memory.write<uint32_t>(0, pc + i*4, pollOps[i]);
-            CpuBackendAccess::branchTo(cpu, nextPC, false);
-            unsigned instructions = Arm9PollLoop::runFrom(poll, regs, cpsr, pc, entry,
-                nextPC, cycles, budget, [&](uint32_t address, uint16_t *out) {
+                core->memory.write<uint32_t>(arm7, pc + i*4, pollOps[i]);
+            CpuBackendAccess::branchTo(pollCpu, nextPC, false);
+            auto read = [&](uint32_t address, uint16_t *out) {
                     assert(address == ram + 0x36);
-                    *out = core->memory.read<uint16_t>(0,address);
+                    *out = core->memory.read<uint16_t>(arm7,address);
                     return true;
-                });
+                };
+            unsigned instructions = arm7 ? Arm9PollLoop::runFrom<true>(poll, regs, cpsr, pc, entry, nextPC, cycles, budget, read) :
+                Arm9PollLoop::runFrom(poll, regs, cpsr, pc, entry, nextPC, cycles, budget, read);
             unsigned actualCycles = 0;
-            for (unsigned i = 0; i < instructions; ++i) actualCycles += cpu.runOpcode();
+            for (unsigned i = 0; i < instructions; ++i) actualCycles += pollCpu.runOpcode();
             assert(cycles == actualCycles && cycles <= budget);
-            assert(CpuBackendAccess::readCpsr(cpu) == cpsr);
-            assert(CpuBackendAccess::nextInstructionAddress(cpu) == nextPC);
+            assert(CpuBackendAccess::readCpsr(pollCpu) == cpsr);
+            assert(CpuBackendAccess::nextInstructionAddress(pollCpu) == nextPC);
             for (unsigned i = 0; i < 15; ++i)
-                assert(CpuBackendAccess::readReg(cpu,i) == regs[i]);
+                assert(CpuBackendAccess::readReg(pollCpu,i) == regs[i]);
         }
         uint32_t noReadRegs[16] = {}, flags = 0x1F, nextPoll = pc, pollCycles = 0;
         assert(!Arm9PollLoop::run(poll, noReadRegs, flags, pc, nextPoll,
             pollCycles, 100, [](uint32_t, uint16_t *) { return false; }));
         assert(flags == 0x1F && nextPoll == pc && !pollCycles);
         }
-        std::puts("ARM9 polling loop differential: OK");
+        std::puts("ARM9/ARM7 polling loop differential: OK");
+        // Complete SDK mailbox wait, including every possible suspended
+        // entry, nonzero/zero bits, register-shift boundaries and deadlines.
+        {
+            const uint32_t outer=pc, inner=pc+0x100u, literal=ram-0x388u;
+            const uint32_t branch=0xEB000000u | (((inner-outer-16u)>>2)&0xFFFFFFu);
+            for (unsigned i=0;i<5;++i)
+                core->memory.write<uint32_t>(0,outer+i*4u,i==2?branch:Arm9CallWait::outerOps[i]);
+            for (unsigned i=0;i<9;++i)
+                core->memory.write<uint32_t>(0,inner+i*4u,Arm9CallWait::innerOps[i]);
+            core->memory.write<uint32_t>(0,inner+36u,literal);
+            auto read=[&](uint32_t address,uint32_t &value) {
+                if ((address>>24)!=2 || (address&3u)) return false;
+                value=core->memory.read<uint32_t>(0,address); return true;
+            };
+            for (unsigned trial=0;trial<360;++trial)
+            for (unsigned entry=0;entry<14;++entry)
+            {
+                uint32_t r[16]={};
+                for (unsigned i=0;i<15;++i) r[i]=rnd();
+                r[4]=trial%16;
+                r[5]=trial%3==0?rnd():trial%36;
+                core->memory.write<uint32_t>(0,ram+r[4]*4u,trial%2?0u:rnd());
+                CpuBackendAccess::writeCpsr(cpu,(rnd()&0xF8000000u)|0x1Fu);
+                for (unsigned i=0;i<15;++i) CpuBackendAccess::writeReg(cpu,i,r[i]);
+                CpuBackendAccess::branchTo(cpu,outer,false);
+                // Enter via the real interpreter so pending flags/registers
+                // match whichever instruction the scheduler stopped before.
+                for (unsigned i=0;i<entry;++i) cpu.runOpcode();
+                const uint32_t livePc=CpuBackendAccess::nextInstructionAddress(cpu);
+                for (unsigned i=0;i<15;++i) r[i]=CpuBackendAccess::readReg(cpu,i);
+                uint32_t flags=CpuBackendAccess::readCpsr(cpu);
+                const auto d=Arm9CallWait::decode(livePc,
+                    CpuBackendAccess::pipelineOpcode(cpu,0),
+                    CpuBackendAccess::pipelineOpcode(cpu,1),r[14],read);
+                assert(d.valid);
+                uint32_t cycles=0,next=livePc,budget=trial%5?trial%45:trial*8;
+                const unsigned n=Arm9CallWait::run(d,r,flags,next,cycles,budget,read);
+                unsigned actual=0;
+                for (unsigned i=0;i<n;++i) actual+=cpu.runOpcode();
+                assert(actual==cycles && cycles<=budget);
+                assert(next==CpuBackendAccess::nextInstructionAddress(cpu));
+                assert(flags==CpuBackendAccess::readCpsr(cpu));
+                for (unsigned i=0;i<15;++i) assert(r[i]==CpuBackendAccess::readReg(cpu,i));
+            }
+            core->memory.write<uint32_t>(0,inner+20u,0xE1A00000u);
+            assert(!Arm9CallWait::decode(outer,Arm9CallWait::outerOps[0],
+                Arm9CallWait::outerOps[1],0,read).valid);
+            std::puts("ARM9 SDK mailbox call wait differential: OK");
+        }
         // Actual ARM interpreter differential for the card polling shape.
         // Substitute a RAM word for ROMCTRL in the reference to exercise
         // all four ready/busy combinations without consuming any ROM data.

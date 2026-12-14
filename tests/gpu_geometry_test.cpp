@@ -124,6 +124,11 @@ int main()
         assert(VU1Exact::recover(sum,ms,vs,recovered));
         assert(recovered==referenceProduct.data[i*4+j]);
     }
+    // INT32_MIN cannot be negated in signed 32-bit arithmetic.
+    int32_t extremes[4]={INT32_MIN, 0, 0, 0};
+    assert(VU1Exact::scaledMagnitude(extremes,4,ms)==1 && ms==31);
+    extremes[1]=1;
+    assert(VU1Exact::scaledMagnitude(extremes,4,ms)==0x80000000u && ms==0);
     matrix[0] = INT32_MAX;
     assert(!VU1Exact::qualify(matrix, input, 1, ms, vs));
 #ifdef NOODS_PS2

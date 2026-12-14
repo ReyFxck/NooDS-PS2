@@ -176,15 +176,37 @@ class Gpu3DRenderer
         static uint32_t interpolateColor(uint32_t c1, uint32_t c2, uint32_t x1, uint32_t x, uint32_t x2);
 
         struct PaletteCache {
-            // A decoded color is at most 24 bits; retain an 8-bit tag.
-            // The separate validity mask avoids initializing the color array.
-            uint32_t entries[16];
-            unsigned valid = 0;
+            // Direct index, scoped to synchronous drawing of a scanline.
+            // Alpha-indexed formats have distinct decoded values.
+            uint32_t entries[256];
+            uint32_t valid[8] = {};
+            uint32_t address = 0xFFFFFFFFu;
+            unsigned format = 0;
+            void begin(uint32_t addr, unsigned fmt)
+            {
+                if (address == addr && format == fmt) return;
+                address = addr; format = fmt;
+                for (auto &word : valid) word = 0;
+            }
+            bool lookup(unsigned index, uint32_t &color) const
+            {
+                if (!(valid[index >> 5] & (1u << (index & 31)))) return false;
+                color = entries[index];
+                return true;
+            }
+            void store(unsigned index, uint32_t color)
+            {
+                entries[index] = color;
+                valid[index >> 5] |= 1u << (index & 31);
+            }
         };
+        uint32_t readPaletteColor(_Polygon *polygon, uint8_t *basePalette,
+            unsigned index, unsigned colorIndex, unsigned alpha, bool maskBit15,
+            bool profileSampled, PaletteCache *cache);
         uint32_t readTexture(_Polygon *polygon, int s, int t,
             uint8_t *basePalette, uint8_t sizeShiftS,
             bool profileSampled = false, PaletteCache *cache = nullptr);
-        void drawPolygon(int line, int polygonIndex);
+        void drawPolygon(int line, int polygonIndex, PaletteCache &paletteCache);
 };
 
 #endif // GPU_3D_RENDERER_H

@@ -15,6 +15,22 @@ static uint32_t referenceLinear(uint32_t v1, uint32_t v2,
 
 int main()
 {
+    for (int size=8; size<=1024; size*=2)
+    for (int coordinate=-4097; coordinate<=4097; ++coordinate)
+    for (unsigned repeat=0; repeat<2; ++repeat)
+    for (unsigned flip=0; flip<2; ++flip)
+    {
+        int expected=coordinate;
+        if (repeat)
+        {
+            if (flip && (expected & size)) expected=-1-expected;
+            expected &= size-1;
+        }
+        else if (expected < 0) expected=0;
+        else if (expected >= size) expected=size-1;
+        if (gpu3dTextureCoord(coordinate,size,repeat,flip)!=unsigned(expected)) return 1;
+    }
+
     // Renderer domains: interpolated color <= 504, shifted S/T values
     // stay around 17 bits, and Z is 24-bit. For span <= 256 these preserve
     // the original uint32_t multiplication without overflow.

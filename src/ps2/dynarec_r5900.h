@@ -85,6 +85,7 @@ struct R5900DynarecProfile
     uint64_t activeCopyPrefixes = 0;
     uint64_t activeCounterLoops = 0, activeCounterGuest = 0;
     uint64_t activePollLoops = 0, activePollGuest = 0;
+    uint64_t activeCallWaitBlocks = 0, activeCallWaitGuest = 0;
     uint64_t activeRomPolls = 0, activeRomPollGuest = 0;
     uint64_t activeRomCopyBlocks = 0, activeRomCopyWords = 0;
     uint64_t activeRomCopyBodyBlocks = 0;
@@ -206,7 +207,7 @@ struct R5900CompiledBlock
     bool nativeUsesFlags = false;
     uint8_t nativePrefixLength = 0;
     uint32_t nativeExtraCycles = 0;
-    R5900NativeVariant nativePrefixes[4];
+    R5900NativeVariant nativePrefixes[6];
     R5900NativeVariant nativeTrace;
 
     uint32_t *hostCode = nullptr;

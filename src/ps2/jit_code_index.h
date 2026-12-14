@@ -70,6 +70,7 @@ public:
     {
         std::memset(heads, 0, sizeof(heads));
         std::memset(coverage, 0, sizeof(coverage));
+        std::memset(pagePresence, 0, sizeof(pagePresence));
         entries.clear();
     }
     void add(uint32_t guestPage, uintptr_t physicalPage,
@@ -110,6 +111,21 @@ private:
     // One bit per byte in a 64-byte region. Bucket collisions can only
     // introduce false positives, never hide a real code write.
     uint64_t coverage[SLOTS] = {};
+    // A conservative first-level page filter. Hash collisions only admit
+    // extra checks, and retirement never clears bits until the index resets.
+    static constexpr unsigned PAGE_SLOTS = 8192;
+    uint32_t pagePresence[PAGE_SLOTS / 32] = {};
+    static unsigned pageSlot(uintptr_t key, bool physical)
+    {
+        uint32_t x = static_cast<uint32_t>(physical ? key >> 12 : key);
+        x ^= physical ? 0x9e3779b9u : 0u;
+        return (x ^ (x >> 13) ^ (x >> 23)) & (PAGE_SLOTS - 1);
+    }
+    bool mayContainPage(uintptr_t key, bool physical) const
+    {
+        const unsigned bit = pageSlot(key, physical);
+        return (pagePresence[bit >> 5] & (1u << (bit & 31))) != 0;
+    }
     std::vector<Entry> entries;
     static uint64_t regionMask(uint16_t begin, uint16_t end)
     {
@@ -135,6 +151,8 @@ private:
     void insert(uintptr_t key, bool physical, uint16_t begin, uint16_t end,
         uint32_t block)
     {
+        const unsigned bit = pageSlot(key, physical);
+        pagePresence[bit >> 5] |= 1u << (bit & 31);
         while (begin < end)
         {
             const uint16_t stop = regionEnd(begin, end);
@@ -149,6 +167,7 @@ private:
     void visitKey(uintptr_t key, bool physical, uint16_t begin,
         uint16_t end, Visit visitor) const
     {
+        if (!mayContainPage(key, physical)) return;
         for (; begin < end;)
         {
             const uint16_t stop = regionEnd(begin, end);
@@ -169,6 +188,7 @@ private:
     bool query(uintptr_t key, bool physical, uint16_t begin, uint16_t end,
         Live live, uint32_t *probes) const
     {
+        if (!mayContainPage(key, physical)) return false;
         for (; begin < end;)
         {
             const uint16_t stop = regionEnd(begin, end);

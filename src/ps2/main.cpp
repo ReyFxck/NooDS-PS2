@@ -2125,6 +2125,7 @@ int main(int argc, char **argv)
         uint64_t sessionRomCopyBlocks = 0, sessionRomCopyWords = 0, sessionRomCopyBodyBlocks = 0;
         uint64_t sessionPollResumes = 0, sessionCacheWalkResumes = 0;
         uint64_t sessionFillBlocks = 0, sessionFillWords = 0, sessionFillResumes = 0;
+        uint64_t sessionCallWaitBlocks = 0, sessionCallWaitGuest = 0;
 #if NOODS_PROFILE_LEVEL >= 2
         unsigned profileHistoryRecords = 0;
 #endif
@@ -2587,6 +2588,8 @@ int main(int argc, char **argv)
                 sessionFillBlocks += jitProfile.activeFillBlocks;
                 sessionFillWords += jitProfile.activeFillWords;
                 sessionFillResumes += jitProfile.activeFillResumes;
+                sessionCallWaitBlocks += jitProfile.activeCallWaitBlocks;
+                sessionCallWaitGuest += jitProfile.activeCallWaitGuest;
                 sessionCacheWalkResumes += jitProfile.activeCacheWalkResumes;
                 sessionDirectPolls += jitProfile.activeDirectPolls;
                 sessionDirectPollGuest += jitProfile.activeDirectPollGuest;
@@ -2870,9 +2873,10 @@ int main(int argc, char **argv)
                             c ? 7u : 9u, (unsigned long long)irq.irqRequests, (unsigned long long)irq.irqEntries,
                             (unsigned long long)irq.irqStaleTasks, (unsigned long long)irq.irqModeChanges);
                     }
-                    appendReport("ARM9 session fillBlocks=%llu fillWords=%llu fillResumes=%llu\n",
+                    appendReport("ARM9 session fillBlocks=%llu fillWords=%llu fillResumes=%llu callWaitBlocks=%llu callWaitGuest=%llu\n",
                         (unsigned long long)sessionFillBlocks, (unsigned long long)sessionFillWords,
-                        (unsigned long long)sessionFillResumes);
+                        (unsigned long long)sessionFillResumes, (unsigned long long)sessionCallWaitBlocks,
+                        (unsigned long long)sessionCallWaitGuest);
                     appendReport("CPU9 noSlot=%llu smallRegionWrites=%llu CPU7 noSlot=%llu irqPrefixes=%llu\n",
                         (unsigned long long)runProfile.arm9BlockNoSlot,
                         (unsigned long long)jitProfile.activeSmallRegionWriteChecks,
@@ -2895,7 +2899,7 @@ int main(int argc, char **argv)
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu flaggedNative=%llu selectiveRetired=%llu\n"
-                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu romCopyBodyBlocks=%llu cacheWalks=%llu cacheWalkGuest=%llu pollResumes=%llu cacheWalkResumes=%llu\n"
+                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu romCopyBodyBlocks=%llu cacheWalks=%llu cacheWalkGuest=%llu pollResumes=%llu cacheWalkResumes=%llu callWaitBlocks=%llu callWaitGuest=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
@@ -2943,7 +2947,8 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeRomCopyCandidates,(unsigned long long)j.activeRomCopyMemoryRejects,
                             (unsigned long long)j.activeRomCopyBodyBlocks,
                             (unsigned long long)j.activeCacheWalks,(unsigned long long)j.activeCacheWalkGuest,
-                            (unsigned long long)j.activePollResumes,(unsigned long long)j.activeCacheWalkResumes,name,
+                            (unsigned long long)j.activePollResumes,(unsigned long long)j.activeCacheWalkResumes,
+                            (unsigned long long)j.activeCallWaitBlocks,(unsigned long long)j.activeCallWaitGuest,name,
                             ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
                             (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed,
                             (unsigned long long)j.activeMetadataColdEvictions,

@@ -8,6 +8,7 @@
 #include "arm9_rom_poll.h"
 #include "arm9_cache_loop.h"
 #include "arm9_fill_loop.h"
+#include "arm9_call_wait.h"
 #include "arm7_irq_prefix.h"
 #include "arm_pc_ops.h"
 #include "arm_extra_mem.h"
@@ -11838,13 +11839,13 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         const unsigned fit = NativeAluTrace::fitPrefix(block->nativeExtraCycles,block->nativePrefixLength,budget);
         if (fit < 2 || (fit == count && block->nativeAlu)) return 0;
         // Use the actual native prefix, not half of the mixed block
-        // unconditionally. The extra four-op tier avoids falling back
-        // to three operations when the slot fits more work.
+        // unconditionally. Fixed two-through-six tiers avoid compiling
+        // or interpreting an unnecessarily short prefix for small slots.
         const unsigned longPrefix = std::min<unsigned>(block->nativePrefixLength,
-            std::max(5u, count / 2));
-        const unsigned slot = longPrefix > 4 && fit >= longPrefix ? 3u :
-            (fit >= 4 ? 2u : (fit >= 3 ? 1u : 0u));
-        firstCount = count = slot == 3 ? longPrefix : slot + 2;
+            std::max(7u, count / 2));
+        const unsigned slot = longPrefix > 6 && fit >= longPrefix ? 5u :
+            std::min(4u, fit - 2u);
+        firstCount = count = slot == 5 ? longPrefix : slot + 2;
         variant = &block->nativePrefixes[slot];
     }
     else
@@ -12059,6 +12060,72 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             }
         }
     }
+    // A very common RAM wait loop is only three opcodes. Handle it before
+    // allocating/validating a generic JIT block or creating a write journal.
+    // Match the live pipeline and direct code page; only mapped RAM reads
+    // qualify and the usual scheduler deadline still bounds every iteration.
+    const uint32_t fastOp0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
+    const uint32_t fastOp1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
+    // The exact ANDS/BNE suffix signatures are narrow; the complete loop
+    // and both live pipeline words still have to match the same RAM page.
+    if (!thumb && ((guestPc >> 24) == 2 || (guestPc >> 24) == 3) &&
+        (((fastOp0 & 0xFF7000F0u) == 0xE15000B0u &&
+          (fastOp1 & 0xFFF00FF0u) == 0xE0100000u) ||
+         ((fastOp0 & 0xFFF00FF0u) == 0xE0100000u && fastOp1 == 0x1AFFFFFCu) ||
+         fastOp0 == 0x1AFFFFFCu))
+    {
+        Core *core = CpuBackendAccess::getCore(cpu);
+        const uint8_t *page = memory->getDirectReadPageCached(1, guestPc);
+        if (page && core && !core->isGbaMode() && !core->getSyncQuantum())
+        {
+            const unsigned entry = fastOp0 == 0x1AFFFFFCu ? 2u :
+                ((fastOp0 & 0xFFF00FF0u) == 0xE0100000u ? 1u : 0u);
+            const uint32_t basePc = guestPc - entry * 4u;
+            const uint32_t offset = basePc & 0xFFFu;
+            if ((basePc >> 12) == (guestPc >> 12) && offset <= 0xFE8u)
+            {
+                uint32_t ops[4];
+                std::memcpy(ops, page + offset, sizeof(ops));
+                if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
+                {
+                    const auto d = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
+                    if (d.valid)
+                    {
+                        uint32_t regs[16];
+                        regs[d.result] = CpuBackendAccess::readReg(cpu, d.result);
+                        regs[d.base] = CpuBackendAccess::readReg(cpu, d.base);
+                        regs[d.opcode & 15u] = CpuBackendAccess::readReg(cpu, d.opcode & 15u);
+                        uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
+                        const unsigned n = Arm9PollLoop::runFrom<true>(d, regs, flags, basePc, entry, nextPc,
+                            cycles, cycleBudget, [&](uint32_t address, uint16_t *value) {
+                                if ((address >> 24) != 2 && (address >> 24) != 3) return false;
+                                const uint8_t *data = memory->getDirectReadPageCached(1, address);
+                                if (!data) return false;
+                                std::memcpy(value, data + (address & 0xFFFu), 2);
+                                return true;
+                            });
+                        if (n)
+                        {
+                            uint32_t nextOps[2];
+                            std::memcpy(nextOps, page + (nextPc & 0xFFFu), sizeof(nextOps));
+                            if (CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
+                                    &d.result, 1, flags, nextPc, nextOps[0], nextOps[1]))
+                            {
+                                if (guestInstructions) *guestInstructions = n;
+                                DYNAREC_PROFILE(profile.activeExecutions++;
+                                    profile.activeGuestInstructions += n; profile.activeCycles += cycles;
+                                    profile.activePollLoops++; profile.activePollGuest += n;
+                                    profile.activeDirectPolls++; profile.activeDirectPollGuest += n;
+                                    if (entry) profile.activePollResumes++);
+                                return static_cast<int>(cycles);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     synchronizeMemoryMap();
     const uint32_t rejectKey = guestPc | (thumb ? 1u : 0u);
 
@@ -12791,6 +12858,55 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                                 return static_cast<int>(cycles);
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Startup mailbox wait: exact call and leaf-function signatures,
+    // with direct, aligned RAM reads only. Never skip MMIO or an event.
+    if (!thumb && cycleBudget >= 6 && (guestPc >> 24) == 2 &&
+        Arm9CallWait::candidate(fastOp0, fastOp1))
+    {
+        Core *core = CpuBackendAccess::getCore(cpu);
+        if (core && !core->isGbaMode() && !core->getSyncQuantum())
+        {
+            uint32_t lastPage = ~0u;
+            const uint8_t *page = nullptr;
+            auto read = [&](uint32_t address, uint32_t &value) {
+                if ((address >> 24) != 2 || (address & 3u)) return false;
+                if ((address >> 12) != lastPage)
+                {
+                    lastPage = address >> 12;
+                    page = memory->getDirectReadPageCached(0,address);
+                }
+                if (!page) return false;
+                std::memcpy(&value,page+(address&4095u),4);
+                return true;
+            };
+            const uint32_t lr = CpuBackendAccess::readReg(cpu,14);
+            const auto d = Arm9CallWait::decode(guestPc,fastOp0,fastOp1,lr,read);
+            if (d.valid)
+            {
+                uint32_t regs[16];
+                for (unsigned i=0;i<6;++i) regs[i]=CpuBackendAccess::readReg(cpu,i);
+                regs[14]=lr;
+                uint32_t flags=CpuBackendAccess::readCpsr(cpu),next=guestPc,cycles=0;
+                const unsigned n=Arm9CallWait::run(d,regs,flags,next,cycles,cycleBudget,read);
+                if (n)
+                {
+                    uint32_t op0,op1;
+                    const uint8_t writes[]={0,1,2,3,14};
+                    if (read(next,op0) && read(next+4u,op1) &&
+                        CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,regs,writes,5,
+                            flags,next,op0,op1))
+                    {
+                        if (guestInstructions) *guestInstructions=n;
+                        DYNAREC_PROFILE(profile.activeExecutions++;
+                            profile.activeCycles+=cycles; profile.activeGuestInstructions+=n;
+                            profile.activeCallWaitBlocks++; profile.activeCallWaitGuest+=n);
+                        return static_cast<int>(cycles);
                     }
                 }
             }

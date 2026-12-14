@@ -233,18 +233,20 @@ inline uint32_t gpu2dBlendAlpha5(uint32_t top, uint32_t lower,
 // Cache only within a single scanline with fixed blend coefficients.
 struct Gpu2DAlpha5Cache
 {
-    uint32_t keys[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
-    uint32_t values[4];
+    uint32_t keys[16];
+    uint32_t values[16];
+    uint32_t valid = 0;
     inline uint32_t blend(uint32_t top, uint32_t lower,
         const uint8_t *a, const uint8_t *b, bool &hit)
     {
         const uint32_t key = (top & 0x7FFFu) | ((lower & 0x7FFFu) << 15);
         const unsigned slot = (key ^ (key >> 5) ^ (key >> 10) ^
-            (key >> 15) ^ (key >> 20) ^ (key >> 25)) & 3u;
-        hit = keys[slot] == key;
+            (key >> 15) ^ (key >> 20) ^ (key >> 25)) & 15u;
+        hit = (valid & (1u << slot)) && keys[slot] == key;
         if (!hit)
         {
             keys[slot] = key;
+            valid |= 1u << slot;
             values[slot] = gpu2dBlendAlpha5(top, lower, a, b);
         }
         return values[slot];
@@ -442,28 +444,50 @@ inline unsigned gpu2dWriteOpaqueTextTile(uint32_t *out, const uint8_t *palette,
     return 8;
 }
 
+// Whole visible tile with all destination slots free. Index zero must
+// preserve both existing color and layer ID. No priority/window branches
+// are needed once the caller has established those invariants.
+template<unsigned Bits, typename Packed>
+inline unsigned gpu2dWriteSparseTextTile(uint32_t *out, int8_t *ids,
+    const uint8_t *palette, Packed indices, bool flip, unsigned bg)
+{
+    constexpr unsigned mask = (1u << Bits) - 1;
+    unsigned writes = 0;
+    for (int j = 0; j < 8 && indices; ++j, indices >>= Bits)
+    {
+        const unsigned index = indices & mask;
+        if (!index) continue;
+        const int x = flip ? 7 - j : j;
+        out[x] = 0x8000u | gpu2dLoad16(palette, index * 2u);
+        ids[x] = bg;
+        ++writes;
+    }
+    return writes;
+}
+
 // Small per-BG, per-scanline caches. Callers disable reuse if the GPU is
 // threaded: neither VRAM nor the palette may be assumed immutable then.
 template<class Packed>
 struct Gpu2DTextRowCache
 {
-    uint32_t keys[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
-    Packed rows[4];
+    uint32_t keys[8];
+    Packed rows[8];
+    unsigned valid = 0;
     static unsigned slot(uint32_t address)
     {
-        return ((address >> 5) ^ (address >> 6) ^ (address >> 8)) & 3u;
+        return ((address >> 5) ^ (address >> 6) ^ (address >> 8)) & 7u;
     }
     bool lookup(uint32_t address, Packed &row) const
     {
         unsigned i = slot(address);
-        if (keys[i] != address) return false;
+        if (!(valid & (1u << i)) || keys[i] != address) return false;
         row = rows[i];
         return true;
     }
     void store(uint32_t address, Packed row)
     {
         unsigned i = slot(address);
-        keys[i] = address; rows[i] = row;
+        keys[i] = address; rows[i] = row; valid |= 1u << i;
     }
 };
 

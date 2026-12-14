@@ -1664,7 +1664,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             uint32_t indexAddr = indexBase + (tile & 0x3FF) * 64 + ((tile & BIT(11)) ? (7 - (yOffset & 7)) : (yOffset & 7)) * 8;
             uint64_t indices;
             page = nullptr;
-            if (cacheRows && rowCache.lookup(indexAddr, indices))
+            const bool rowHit = cacheRows && rowCache.lookup(indexAddr, indices);
+            if (rowHit)
             {
                 GPU2D_DETAIL_INC(textDetail, rowCacheHits, 1);
             }
@@ -1688,7 +1689,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                     (static_cast<uint64_t>(core->memory.read<uint32_t>(gba, indexAddr + 4)) << 32);
             }
 
-            if (cacheRows) rowCache.store(indexAddr, indices);
+            if (cacheRows && !rowHit) rowCache.store(indexAddr, indices);
             // A zero row is entirely transparent regardless of flip/scroll.
             if (!indices)
             {
@@ -1720,6 +1721,22 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 GPU2D_DETAIL_INC(textDetail, uniformRows, paletteReads == 1);
                 GPU2D_DETAIL_INC(textDetail, opaqueRowHits, paletteReads == 0);
                 (void)paletteReads;
+                continue;
+            }
+            if ((TopOnly || FastBlend) && (freeTile || freeLowerTile) &&
+                begin == 0 && end == 8)
+            {
+                const int left = i - fineX;
+                const unsigned slot = freeLowerTile ? 1 : 0;
+                const unsigned writes = gpu2dWriteSparseTextTile<8>(
+                    layers[slot] + left, blendBits[slot] + left,
+                    pal, indices, xStep < 0, bg);
+                if (TopOnly || freeLowerTile) textCoveredPixels += writes;
+                GPU2D_DETAIL_INC(textDetail, pixelsVisited, 8);
+                GPU2D_DETAIL_INC(textDetail, writes, writes);
+                GPU2D_DETAIL_INC(textDetail, transparent, 8 - writes);
+                GPU2D_DETAIL_INC(textDetail, paletteReads, writes);
+                (void)writes;
                 continue;
             }
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
@@ -1814,7 +1831,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             uint32_t indexAddr = indexBase + (tile & 0x3FF) * 32 + ((tile & BIT(11)) ? (7 - (yOffset & 7)) : (yOffset & 7)) * 4;
             uint32_t indices;
             page = nullptr;
-            if (cacheRows && rowCache.lookup(indexAddr, indices))
+            const bool rowHit = cacheRows && rowCache.lookup(indexAddr, indices);
+            if (rowHit)
             {
                 GPU2D_DETAIL_INC(textDetail, rowCacheHits, 1);
             }
@@ -1835,7 +1853,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 indices = core->memory.read<uint32_t>(gba, indexAddr);
             }
 
-            if (cacheRows) rowCache.store(indexAddr, indices);
+            if (cacheRows && !rowHit) rowCache.store(indexAddr, indices);
             // Fast path: a zero row is entirely transparent (8 pixels).
             // Each 4bpp tile row = 8 pixels = 32 bits. Check once and skip.
             if (!indices)
@@ -1868,6 +1886,22 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 GPU2D_DETAIL_INC(textDetail, uniformRows, paletteReads == 1);
                 GPU2D_DETAIL_INC(textDetail, opaqueRowHits, paletteReads == 0);
                 (void)paletteReads;
+                continue;
+            }
+            if ((TopOnly || FastBlend) && (freeTile || freeLowerTile) &&
+                begin == 0 && end == 8)
+            {
+                const int left = i - fineX;
+                const unsigned slot = freeLowerTile ? 1 : 0;
+                const unsigned writes = gpu2dWriteSparseTextTile<4>(
+                    layers[slot] + left, blendBits[slot] + left,
+                    pal, indices, xStep < 0, bg);
+                if (TopOnly || freeLowerTile) textCoveredPixels += writes;
+                GPU2D_DETAIL_INC(textDetail, pixelsVisited, 8);
+                GPU2D_DETAIL_INC(textDetail, writes, writes);
+                GPU2D_DETAIL_INC(textDetail, transparent, 8 - writes);
+                GPU2D_DETAIL_INC(textDetail, paletteReads, writes);
+                (void)writes;
                 continue;
             }
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2

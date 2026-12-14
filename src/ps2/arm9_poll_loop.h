@@ -62,19 +62,29 @@ inline Decoded decodeSimpleAnd(uint32_t load, uint32_t alu, uint32_t branch)
     return d;
 }
 
-template<typename Read>
+template<bool Arm7 = false, typename Read>
 unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     uint32_t pc, uint32_t &nextPc, uint32_t &cycles, uint32_t budget, Read read)
 {
-    if (!d.valid || budget < 2) return 0;
+    constexpr unsigned loadCost = Arm7 ? 3u : 1u;
+    constexpr unsigned testCost = loadCost + 1u;
+    constexpr unsigned loopCost = testCost + 3u;
+    if (!d.valid || budget < loadCost) return 0;
     const uint32_t address = d.add ? r[d.base] + d.offset : r[d.base] - d.offset;
     uint16_t half;
     if (!read(address & ~1u, &half)) return 0;
-    r[d.result] = half;
+    const uint32_t raw = Arm7 && (address & 1u)
+        ? (uint32_t(half) << 24) | (half >> 8) : half;
+    r[d.result] = raw;
+    if (budget < testCost)
+    {
+        nextPc = pc + 4u;
+        cycles = loadCost;
+        return 1;
+    }
     if ((d.opcode & 0xFFF00FF0u) == 0xE0100000u)
     {
-        // Unshifted ANDS retains C/V and only replaces N/Z.
-        const uint32_t result = half & r[d.opcode & 15u];
+        const uint32_t result = raw & r[d.opcode & 15u];
         r[d.result] = result;
         cpsr = (cpsr & 0x3FFFFFFFu) | (result & 0x80000000u) |
             (!result ? 0x40000000u : 0u);
@@ -82,28 +92,37 @@ unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     else
         Ps2ArmAlu::execute(d.opcode, r, &cpsr);
     const bool taken = Ps2ArmAlu::conditionPassed(d.condition, cpsr);
-    // LDRH and ANDS take one cycle each; BNE takes three when taken,
-    // one otherwise. All inputs are invariant within this scheduler slot.
-    uint32_t iterations = taken ? budget / 5u : (budget >= 3u ? 1u : 0u);
-    // If the branch cannot fit, execute only LDRH/ANDS and resume at BNE.
-    // After complete taken iterations we can also use a two-cycle tail.
-    const bool prefix = taken ? (iterations < 64u && budget % 5u >= 2u)
-                              : (iterations == 0u);
-    if (iterations > 64) iterations = 64;
-    nextPc = prefix ? pc + 8u : (taken ? pc : pc + 12u);
-    cycles = iterations * (taken ? 5u : 3u) + (prefix ? 2u : 0u);
-    return iterations * 3u + (prefix ? 2u : 0u);
+    // Every repeated RAM read is invariant within this scheduling slot.
+    // Bound the work and retain even a load-only trailing prefix.
+    unsigned iterations = taken ? budget / loopCost :
+        (budget >= testCost + 1u ? 1u : 0u);
+    if (iterations > 256u) iterations = 256u;
+    cycles = iterations * (taken ? loopCost : testCost + 1u);
+    unsigned guest = iterations * 3u;
+    nextPc = taken ? pc : pc + 12u;
+    if (!taken && iterations) return guest;
+    if (iterations == 256u) return guest;
+    if (budget - cycles >= testCost)
+    {
+        cycles += testCost; guest += 2; nextPc = pc + 8u;
+    }
+    else if (budget - cycles >= loadCost)
+    {
+        r[d.result] = raw; // flags still belong to the previous iteration
+        cycles += loadCost; ++guest; nextPc = pc + 4u;
+    }
+    return guest;
 }
 // Resume a validated loop at ANDS or Bcc, as happens when a previous
 // scheduler slot consumed the load/test prefix. The pending flags/value
 // are architectural state, not a new RAM read. Only after a taken branch
 // may the ordinary loop helper read RAM again.
-template<typename Read>
+template<bool Arm7 = false, typename Read>
 unsigned runFrom(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     uint32_t pc, unsigned entry, uint32_t &nextPc, uint32_t &cycles,
     uint32_t budget, Read read)
 {
-    if (!entry) return run(d,r,cpsr,pc,nextPc,cycles,budget,read);
+    if (!entry) return run<Arm7>(d,r,cpsr,pc,nextPc,cycles,budget,read);
     if (!d.valid || entry > 2 || !budget) return 0;
     unsigned guest = 0;
     cycles = 0;
@@ -117,10 +136,10 @@ unsigned runFrom(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     const unsigned branchCost = taken ? 3u : 1u;
     if (budget - cycles < branchCost) return guest;
     ++guest; cycles += branchCost; nextPc = taken ? pc : pc + 12u;
-    if (taken && budget - cycles >= 2u)
+    if (taken && budget - cycles >= (Arm7 ? 3u : 1u))
     {
         uint32_t extra = 0, next = pc;
-        const unsigned n = run(d,r,cpsr,pc,next,extra,budget-cycles,read);
+        const unsigned n = run<Arm7>(d,r,cpsr,pc,next,extra,budget-cycles,read);
         if (n) { guest += n; cycles += extra; nextPc = next; }
     }
     return guest;

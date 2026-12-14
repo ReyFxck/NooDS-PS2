@@ -332,6 +332,7 @@ void Gpu3DRenderer::drawScanline1(int line)
     // Draw only polygons pre-indexed for this scanline. Two tiny bitset
     // passes preserve the original solid-then-translucent ordering without
     // heap allocation or a 4 KiB per-thread temporary index buffer.
+    PaletteCache scanlinePalette;
     for (int pass = 0; pass < 2; pass++)
     {
         const bool wantTranslucent = pass != 0;
@@ -364,7 +365,7 @@ void Gpu3DRenderer::drawScanline1(int line)
                         != wantTranslucent) continue;
                 }
 #endif
-                drawPolygon(line, i);
+                drawPolygon(line, i, scanlinePalette);
             }
         }
     }
@@ -631,6 +632,29 @@ uint32_t Gpu3DRenderer::interpolateColor(uint32_t c1, uint32_t c2, uint32_t x1, 
     return (a << 18) | (b << 12) | (g << 6) | r;
 }
 
+FORCE_INLINE uint32_t Gpu3DRenderer::readPaletteColor(_Polygon *polygon,
+    uint8_t *basePalette, unsigned index, unsigned colorIndex, unsigned alpha,
+    bool maskBit15, bool profileSampled, PaletteCache *cache)
+{
+    uint32_t color;
+    if (cache && cache->lookup(index, color))
+    {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+        if (profileSampled) detailProfile.paletteCacheHits++;
+#endif
+        return color;
+    }
+    const unsigned offset = colorIndex * 2u;
+    const uint8_t *data = ((polygon->paletteAddr & 0x3FFFu) + offset < 0x4000u)
+        ? basePalette + offset : getPalette(polygon->paletteAddr + offset);
+    if (!data) return 0;
+    uint32_t raw = gpu3dLoad16(data, 0);
+    if (maskBit15) raw &= 0x7FFFu;
+    color = rgba5ToRgba6((alpha << 15) | raw);
+    if (cache) cache->store(index, color);
+    return color;
+}
+
 uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
     uint8_t *basePalette, uint8_t sizeShiftS, bool profileSampled, PaletteCache *cache)
 {
@@ -641,80 +665,13 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
         detailProfile.textureFormat[polygon->textureFmt & 7u]++;
     }
 #endif
-    // Handle S-coordinate overflows
-    if (polygon->repeatS)
-    {
-        // Flip the S-coordinate every second repeat
-        if (polygon->flipS && (s & polygon->sizeS))
-            s = -1 - s;
+    const uint32_t us = gpu3dTextureCoord(s, polygon->sizeS, polygon->repeatS, polygon->flipS);
+    const uint32_t ut = gpu3dTextureCoord(t, polygon->sizeT, polygon->repeatT, polygon->flipT);
 
-        // Wrap the S-coordinate
-        s &= polygon->sizeS - 1;
-    }
-    else if (s < 0)
+    auto paletteColor = [&](unsigned index, unsigned colorIndex, unsigned alpha, bool maskBit15)
     {
-        // Clamp the S-coordinate on the left
-        s = 0;
-    }
-    else if (s >= polygon->sizeS)
-    {
-        // Clamp the S-coordinate on the right
-        s = polygon->sizeS - 1;
-    }
-
-    // Handle T-coordinate overflows
-    if (polygon->repeatT)
-    {
-        // Flip the T-coordinate every second repeat
-        if (polygon->flipT && (t & polygon->sizeT))
-            t = -1 - t;
-
-        // Wrap the T-coordinate
-        t &= polygon->sizeT - 1;
-    }
-    else if (t < 0)
-    {
-        // Clamp the T-coordinate on the top
-        t = 0;
-    }
-    else if (t >= polygon->sizeT)
-    {
-        // Clamp the T-coordinate on the bottom
-        t = polygon->sizeT - 1;
-    }
-
-    // Coordinates are guaranteed non-negative after the clamp/wrap logic
-    // above. Keep them unsigned so power-of-two texture addressing maps
-    // directly to shifts/masks on the R5900 instead of signed / and % paths.
-    const uint32_t us = static_cast<uint32_t>(s);
-    const uint32_t ut = static_cast<uint32_t>(t);
-
-    // Decode the palette value only once per index on a synchronous
-    // scanline. The key includes the alpha bits for indexed alpha formats.
-    auto paletteColor = [&](unsigned index, unsigned colorIndex, unsigned alpha, bool maskBit15) -> uint32_t
-    {
-        const unsigned slot = (index ^ (index >> 4)) & 15u;
-        if (cache && (cache->valid & (1u << slot)) &&
-            (cache->entries[slot] >> 24) == index)
-        {
-#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-            if (profileSampled) detailProfile.paletteCacheHits++;
-#endif
-            return cache->entries[slot] & 0xFFFFFFu;
-        }
-        const unsigned offset = colorIndex * 2u;
-        const uint8_t *data = ((polygon->paletteAddr & 0x3FFFu) + offset < 0x4000u)
-            ? basePalette + offset : getPalette(polygon->paletteAddr + offset);
-        if (!data) return 0;
-        uint32_t raw = gpu3dLoad16(data, 0);
-        if (maskBit15) raw &= 0x7FFFu;
-        const uint32_t color = rgba5ToRgba6((alpha << 15) | raw);
-        if (cache)
-        {
-            cache->entries[slot] = color | (index << 24);
-            cache->valid |= 1u << slot;
-        }
-        return color;
+        return readPaletteColor(polygon, basePalette, index, colorIndex, alpha,
+            maskBit15, profileSampled, cache);
     };
 
     // Decode a texel
@@ -916,7 +873,7 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
     }
 }
 
-void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
+void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &paletteCache)
 {
     _Polygon *polygon = &core->gpu3D.getPolygons()[polygonIndex];
 #ifdef NOODS_PS2_PORTABLE_TEST
@@ -1374,8 +1331,8 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
     // RGB/ST only use linear interpolation for equal W. Avoid constructing
     // five quotient/remainder steppers that perspective polygons never use.
     const uint32_t attributeSpan = linearFill ? fillSpan : 0;
-    const uint32_t textureSpan = fastRasterizer && !polygon->textureFmt
-        ? 0 : attributeSpan;
+    const uint32_t textureSpan = fastRasterizer &&
+        (!polygon->textureFmt || (s1 == s2 && t1 == t2)) ? 0 : attributeSpan;
     Gpu3DLinearStepper linearR(r1, r2, attributeSpan);
     Gpu3DLinearStepper linearG(g1, g2, attributeSpan);
     Gpu3DLinearStepper linearB(b1, b2, attributeSpan);
@@ -1431,7 +1388,18 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
     bool texelValid = false;
     int lastS = 0, lastT = 0;
     uint32_t lastTexel = 0;
-    PaletteCache paletteCache;
+    if (reuseTexel && basePalette)
+        paletteCache.begin(polygon->paletteAddr, polygon->textureFmt);
+    // Hoist VRAM slot selection for 8-bit textures entirely within one bank.
+    // Cross-bank, unmapped, threaded and reference draws stay generic.
+    const uint32_t textureBytes = uint32_t(polygon->sizeS) * polygon->sizeT;
+    const uint8_t *indexedTexture = reuseTexel && polygon->textureFmt == 4 &&
+        basePalette && polygon->sizeS >= 8 && polygon->sizeT >= 8 &&
+        polygon->sizeS <= 1024 && polygon->sizeT <= 1024 &&
+        (1u << textureSizeShiftS) == polygon->sizeS &&
+        !(polygon->sizeT & (polygon->sizeT - 1u)) &&
+        textureBytes <= 0x20000u - (polygon->textureAddr & 0x1FFFFu)
+        ? getTexture(polygon->textureAddr) : nullptr;
     auto sampleTexture = [&](int s, int t)
     {
         if (reuseTexel && texelValid && s == lastS && t == lastT)
@@ -1441,8 +1409,26 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
 #endif
             return lastTexel;
         }
-        uint32_t value = readTexture(polygon, s, t, basePalette,
-            textureSizeShiftS, profileSampled, reuseTexel ? &paletteCache : nullptr);
+        uint32_t value;
+        if (indexedTexture)
+        {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+            if (profileSampled)
+            {
+                detailProfile.textureSamples++;
+                detailProfile.textureFormat[4]++;
+            }
+#endif
+            const unsigned us = gpu3dTextureCoord(s, polygon->sizeS, polygon->repeatS, polygon->flipS);
+            const unsigned ut = gpu3dTextureCoord(t, polygon->sizeT, polygon->repeatT, polygon->flipT);
+            const unsigned index = indexedTexture[(ut << textureSizeShiftS) + us];
+            value = !index && polygon->transparent0 ? 0 :
+                readPaletteColor(polygon, basePalette, index, index, 31, false,
+                    profileSampled, &paletteCache);
+        }
+        else
+            value = readTexture(polygon, s, t, basePalette,
+                textureSizeShiftS, profileSampled, reuseTexel ? &paletteCache : nullptr);
         if (reuseTexel)
         {
             texelValid = true; lastS = s; lastT = t; lastTexel = value;
@@ -1456,6 +1442,8 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
     const bool reuseShade = flatColor && reuseTexel;
     bool shadeValid = false;
     uint32_t lastShadeTexel = 0, lastShade = 0;
+    uint32_t shadeKeys[16], shadeValues[16];
+    unsigned shadeMask = 0;
 
     // Draw a line segment
     for (uint32_t x = beginX; x < endX; x++)
@@ -1649,9 +1637,19 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
                     static_cast<uint32_t>(t2 + 0xFFFF))) - 0xFFFF;
             texel = sampleTexture(s >> 4, t >> 4);
 #endif
+            const unsigned shadeSlot = (texel ^ (texel >> 6) ^ (texel >> 12) ^ (texel >> 18)) & 15u;
             if (reuseShade && shadeValid && lastShadeTexel == texel)
             {
                 color = lastShade;
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+                if (profileSampled) detailProfile.shadeCacheHits++;
+#endif
+            }
+            else if (reuseShade && (shadeMask & (1u << shadeSlot)) &&
+                shadeKeys[shadeSlot] == texel)
+            {
+                color = shadeValues[shadeSlot];
+                shadeValid = true; lastShadeTexel = texel; lastShade = color;
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
                 if (profileSampled) detailProfile.shadeCacheHits++;
 #endif
@@ -1721,6 +1719,9 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
                 shadeValid = true;
                 lastShadeTexel = texel;
                 lastShade = color;
+                shadeKeys[shadeSlot] = texel;
+                shadeValues[shadeSlot] = color;
+                shadeMask |= 1u << shadeSlot;
             }
             }
         }

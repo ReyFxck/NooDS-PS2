@@ -1,6 +1,20 @@
 #ifndef GPU_3D_MATH_H
 #define GPU_3D_MATH_H
 
+// DS texture dimensions are powers of two. Preserve negative coordinates
+// and mirrored repeat exactly, including the negative repeat periods.
+inline unsigned gpu3dTextureCoord(int coordinate, unsigned size, bool repeat, bool flip)
+{
+    if (repeat)
+    {
+        unsigned value = static_cast<unsigned>(coordinate);
+        if (flip && (value & size)) value = ~value;
+        return value & (size - 1u);
+    }
+    return coordinate < 0 ? 0u : (static_cast<unsigned>(coordinate) >= size
+        ? size - 1u : static_cast<unsigned>(coordinate));
+}
+
 #include <cstdint>
 
 class Gpu3DLinearStepper
