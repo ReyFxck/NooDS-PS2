@@ -2602,7 +2602,7 @@ int main(int argc, char **argv)
                 // latest-window snapshot without doing file I/O every frame.
                 if (frameNo == 60 || (frameNo % 300) == 0)
                 {
-                    char report[6144];
+                    static char report[10240];
 #ifdef NOODS_VU1
                     const auto vu = VU1G3D::stats();
 #else
@@ -2645,7 +2645,41 @@ int main(int argc, char **argv)
                         (unsigned long)windowHits, (unsigned long)windowMisses,
                         (unsigned long)windowSeeks, (unsigned long long)windowReadBytes,
                         ticksToMs(romIo.maxReadTicks), (unsigned long long)romIo.shortReads);
+                    // Guest stdout is often absent on ARMSX2. Persist
+                    // sampled phase estimates (ms/frame) and hot interpreted
+                    // instructions so a slow scene can be attributed.
+                    for (unsigned engine = 0; engine < 2; ++engine)
+                    {
+                        const auto &g = core->gpu2D[engine].getProfile();
+                        auto phaseMs = [&](Gpu2DProfilePhase phase) {
+                            return g.phaseSamples[phase] ?
+                                ticksToMs(g.phaseTicks[phase]) /
+                                static_cast<double>(g.phaseSamples[phase]) *
+                                static_cast<double>(g.phaseCount[phase]) / profFrameDiv : 0.0;
+                        };
+                        appendReport("GPU2D_%c clearMs=%.2f objMs=%.2f textMs=%.2f affineMs=%.2f extendedMs=%.2f largeMs=%.2f composeMs=%.2f outputMs=%.2f brightnessMs=%.2f disp=%08lX blend=%04X\n",
+                            engine ? 'B' : 'A',
+                            phaseMs(GPU2D_PROFILE_CLEAR), phaseMs(GPU2D_PROFILE_OBJECTS),
+                            phaseMs(GPU2D_PROFILE_TEXT), phaseMs(GPU2D_PROFILE_AFFINE),
+                            phaseMs(GPU2D_PROFILE_EXTENDED), phaseMs(GPU2D_PROFILE_LARGE),
+                            phaseMs(GPU2D_PROFILE_COMPOSE), phaseMs(GPU2D_PROFILE_OUTPUT),
+                            phaseMs(GPU2D_PROFILE_BRIGHTNESS),
+                            (unsigned long)core->gpu2D[engine].readDispCnt(),
+                            (unsigned)core->gpu2D[engine].readBldCnt());
+                    }
 #if NOODS_PROFILE_LEVEL >= 2
+                    for (unsigned cpu = 0; cpu < 2; ++cpu)
+                    {
+                        InterpreterHotPc hot[4] = {};
+                        collectTopHotPc(cpu ? arm7Profile : arm9Profile, hot, 4);
+                        for (const auto &entry : hot)
+                            if (entry.samples)
+                                appendReport("CPU%u interpreted pc=%08lX op=%08lX/%08lX cpsr=%08lX samples=%lu nextEventCycles=%lu\n",
+                                    cpu ? 7u : 9u, (unsigned long)entry.pc,
+                                    (unsigned long)entry.opcode, (unsigned long)entry.nextOpcode,
+                                    (unsigned long)entry.cpsr, (unsigned long)entry.samples,
+                                    (unsigned long)entry.nextEventCycles);
+                    }
                     for (int rank = 0; rank < 6; ++rank)
                     {
                         const auto &slow = rank < 3 ? profSessionSlowFrames[rank] : profSlowFrames[rank - 3];

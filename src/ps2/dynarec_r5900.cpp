@@ -176,7 +176,10 @@ void DynarecR5900::beginFrame()
     // its own allowance so ARM9 scene loads cannot starve it.
     const uint64_t ticks = static_cast<uint64_t>(CLOCKS_PER_SEC) *
         (targetCpuId ? 6u : 12u) / 1000u;
-    compileThrottle.beginFrame(targetCpuId ? 16u : 24u,
+    // ARM9 was hitting the count quota thousands of times while cold
+    // compilation remained well below its time allowance. Admit more hot
+    // entries without relaxing the existing 12 ms hard work budget.
+    compileThrottle.beginFrame(targetCpuId ? 16u : 32u,
         std::max<uint64_t>(1, ticks));
 }
 

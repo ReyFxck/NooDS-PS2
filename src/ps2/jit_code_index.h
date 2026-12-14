@@ -53,9 +53,9 @@ private:
     bool overflow = false;
 };
 
-// Exact byte intervals per guest page and physical backing-page pointer.
-// Aliases share the physical key. Unrelated pages cannot make the entire
-// code cache a candidate, even once thousands of blocks have been emitted.
+// Exact byte intervals indexed by 64-byte regions of each guest or backing
+// page. Stores to a data-only byte can reject in constant time; stores near
+// code inspect only local intervals, not every compiled block on that page.
 class JitCodePageIndex
 {
 public:
@@ -80,44 +80,46 @@ public:
         return query(guestPage, false, begin, end, live, probes) ||
             (physicalPage && query(physicalPage, true, begin, end, live, probes));
     }
-    // Visit every overlapping entry, not just the first one. The visitor
-    // can retire metadata immediately; physical+guest duplicates are safe.
+    // A block crossing regions (or reached through both aliases) may be
+    // visited more than once. Retirement is intentionally idempotent.
     template<class Visit>
     void visit(uint32_t guestPage, uintptr_t physicalPage, uint16_t begin,
         uint16_t end, Visit visitor) const
     {
         if (begin >= end || end > 4096) return;
-        visitKey(guestPage,false,begin,end,visitor);
-        if (physicalPage) visitKey(physicalPage,true,begin,end,visitor);
+        visitKey(guestPage, false, begin, end, visitor);
+        if (physicalPage) visitKey(physicalPage, true, begin, end, visitor);
     }
 private:
-    static constexpr size_t SLOTS = 2048;
+    static constexpr size_t SLOTS = 4096;
     struct Entry
     {
         uintptr_t key;
-        uint32_t block;
-        uint32_t next;
+        uint32_t block, next;
         uint16_t begin, end;
         bool physical;
     };
     uint32_t heads[SLOTS] = {};
-    // Each bit covers 64 bytes. This is an over-approximation of all
-    // entries in a hash bucket, including retired blocks and collisions.
-    // A negative test is exact; positives still use full alias + byte checks.
+    // One bit per byte in a 64-byte region. Bucket collisions can only
+    // introduce false positives, never hide a real code write.
     uint64_t coverage[SLOTS] = {};
+    std::vector<Entry> entries;
     static uint64_t regionMask(uint16_t begin, uint16_t end)
     {
-        return (~uint64_t(0) << (begin >> 6)) &
-            (~uint64_t(0) >> (63u - ((end - 1u) >> 6)));
+        return (~uint64_t(0) << (begin & 63u)) &
+            (~uint64_t(0) >> (63u - ((end - 1u) & 63u)));
     }
-    std::vector<Entry> entries;
-    static size_t slot(uintptr_t key, bool physical)
+    static uint16_t regionEnd(uint16_t begin, uint16_t end)
     {
-        // Physical keys are full pointers, not rounded addresses. Some
-        // backing arrays are only 16-byte aligned. Mix page numbering for
-        // the hash while retaining the exact pointer for equality.
+        const uint16_t boundary = static_cast<uint16_t>((begin | 63u) + 1u);
+        return end < boundary ? end : boundary;
+    }
+    static size_t slot(uintptr_t key, bool physical, uint16_t begin)
+    {
+        // Retain exact pointers (which need not be page aligned) for equality.
         uint32_t x = static_cast<uint32_t>(physical ? (key >> 12) : key);
         x ^= physical ? 0x9e3779b9u : 0u;
+        x ^= (begin >> 6) * 0x85ebca6bu;
         x ^= x >> 16;
         x *= 0x7feb352du;
         x ^= x >> 15;
@@ -126,39 +128,55 @@ private:
     void insert(uintptr_t key, bool physical, uint16_t begin, uint16_t end,
         uint32_t block)
     {
-        size_t h = slot(key, physical);
-        coverage[h] |= regionMask(begin, end);
-        entries.push_back({key, block, heads[h], begin, end, physical});
-        heads[h] = static_cast<uint32_t>(entries.size());
+        while (begin < end)
+        {
+            const uint16_t stop = regionEnd(begin, end);
+            const size_t h = slot(key, physical, begin);
+            coverage[h] |= regionMask(begin, stop);
+            entries.push_back({key, block, heads[h], begin, stop, physical});
+            heads[h] = static_cast<uint32_t>(entries.size());
+            begin = stop;
+        }
     }
     template<class Visit>
     void visitKey(uintptr_t key, bool physical, uint16_t begin,
         uint16_t end, Visit visitor) const
     {
-        const size_t h = slot(key, physical);
-        if (!(coverage[h] & regionMask(begin, end))) return;
-        for (uint32_t link=heads[h];link;)
+        for (; begin < end;)
         {
-            const Entry &e=entries[link-1];
-            if(e.key==key && e.physical==physical && begin<e.end && end>e.begin)
-                visitor(e.block);
-            link=e.next;
+            const uint16_t stop = regionEnd(begin, end);
+            const size_t h = slot(key, physical, begin);
+            if (coverage[h] & regionMask(begin, stop))
+                for (uint32_t link = heads[h]; link;)
+                {
+                    const Entry &e = entries[link - 1];
+                    if (e.key == key && e.physical == physical &&
+                        begin < e.end && stop > e.begin)
+                        visitor(e.block);
+                    link = e.next;
+                }
+            begin = stop;
         }
     }
     template<class Live>
     bool query(uintptr_t key, bool physical, uint16_t begin, uint16_t end,
         Live live, uint32_t *probes) const
     {
-        const size_t h = slot(key, physical);
-        if (!(coverage[h] & regionMask(begin, end))) return false;
-        for (uint32_t link = heads[h]; link; )
+        for (; begin < end;)
         {
-            const Entry &e = entries[link - 1];
-            if (probes) ++*probes;
-            if (e.key == key && e.physical == physical &&
-                begin < e.end && end > e.begin && live(e.block))
-                return true;
-            link = e.next;
+            const uint16_t stop = regionEnd(begin, end);
+            const size_t h = slot(key, physical, begin);
+            if (coverage[h] & regionMask(begin, stop))
+                for (uint32_t link = heads[h]; link;)
+                {
+                    const Entry &e = entries[link - 1];
+                    if (probes) ++*probes;
+                    if (e.key == key && e.physical == physical &&
+                        begin < e.end && stop > e.begin && live(e.block))
+                        return true;
+                    link = e.next;
+                }
+            begin = stop;
         }
         return false;
     }

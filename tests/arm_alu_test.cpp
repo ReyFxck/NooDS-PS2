@@ -277,6 +277,24 @@ int main()
         assert(index.overlaps(13, 0, 63, 64, live));
         index.clear();
         assert(!index.overlaps(13, 0x1010, 12, 16, live));
+        // Dense code page with data-only holes: avoid walking the entire
+        // page on every store, even if it is adjacent to compiled code.
+        for (unsigned i = 0; i < 128; ++i)
+            index.add(13, 0x1010, i * 32, i * 32 + 16, i + 2);
+        probes = 0;
+        for (unsigned i = 0; i < 128; ++i)
+            assert(!index.overlaps(13, 0x1010, i * 32 + 16, i * 32 + 20, live, &probes));
+        assert(probes < 128);
+        for (unsigned i = 0; i < 128; ++i)
+            assert(index.overlaps(99, 0x1010, i * 32, i * 32 + 1, live));
+        index.clear();
+        index.add(13, 0x1010, 62, 130, 5);
+        bool visited = false;
+        index.visit(99, 0x1010, 63, 129, [&](uint32_t id) {
+            assert(id == 5); visited = true;
+        });
+        assert(visited);
+        index.clear();
         struct Region { uint32_t guest; uintptr_t physical; uint16_t begin, end; };
         std::vector<Region> regions;
         for (uint32_t i = 0; i < 2000; ++i) {
