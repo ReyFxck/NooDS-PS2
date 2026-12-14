@@ -85,6 +85,7 @@ struct CoreRunProfile
     uint64_t arm9BlockChainedExecutions = 0;
     uint64_t arm9BlockFilterDrops = 0;
     uint64_t arm9BlockBudgetSkips = 0;
+    uint64_t arm9BlockNoSlot = 0;
     uint64_t arm9AutoHotPromotions = 0;
     uint64_t arm9BlockFilterCollisions = 0;
     uint64_t arm9HotSampleCollisions = 0;
@@ -94,6 +95,7 @@ struct CoreRunProfile
     uint64_t arm7BlockChainedExecutions = 0;
     uint64_t arm7BlockFilterDrops = 0;
     uint64_t arm7BlockBudgetSkips = 0;
+    uint64_t arm7BlockNoSlot = 0;
     uint64_t arm7AutoHotPromotions = 0;
     uint64_t arm7BlockFilterCollisions = 0;
     uint64_t arm7HotSampleCollisions = 0;
@@ -147,10 +149,11 @@ class Core
         // FRAME_DEFER retains the hot PC and pauses it until the next frame.
         using Arm9BlockRunner =
             int (*)(void*, Interpreter&, uint32_t, uint32_t*);
-        void setArm9BlockRunner(void *context, Arm9BlockRunner runner)
+        void setArm9BlockRunner(void *context, Arm9BlockRunner runner, uint8_t minimumCycles = 1)
         {
             arm9BlockRunnerContext = context;
             arm9BlockRunner = runner;
+            arm9RunnerMinimum = minimumCycles ? minimumCycles : 1;
         }
 
         // Add architecture-neutral hot block entry PCs. The scheduler checks
@@ -161,10 +164,11 @@ class Core
                              const uint8_t *iterCycles = nullptr);
 
         using Arm7BlockRunner = Arm9BlockRunner;
-        void setArm7BlockRunner(void *context, Arm7BlockRunner runner)
+        void setArm7BlockRunner(void *context, Arm7BlockRunner runner, uint8_t minimumCycles = 1)
         {
             arm7BlockRunnerContext = context;
             arm7BlockRunner = runner;
+            arm7RunnerMinimum = minimumCycles ? minimumCycles : 1;
         }
         void addArm7BlockHotPcs(const uint32_t *pcs, size_t count);
 
@@ -239,6 +243,7 @@ class Core
         CoreRunProfile runProfile;
         void *arm9BlockRunnerContext = nullptr;
         Arm9BlockRunner arm9BlockRunner = nullptr;
+        uint8_t arm9RunnerMinimum = 1;
         uint32_t syncQuantum = NOODS_SYNC_QUANTUM_DEFAULT;
 
         static constexpr size_t ARM9_BLOCK_FILTER_SLOTS = 2048;
@@ -296,12 +301,14 @@ class Core
 
         void *arm7BlockRunnerContext = nullptr;
         Arm7BlockRunner arm7BlockRunner = nullptr;
+        uint8_t arm7RunnerMinimum = 1;
         static constexpr size_t ARM7_BLOCK_FILTER_SLOTS = 1024;
         uint32_t arm7BlockHotPc[ARM7_BLOCK_FILTER_SLOTS] = {};
         bool arm7BlockQuotaPaused = false;
         uint8_t arm7BlockFrameDeferred[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockHotFailures[ARM7_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm7BlockMinCycles[ARM7_BLOCK_FILTER_SLOTS] = {};
+        unsigned arm7BudgetRefreshSlot = 0;
         uint16_t arm7BlockHotCount = 0;
 
         static constexpr size_t ARM7_HOT_SAMPLE_SLOTS = 2048;

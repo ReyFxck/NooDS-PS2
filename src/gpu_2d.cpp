@@ -704,25 +704,16 @@ void Gpu2D::drawScanline(int line)
                 // no window rejection and no brightness mode. Only two
                 // actions are possible. RGB5 values index the term tables
                 // directly and repeated tile colors reuse the last result.
-                uint32_t lastTop = 0, lastLower = 0, lastBlend = 0;
-                bool alphaPairValid = false;
+                Gpu2DAlpha5Cache alphaCache;
                 uint32_t last3D = 0, last3DLower = 0, last3DBlend = 0;
                 bool alpha3DPairValid = false;
                 auto blend5Cached = [&](uint32_t top, uint32_t lower) -> uint32_t
                 {
-                    top &= 0x7FFFu;
-                    lower &= 0x7FFFu;
+                    bool hit;
                     GPU2D_DETAIL_INC(composeDetail, alpha5Pixels, 1);
-                    if (alphaPairValid && top == lastTop && lower == lastLower)
-                    {
-                        GPU2D_DETAIL_INC(composeDetail, alphaPairHits, 1);
-                    }
-                    else
-                    {
-                        lastBlend = gpu2dBlendAlpha5(top, lower, alphaMulA, alphaMulB);
-                        lastTop = top; lastLower = lower; alphaPairValid = true;
-                    }
-                    return lastBlend;
+                    const uint32_t color = alphaCache.blend(top, lower, alphaMulA, alphaMulB, hit);
+                    GPU2D_DETAIL_INC(composeDetail, alphaPairHits, hit);
+                    return color;
                 };
                 if (!has3D && effectsUnmasked && mode == 1)
                 {
@@ -1621,8 +1612,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
     if (bgCnt[bg] & BIT(7)) // 8-bit
     {
         GPU2D_DETAIL_INC(textDetail, mode8, 1);
-        uint32_t lastRowAddress = 0xFFFFFFFFu;
-        uint64_t lastRow = 0;
+        Gpu2DTextRowCache<uint64_t> rowCache;
+        Gpu2DOpaqueTextCache<8, uint64_t> opaqueCache;
         for (int tileIndex = 0; tileIndex < tileCount; tileIndex++)
         {
             GPU2D_DETAIL_INC(textDetail, tiles, 1);
@@ -1673,9 +1664,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             uint32_t indexAddr = indexBase + (tile & 0x3FF) * 64 + ((tile & BIT(11)) ? (7 - (yOffset & 7)) : (yOffset & 7)) * 8;
             uint64_t indices;
             page = nullptr;
-            if (cacheRows && indexAddr == lastRowAddress)
+            if (cacheRows && rowCache.lookup(indexAddr, indices))
             {
-                indices = lastRow;
                 GPU2D_DETAIL_INC(textDetail, rowCacheHits, 1);
             }
             else if (indexPageCache.lookup(indexAddr, page))
@@ -1698,7 +1688,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                     (static_cast<uint64_t>(core->memory.read<uint32_t>(gba, indexAddr + 4)) << 32);
             }
 
-            lastRowAddress = indexAddr; lastRow = indices;
+            if (cacheRows) rowCache.store(indexAddr, indices);
             // A zero row is entirely transparent regardless of flip/scroll.
             if (!indices)
             {
@@ -1718,8 +1708,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             {
                 const int left = i - fineX;
                 const unsigned slot = freeLowerTile ? 1 : 0;
-                const unsigned paletteReads = gpu2dWriteOpaqueTextTile<8>(
-                    layers[slot] + left, pal, indices, xStep < 0);
+                const unsigned paletteReads = opaqueCache.write(
+                    layers[slot] + left, pal, indices, xStep < 0, cacheRows);
                 const uint64_t ids = 0x0101010101010101ull * bg;
                 std::memcpy(blendBits[slot] + left, &ids, sizeof(ids));
                 if (TopOnly || freeLowerTile)
@@ -1728,6 +1718,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 GPU2D_DETAIL_INC(textDetail, writes, 8);
                 GPU2D_DETAIL_INC(textDetail, paletteReads, paletteReads);
                 GPU2D_DETAIL_INC(textDetail, uniformRows, paletteReads == 1);
+                GPU2D_DETAIL_INC(textDetail, opaqueRowHits, paletteReads == 0);
                 (void)paletteReads;
                 continue;
             }
@@ -1773,8 +1764,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
     else // 4-bit
     {
         GPU2D_DETAIL_INC(textDetail, mode4, 1);
-        uint32_t lastRowAddress = 0xFFFFFFFFu;
-        uint32_t lastRow = 0;
+        Gpu2DTextRowCache<uint32_t> rowCache;
+        Gpu2DOpaqueTextCache<4, uint32_t> opaqueCache;
         for (int tileIndex = 0; tileIndex < tileCount; tileIndex++)
         {
             GPU2D_DETAIL_INC(textDetail, tiles, 1);
@@ -1823,9 +1814,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             uint32_t indexAddr = indexBase + (tile & 0x3FF) * 32 + ((tile & BIT(11)) ? (7 - (yOffset & 7)) : (yOffset & 7)) * 4;
             uint32_t indices;
             page = nullptr;
-            if (cacheRows && indexAddr == lastRowAddress)
+            if (cacheRows && rowCache.lookup(indexAddr, indices))
             {
-                indices = lastRow;
                 GPU2D_DETAIL_INC(textDetail, rowCacheHits, 1);
             }
             else if (indexPageCache.lookup(indexAddr, page))
@@ -1845,7 +1835,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 indices = core->memory.read<uint32_t>(gba, indexAddr);
             }
 
-            lastRowAddress = indexAddr; lastRow = indices;
+            if (cacheRows) rowCache.store(indexAddr, indices);
             // Fast path: a zero row is entirely transparent (8 pixels).
             // Each 4bpp tile row = 8 pixels = 32 bits. Check once and skip.
             if (!indices)
@@ -1866,8 +1856,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             {
                 const int left = i - fineX;
                 const unsigned slot = freeLowerTile ? 1 : 0;
-                const unsigned paletteReads = gpu2dWriteOpaqueTextTile<4>(
-                    layers[slot] + left, pal, indices, xStep < 0);
+                const unsigned paletteReads = opaqueCache.write(
+                    layers[slot] + left, pal, indices, xStep < 0, cacheRows);
                 const uint64_t ids = 0x0101010101010101ull * bg;
                 std::memcpy(blendBits[slot] + left, &ids, sizeof(ids));
                 if (TopOnly || freeLowerTile)
@@ -1876,6 +1866,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 GPU2D_DETAIL_INC(textDetail, writes, 8);
                 GPU2D_DETAIL_INC(textDetail, paletteReads, paletteReads);
                 GPU2D_DETAIL_INC(textDetail, uniformRows, paletteReads == 1);
+                GPU2D_DETAIL_INC(textDetail, opaqueRowHits, paletteReads == 0);
                 (void)paletteReads;
                 continue;
             }

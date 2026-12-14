@@ -234,14 +234,18 @@ class Memory
         // 2 KiB mirrored palette/OAM, not ordinary 4 KiB pages. Only use
         // this for an already aligned access; never cache the returned
         // pointer as a sparse-page base or run MMIO side effects here.
-        FORCE_INLINE uint8_t *getArm9SmallRegion(uint32_t address, unsigned size)
+        FORCE_INLINE uint8_t *getArm9SmallRegion(uint32_t address, unsigned size, bool write = false)
         {
             if ((size != 1 && size != 2 && size != 4) ||
                 (address & (size - 1)) || (address & 0x7FFu) + size > 0x800u) return nullptr;
             switch (address & 0xFF000000u)
             {
-                case 0x05000000u: return palette + (address & 0x7FFu);
-                case 0x07000000u: return oam + (address & 0x7FFu);
+                case 0x05000000u:
+                case 0x07000000u:
+                    // CP15 can relocate TCM over either region, including
+                    // write-only load mode. The active map takes priority.
+                    if ((write ? writeMap9 : readMap9).get(address)) return nullptr;
+                    return ((address >> 24) == 5 ? palette : oam) + (address & 0x7FFu);
                 default: return nullptr;
             }
         }
@@ -588,7 +592,8 @@ template <typename T> FORCE_INLINE T Memory::read(bool cpu, uint32_t address)
     // ARM7 GBA mappings differ. Restrict the shortcut to ARM9 DS card
     // registers: both aligned word reads have exact handlers, and data
     // reads still consume a word and trigger their usual DMA/IRQ behavior.
-    if (!cpu && sizeof(T) == 4 && (address == 0x040001A4u || address == 0x04100010u))
+    if (!cpu && sizeof(T) == 4 && (address == 0x040001A4u || address == 0x04100010u) &&
+        !readMap9.get(address))
     {
 #ifdef NOODS_PROFILE
         profileAccess(cpu, rawAddress, sizeof(T), false, false, false);
@@ -604,12 +609,7 @@ template <typename T> FORCE_INLINE T Memory::read(bool cpu, uint32_t address)
     // semantics, but handle these two side-effect-free regions inline.
     if (cpu == 0)
     {
-        uint8_t *special = nullptr;
-        switch (address & 0xFF000000u)
-        {
-            case 0x05000000u: special = &palette[address & 0x7FFu]; break;
-            case 0x07000000u: special = &oam[address & 0x7FFu];     break;
-        }
+        uint8_t *special = getArm9SmallRegion(address, sizeof(T));
 
         if (special)
         {
@@ -687,12 +687,7 @@ template <typename T> FORCE_INLINE void Memory::write(bool cpu, uint32_t address
     // effects in this core; writeFallback() simply writes the mirrored bytes.
     if (cpu == 0)
     {
-        uint8_t *special = nullptr;
-        switch (address & 0xFF000000u)
-        {
-            case 0x05000000u: special = &palette[address & 0x7FFu]; break;
-            case 0x07000000u: special = &oam[address & 0x7FFu];     break;
-        }
+        uint8_t *special = getArm9SmallRegion(address, sizeof(T), true);
 
         if (special)
         {

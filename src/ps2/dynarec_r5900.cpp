@@ -8,6 +8,7 @@
 #include "arm9_rom_poll.h"
 #include "arm9_cache_loop.h"
 #include "arm9_fill_loop.h"
+#include "arm7_irq_prefix.h"
 #include "arm_pc_ops.h"
 #include "arm_extra_mem.h"
 #include "arm_system_ops.h"
@@ -449,7 +450,14 @@ bool DynarecR5900::writeOverlapsCompiledCode(uint32_t address, uint8_t size)
     {
         const uint32_t count = std::min<uint32_t>(4096 - (address & 0xFFFu), remaining);
         auto *page = memory->getDirectWritePageCached(targetCpuId != 0, address);
-        if (writeRangeOverlapsCode(address, count, page))
+        // Palette/OAM are mirrored 2 KiB arrays, not executable sparse
+        // pages. Only exempt the very same direct small-region write that
+        // generated stores/rollback use; unknown mappings still fail closed.
+        if (!page && !targetCpuId && memory->getArm9SmallRegion(address, count, true))
+        {
+            DYNAREC_PROFILE(profile.activeSmallRegionWriteChecks++);
+        }
+        else if (writeRangeOverlapsCode(address, count, page))
             return true;
         address += count;
         remaining -= count;
@@ -1025,7 +1033,7 @@ bool writeDirectArm9Halfword(void *context, uint32_t address, uint16_t value)
     if (!memory || (address & 1u) || offset == 0xFFFu || state->writeCount >= 16)
         return false;
 
-    uint8_t *data = !state->cpuId ? memory->getArm9SmallRegion(address, 2) : nullptr;
+    uint8_t *data = !state->cpuId ? memory->getArm9SmallRegion(address, 2, true) : nullptr;
     if (!data)
     {
         uint8_t *page = getArm9CachedWritePage(state, address);
@@ -1054,7 +1062,7 @@ void restoreArmMemoryWrites(ArmAluState *state)
         const ArmMemoryWrite &write = state->writes[i - 1];
         uint32_t offset = write.address & 0xFFFu;
         if (!write.size || offset + write.size > 0x1000u) continue;
-        uint8_t *data = !state->cpuId ? state->memory->getArm9SmallRegion(write.address, write.size) : nullptr;
+        uint8_t *data = !state->cpuId ? state->memory->getArm9SmallRegion(write.address, write.size, true) : nullptr;
         if (!data)
         {
             uint8_t *page = state->memory->getDirectWritePageCached(state->cpuId != 0, write.address);
@@ -1308,7 +1316,7 @@ bool writeDirectArm9Byte(void *context, uint32_t address, uint8_t value)
     if (!memory || state->writeCount >= 16)
         return false;
     uint32_t offset = address & 0xFFFu;
-    uint8_t *data = !state->cpuId ? memory->getArm9SmallRegion(address, 1) : nullptr;
+    uint8_t *data = !state->cpuId ? memory->getArm9SmallRegion(address, 1, true) : nullptr;
     if (!data)
     {
         uint8_t *page = getArm9CachedWritePage(state, address);
@@ -1352,7 +1360,7 @@ bool writeDirectArm9Word(void *context, uint32_t address, uint32_t value)
         state->writeCount >= 16)
         return false;
 
-    uint8_t *data = !state->cpuId ? memory->getArm9SmallRegion(address, 4) : nullptr;
+    uint8_t *data = !state->cpuId ? memory->getArm9SmallRegion(address, 4, true) : nullptr;
     if (!data)
     {
         uint8_t *page = getArm9CachedWritePage(state, address);
@@ -11867,6 +11875,48 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
         return -2;
     }
+    // The hot SDK IRQ-mask prefix is register-only. Keep the final MSR
+    // and all banked-register/IRQ transitions in the interpreter.
+    if (!thumb)
+    {
+        const uint32_t op0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
+        const uint32_t op1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
+        const int entry = Arm7IrqPrefix::entryIndex(op0, op1);
+        if (entry >= 0)
+        {
+            const uint32_t base = guestPc - entry * 4u;
+            const uint8_t *page = memory->getDirectReadPageCached(1, guestPc);
+            Core *core = CpuBackendAccess::getCore(cpu);
+            if (page && core && !core->isGbaMode() &&
+                (base >> 12) == (guestPc >> 12) && (base & 4095u) <= 4076u)
+            {
+                uint32_t ops[5];
+                std::memcpy(ops, page + (base & 4095u), sizeof(ops));
+                const auto d = Arm7IrqPrefix::decode(ops);
+                if (d.valid && ops[entry] == op0 && ops[entry+1] == op1)
+                {
+                    uint32_t regs[16];
+                    regs[d.mrs] = CpuBackendAccess::readReg(cpu, d.mrs);
+                    regs[d.bic] = CpuBackendAccess::readReg(cpu, d.bic);
+                    regs[d.rm] = CpuBackendAccess::readReg(cpu, d.rm);
+                    const uint32_t cpsr = CpuBackendAccess::readCpsr(cpu);
+                    const unsigned n = Arm7IrqPrefix::run(d, regs, cpsr, entry, cycleBudget);
+                    const unsigned next = entry + n;
+                    const uint8_t writes[] = {d.mrs, d.bic};
+                    if (n && CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
+                        regs, writes + (entry != 0), entry ? 1 : 2, cpsr,
+                        base + next * 4, ops[next], ops[next+1]))
+                    {
+                        if (guestInstructions) *guestInstructions = n;
+                        DYNAREC_PROFILE(profile.activeExecutions++;
+                            profile.activeCycles += n; profile.activeGuestInstructions += n;
+                            profile.activeIrqPrefixes++);
+                        return static_cast<int>(n);
+                    }
+                }
+            }
+        }
+    }
     synchronizeMemoryMap();
     const uint32_t rejectKey = guestPc | (thumb ? 1u : 0u);
 
@@ -12472,35 +12522,41 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         return -2;
     }
 
-    // SDK startup RAM initialization: recognize live opcodes, never a
-    // game-specific address. All stores stay on one validated physical page.
-    if (!thumb && cycleBudget >= 10 && (guestPc >> 24) == 2 &&
-        Arm9FillLoop::candidate(CpuBackendAccess::pipelineOpcode(cpu, 0),
-            CpuBackendAccess::pipelineOpcode(cpu, 1)) && (guestPc & 4095u) <= 4084u)
+    // SDK startup RAM initialization. Recognize every live entry in
+    // the three-instruction loop, even when only CMP+STR fit this slot.
+    const uint32_t fillOp0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
+    const uint32_t fillOp1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
+    const int fillEntry = !thumb && (guestPc >> 24) == 2
+        ? Arm9FillLoop::entryIndex(fillOp0, fillOp1) : -1;
+    if (fillEntry >= 0)
     {
         Core *core = CpuBackendAccess::getCore(cpu);
+        const uint32_t basePc = guestPc - static_cast<unsigned>(fillEntry) * 4u;
         const uint8_t *page = memory->getDirectReadPageCached(0, guestPc);
-        if (page && core && !core->isGbaMode() && !core->getSyncQuantum())
+        if (page && core && !core->isGbaMode() && !core->getSyncQuantum() &&
+            (basePc >> 12) == (guestPc >> 12) && (basePc & 4095u) <= 4076u)
         {
-            uint32_t ops[3];
-            std::memcpy(ops, page + (guestPc & 4095u), sizeof(ops));
+            uint32_t ops[5];
+            std::memcpy(ops, page + (basePc & 4095u), sizeof(ops));
             auto d = Arm9FillLoop::decode(ops);
-            if (d.valid && ops[0] == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
-                ops[1] == CpuBackendAccess::pipelineOpcode(cpu, 1))
+            if (d.valid && ops[fillEntry] == fillOp0 && ops[fillEntry+1] == fillOp1)
             {
                 uint32_t regs[16];
                 regs[d.address] = CpuBackendAccess::readReg(cpu, d.address);
                 regs[d.limit] = CpuBackendAccess::readReg(cpu, d.limit);
                 regs[d.value] = CpuBackendAccess::readReg(cpu, d.value);
-                uint32_t flags = CpuBackendAccess::readCpsr(cpu), cycles = 0;
-                const unsigned n = Arm9FillLoop::run(d, regs, flags, cycles, cycleBudget,
+                uint32_t flags = CpuBackendAccess::readCpsr(cpu), cycles = 0, nextPc = guestPc;
+                unsigned words = 0;
+                const unsigned n = Arm9FillLoop::runFrom(d, regs, flags, basePc,
+                    fillEntry, nextPc, cycles, cycleBudget, words,
                     [&](uint32_t address, uint32_t value, unsigned count) {
                         uint8_t *dest = memory->getDirectWritePageCached(0, address);
                         if (!dest || dest == page) return 0u;
                         synchronizeMemoryMap();
                         if (writeRangeOverlapsCode(address, count * 4u, dest)) return 0u;
                         dest += address & 4095u;
-                        if (value == (value & 255u) * 0x01010101u)
+                        if (count == 1) std::memcpy(dest, &value, 4);
+                        else if (value == (value & 255u) * 0x01010101u)
                             std::memset(dest, value & 255u, count * 4u);
                         else
                             for (unsigned i = 0; i < count; ++i)
@@ -12509,14 +12565,22 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                     });
                 if (n)
                 {
+                    const unsigned next = (nextPc - basePc) / 4u;
+                    // The write callback excludes the code page by physical
+                    // identity, and the helper changes only NZCV/address.
                     CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
-                        &d.address, 1, flags, guestPc, ops[0], ops[1]);
+                        &d.address, 1, flags, nextPc, ops[next], ops[next+1]);
                     if (guestInstructions) *guestInstructions = n;
                     DYNAREC_PROFILE(profile.activeExecutions++;
                         profile.activeGuestInstructions += n; profile.activeCycles += cycles;
-                        profile.activeFillBlocks++; profile.activeFillWords += n / 3u);
+                        profile.activeFillBlocks++; profile.activeFillWords += words;
+                        if (fillEntry) profile.activeFillResumes++);
                     return static_cast<int>(cycles);
                 }
+                // Do not compile a full generic loop just because this
+                // scheduler slot ends before the taken branch.
+                if (fillEntry == 2 && !(flags & 0x20000000u) && cycleBudget < 3)
+                    return -3;
             }
         }
     }

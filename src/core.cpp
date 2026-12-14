@@ -227,13 +227,16 @@ void Core::runNdsFrame()
         // Cycle requirements can change with branch flags and native prefixes.
         // Re-offer a rotating fraction once per frame, not on every budget miss.
         for (size_t slot = arm9BudgetRefreshSlot; slot < ARM9_BLOCK_FILTER_SLOTS; slot += 16)
-            if (arm9BlockMinCycles[slot] > 2) arm9BlockMinCycles[slot] = 2;
+            if (arm9BlockMinCycles[slot] > arm9RunnerMinimum) arm9BlockMinCycles[slot] = arm9RunnerMinimum;
         arm9BudgetRefreshSlot = (arm9BudgetRefreshSlot + 1) & 15u;
     }
     if (arm7BlockRunner)
     {
         arm7BlockQuotaPaused = false;
         memset(arm7BlockFrameDeferred, 0, sizeof(arm7BlockFrameDeferred));
+        for (size_t slot = arm7BudgetRefreshSlot; slot < ARM7_BLOCK_FILTER_SLOTS; slot += 16)
+            if (arm7BlockMinCycles[slot] > arm7RunnerMinimum) arm7BlockMinCycles[slot] = arm7RunnerMinimum;
+        arm7BudgetRefreshSlot = (arm7BudgetRefreshSlot + 1) & 15u;
     }
     // Run a frame in NDS mode
     while (frameCycles < 263 * 355 * 6) // 263 scanlines, 355 dots, 6 ARM9 cycles
@@ -252,7 +255,17 @@ void Core::runNdsFrame()
                 int arm9StepCycles = 0;
                 uint32_t arm9StepInstructions = 0;
 
-                if (arm9BlockRunner && arm9BlockHotCount)
+                if (arm9BlockRunner && arm9BlockHotCount &&
+                    (tasks.front().cycles - globalCycles < arm9RunnerMinimum ||
+                     (!syncQuantum && interpreter[1].shouldRun() &&
+                      (arm7Cycles <= globalCycles ||
+                       arm7Cycles - globalCycles < arm9RunnerMinimum))))
+                {
+#ifdef NOODS_PROFILE
+                    if (profileEnabled) runProfile.arm9BlockNoSlot++;
+#endif
+                }
+                else if (arm9BlockRunner && arm9BlockHotCount)
                 {
                     uint32_t guestPc =
                         CpuBackendAccess::nextInstructionAddress(interpreter[0]);
@@ -274,8 +287,8 @@ void Core::runNdsFrame()
                             syncQuantum);
 
                         uint32_t minCycles = arm9BlockMinCycles[hotSlot];
-                        if (!minCycles)
-                            minCycles = 1;
+                        if (minCycles < arm9RunnerMinimum)
+                            minCycles = arm9RunnerMinimum;
 
                         // For back-edge blocks (loops), allow entry with just
                         // the per-iteration cycle cost instead of the full
@@ -288,7 +301,7 @@ void Core::runNdsFrame()
                                 minCycles = iterCycles;
                         }
 
-                        if (!cycleBudget || cycleBudget < minCycles)
+                        if (cycleBudget < arm9RunnerMinimum || cycleBudget < minCycles)
                         {
 #ifdef NOODS_PROFILE
                             if (profileEnabled)
@@ -350,7 +363,7 @@ void Core::runNdsFrame()
                                         if (iterCycles > 0 && iterCycles < nextMin)
                                             nextMin = iterCycles;
                                     }
-                                    if (remaining < nextMin)
+                                    if (remaining < nextMin || remaining < arm9RunnerMinimum)
                                         break;
 
                                     uint32_t nextInstructions = 0;
@@ -528,7 +541,17 @@ void Core::runNdsFrame()
                 uint32_t arm7StepInstructions = 0;
                 uint32_t arm7CycleBudget = 0;
 
-                if (arm7BlockRunner && arm7BlockHotCount)
+                if (arm7BlockRunner && arm7BlockHotCount &&
+                    (tasks.front().cycles - globalCycles < arm7RunnerMinimum * 2u ||
+                     (!syncQuantum && interpreter[0].shouldRun() &&
+                      (arm9Cycles <= globalCycles ||
+                       arm9Cycles - globalCycles < arm7RunnerMinimum * 2u))))
+                {
+#ifdef NOODS_PROFILE
+                    if (profileEnabled) runProfile.arm7BlockNoSlot++;
+#endif
+                }
+                else if (arm7BlockRunner && arm7BlockHotCount)
                 {
                     uint32_t guestPc =
                         CpuBackendAccess::nextInstructionAddress(interpreter[1]);
@@ -551,8 +574,8 @@ void Core::runNdsFrame()
 
                         arm7CycleBudget = globalBudget >> 1;
                         uint32_t minCycles = arm7BlockMinCycles[hotSlot];
-                        if (!minCycles)
-                            minCycles = 1;
+                        if (minCycles < arm7RunnerMinimum)
+                            minCycles = arm7RunnerMinimum;
 
                         if (!arm7CycleBudget || arm7CycleBudget < minCycles)
                         {
@@ -570,6 +593,8 @@ void Core::runNdsFrame()
                             if (arm7StepCycles > 0)
                             {
                                 arm7BlockHotFailures[hotSlot] = 0;
+                                if (arm7StepCycles < arm7BlockMinCycles[hotSlot])
+                                    arm7BlockMinCycles[hotSlot] = static_cast<uint8_t>(arm7StepCycles);
 #ifdef NOODS_PROFILE
                                 if (profileEnabled)
                                     runProfile.arm7BlockExecutions++;
@@ -612,7 +637,7 @@ void Core::runNdsFrame()
                                         arm7BlockMinCycles[nextSlot];
                                     if (!nextMin)
                                         nextMin = 1;
-                                    if (remaining < nextMin)
+                                    if (remaining < nextMin || remaining < arm7RunnerMinimum)
                                         break;
 
                                     uint32_t nextInstructions = 0;
@@ -629,6 +654,8 @@ void Core::runNdsFrame()
                                             nextInstructions
                                                 ? nextInstructions : 1;
                                         arm7BlockHotFailures[nextSlot] = 0;
+                                        if (nextCycles < arm7BlockMinCycles[nextSlot])
+                                            arm7BlockMinCycles[nextSlot] = static_cast<uint8_t>(nextCycles);
                                         chainedBlocks++;
 #ifdef NOODS_PROFILE
                                         if (profileEnabled)

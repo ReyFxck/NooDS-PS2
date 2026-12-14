@@ -1670,7 +1670,7 @@ int main(int argc, char **argv)
                     return static_cast<DynarecR5900*>(context)
                         ->runArm7ActiveAluBranchBlock(cpu, cycleBudget,
                             guestInstructions);
-                });
+                }, 2);
             arm7ActiveExecutorEnabled = true;
             PS2_LOG("[PS2][OK] ARM7 guarded live dynarec armed: ARM/Thumb direct loads/stores, transactional commits.\n");
         }
@@ -1690,7 +1690,7 @@ int main(int argc, char **argv)
                     return static_cast<DynarecR5900*>(context)
                         ->runArm9ActiveBlock(cpu, cycleBudget,
                             guestInstructions);
-                });
+                }, 2);
             arm9ActiveExecutorEnabled = true;
             PS2_LOG("[PS2][OK] ARM9 selective active dynarec armed: runtime hot-PC sampler + guarded backend enabled.\n");
         };
@@ -2116,7 +2116,7 @@ int main(int argc, char **argv)
         uint64_t sessionRomPolls = 0, sessionRomPollGuest = 0;
         uint64_t sessionRomCopyBlocks = 0, sessionRomCopyWords = 0, sessionRomCopyBodyBlocks = 0;
         uint64_t sessionPollResumes = 0, sessionCacheWalkResumes = 0;
-        uint64_t sessionFillBlocks = 0, sessionFillWords = 0;
+        uint64_t sessionFillBlocks = 0, sessionFillWords = 0, sessionFillResumes = 0;
 #if NOODS_PROFILE_LEVEL >= 2
         unsigned profileHistoryRecords = 0;
 #endif
@@ -2578,6 +2578,7 @@ int main(int argc, char **argv)
                 sessionPollResumes += jitProfile.activePollResumes;
                 sessionFillBlocks += jitProfile.activeFillBlocks;
                 sessionFillWords += jitProfile.activeFillWords;
+                sessionFillResumes += jitProfile.activeFillResumes;
                 sessionCacheWalkResumes += jitProfile.activeCacheWalkResumes;
                 sessionDirectPolls += jitProfile.activeDirectPolls;
                 sessionDirectPollGuest += jitProfile.activeDirectPollGuest;
@@ -2794,14 +2795,15 @@ int main(int argc, char **argv)
 #if NOODS_PROFILE_LEVEL >= 2
                         const auto &t = g.textDetail;
                         const auto &c = g.composeDetail;
-                        appendReport("GPU2D_%c textSamples=%llu mode4=%llu mode8=%llu tiles=%llu culled=%llu directLower=%llu transparent=%llu writes=%llu rejected=%llu indexFallback=%llu rowCacheHits=%llu uniformRows=%llu\n",
+                        appendReport("GPU2D_%c textSamples=%llu mode4=%llu mode8=%llu tiles=%llu culled=%llu directLower=%llu transparent=%llu writes=%llu rejected=%llu indexFallback=%llu rowCacheHits=%llu uniformRows=%llu opaqueRowHits=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.textDetailSamples,
                             (unsigned long long)t.mode4, (unsigned long long)t.mode8,
                             (unsigned long long)t.tiles, (unsigned long long)t.culledTiles,
                             (unsigned long long)t.directLowerTiles, (unsigned long long)t.transparent,
                             (unsigned long long)t.writes, (unsigned long long)t.rejected,
                             (unsigned long long)t.indexFallbackReads,
-                            (unsigned long long)t.rowCacheHits, (unsigned long long)t.uniformRows);
+                            (unsigned long long)t.rowCacheHits, (unsigned long long)t.uniformRows,
+                            (unsigned long long)t.opaqueRowHits);
                         appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu alpha5=%llu alphaPairHits=%llu alpha3dPairHits=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.composeDetailSamples,
                             (unsigned long long)c.inactiveBlendCalls, (unsigned long long)c.alphaBlend, (unsigned long long)c.special3DAlpha,
@@ -2860,8 +2862,15 @@ int main(int argc, char **argv)
                             c ? 7u : 9u, (unsigned long long)irq.irqRequests, (unsigned long long)irq.irqEntries,
                             (unsigned long long)irq.irqStaleTasks, (unsigned long long)irq.irqModeChanges);
                     }
-                    appendReport("ARM9 session fillBlocks=%llu fillWords=%llu\n",
-                        (unsigned long long)sessionFillBlocks, (unsigned long long)sessionFillWords);
+                    appendReport("ARM9 session fillBlocks=%llu fillWords=%llu fillResumes=%llu\n",
+                        (unsigned long long)sessionFillBlocks, (unsigned long long)sessionFillWords,
+                        (unsigned long long)sessionFillResumes);
+                    appendReport("CPU9 noSlot=%llu smallRegionWrites=%llu CPU7 noSlot=%llu irqPrefixes=%llu\n",
+                        (unsigned long long)runProfile.arm9BlockNoSlot,
+                        (unsigned long long)jitProfile.activeSmallRegionWriteChecks,
+                        (unsigned long long)runProfile.arm7BlockNoSlot,
+                        (unsigned long long)(arm7ShadowDynarec ? arm7ShadowDynarec->getProfile().activeIrqPrefixes : 0));
+
                     // Include the actual fallback reasons even when guest stdout
                     // is suppressed. All counters refer to this same window.
                     auto appendJit = [&](const char *name, const DynarecR5900 &backend,

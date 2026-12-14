@@ -230,6 +230,27 @@ inline uint32_t gpu2dBlendAlpha5(uint32_t top, uint32_t lower,
     return r | (g << 6) | (blue << 12);
 }
 
+// Cache only within a single scanline with fixed blend coefficients.
+struct Gpu2DAlpha5Cache
+{
+    uint32_t keys[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    uint32_t values[4];
+    inline uint32_t blend(uint32_t top, uint32_t lower,
+        const uint8_t *a, const uint8_t *b, bool &hit)
+    {
+        const uint32_t key = (top & 0x7FFFu) | ((lower & 0x7FFFu) << 15);
+        const unsigned slot = (key ^ (key >> 5) ^ (key >> 10) ^
+            (key >> 15) ^ (key >> 20) ^ (key >> 25)) & 3u;
+        hit = keys[slot] == key;
+        if (!hit)
+        {
+            keys[slot] = key;
+            values[slot] = gpu2dBlendAlpha5(top, lower, a, b);
+        }
+        return values[slot];
+    }
+};
+
 inline uint64_t gpu2dRgb5PairToRgb6(uint64_t colors)
 {
     // Same transform for two independent 32-bit lanes. Masks prevent shifts
@@ -420,6 +441,56 @@ inline unsigned gpu2dWriteOpaqueTextTile(uint32_t *out, const uint8_t *palette,
         gpu2dWriteOpaqueTextTileOrder<Bits, false>(out, palette, indices);
     return 8;
 }
+
+// Small per-BG, per-scanline caches. Callers disable reuse if the GPU is
+// threaded: neither VRAM nor the palette may be assumed immutable then.
+template<class Packed>
+struct Gpu2DTextRowCache
+{
+    uint32_t keys[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    Packed rows[4];
+    static unsigned slot(uint32_t address)
+    {
+        return ((address >> 5) ^ (address >> 6) ^ (address >> 8)) & 3u;
+    }
+    bool lookup(uint32_t address, Packed &row) const
+    {
+        unsigned i = slot(address);
+        if (keys[i] != address) return false;
+        row = rows[i];
+        return true;
+    }
+    void store(uint32_t address, Packed row)
+    {
+        unsigned i = slot(address);
+        keys[i] = address; rows[i] = row;
+    }
+};
+
+template<unsigned Bits, class Packed>
+struct Gpu2DOpaqueTextCache
+{
+    const uint8_t *lastPalette = nullptr;
+    Packed lastIndices = 0;
+    bool lastFlip = false;
+    uint32_t colors[8];
+    unsigned write(uint32_t *out, const uint8_t *palette, Packed indices,
+        bool flip, bool enabled)
+    {
+        if (enabled && lastPalette == palette && lastIndices == indices && lastFlip == flip)
+        {
+            std::memcpy(out, colors, sizeof(colors));
+            return 0;
+        }
+        const unsigned reads = gpu2dWriteOpaqueTextTile<Bits>(out, palette, indices, flip);
+        if (enabled && reads == 8)
+        {
+            lastPalette = palette; lastIndices = indices; lastFlip = flip;
+            std::memcpy(colors, out, sizeof(colors));
+        }
+        return reads;
+    }
+};
 
 // Resolve clipping once per eight-pixel text tile. The tile still runs in
 // packed index order, which may go right-to-left when the h-flip bit is set.

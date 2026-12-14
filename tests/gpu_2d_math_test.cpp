@@ -380,8 +380,52 @@ bool testVisibleTextTile()
 }
 }
 
+// Alternating tile/color pairs, collisions, palette selection, flip and
+// disabled caching all retain exactly the original rendering.
+static bool testScanlineCaches()
+{
+    Gpu2DTextRowCache<uint32_t> rows;
+    uint32_t row=0;
+    if (rows.lookup(0x06000000u,row)) return false;
+    rows.store(0x06000000u,0x12345678u);
+    rows.store(0x06000020u,0x87654321u);
+    if (!rows.lookup(0x06000000u,row) || row!=0x12345678u) return false;
+    if (!rows.lookup(0x06000020u,row) || row!=0x87654321u) return false;
+    alignas(4) uint8_t palette[512], other[512];
+    for(unsigned i=0;i<512;i++) { palette[i]=nextRandom(); other[i]=nextRandom(); }
+    Gpu2DOpaqueTextCache<4,uint32_t> opaque;
+    uint32_t actual[8], expected[8];
+    for(unsigned i=0;i<128;i++)
+    {
+        const uint8_t *pal=i&8 ? other : palette;
+        bool flip=(i&4)!=0, enabled=(i&16)==0;
+        if (!enabled) palette[2]^=1;
+        // A disabled cache models a different scanline/threaded rendering;
+        // a new cache begins each synchronous scanline.
+        if ((i&15)==0) opaque=Gpu2DOpaqueTextCache<4,uint32_t>();
+        const uint32_t indices=0x12345678u;
+        gpu2dWriteOpaqueTextTile<4>(expected,pal,indices,flip);
+        unsigned reads=opaque.write(actual,pal,indices,flip,enabled);
+        if (std::memcmp(actual,expected,sizeof(actual))!=0) return false;
+        if (!enabled && reads!=8) return false;
+    }
+    Gpu2DAlpha5Cache cache;
+    uint8_t a[64], b[64];
+    for(unsigned i=0;i<64;i++) {a[i]=i*7/16;b[i]=i*11/16;}
+    uint32_t pairs[4][2]={{1,2},{2,3},{12,40},{0x7fff,0x7fff}};
+    for(unsigned i=0;i<4096;i++)
+    {
+        if(i%32==0) {pairs[2][0]=nextRandom();pairs[2][1]=nextRandom();}
+        const auto &pair=pairs[i%4];
+        bool hit=false;
+        if(cache.blend(pair[0],pair[1],a,b,hit)!=gpu2dBlendAlpha5(pair[0],pair[1],a,b)) return false;
+    }
+    return true;
+}
+
 int main()
 {
+    if (!testScanlineCaches()) { std::fprintf(stderr, "scanline cache mismatch\n"); return 1; }
     if (!testWrapPowerOfTwo())
     {
         std::fprintf(stderr, "power-of-two wrap mismatch\n");

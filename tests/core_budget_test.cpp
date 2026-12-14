@@ -35,6 +35,7 @@
 #include "../src/ps2/arm9_rom_poll.h"
 #include "../src/ps2/arm9_cache_loop.h"
 #include "../src/ps2/arm9_fill_loop.h"
+#include "../src/ps2/arm7_irq_prefix.h"
 #include "../src/ps2/counter_loop.h"
 #include "../src/ps2/arm_pc_ops.h"
 #include "../src/ps2/arm_extra_mem.h"
@@ -97,6 +98,7 @@ namespace
         uint32_t quantum;
         long calls, ahead, withArm7Running, cycles;
         bool violation;
+        uint32_t minimum;
     };
 
     int fakeRunner(void *context, Interpreter &, uint32_t budget, uint32_t *instructions)
@@ -112,7 +114,7 @@ namespace
 
         ctx->calls++;
         if (arm7Runs) ctx->withArm7Running++;
-        if (budget > expected || budget > task)
+        if (budget > expected || budget > task || budget < ctx->minimum)
             ctx->violation = true;
         if (budget > legacy)
             ctx->ahead++;
@@ -577,31 +579,70 @@ namespace
             assert(d.valid);
             for (unsigned i=0;i<3;i++) core->memory.write<uint32_t>(0,pc+i*4,ops[i]);
             ops[2] ^= 1; assert(!Arm9FillLoop::decode(ops).valid);
+            // All three entry points, including live flags which may
+            // differ from the current address/limit comparison.
             for (unsigned trial=0;trial<1000;trial++)
+            for (unsigned entry=0;entry<3;entry++)
             {
                 uint32_t r[16] = {};
                 const uint32_t dst = ram + ((trial * 17u) & 1023u) * 4u;
-                r[0]=rnd(); r[1]=dst; r[2]=dst+(trial%500u);
-                uint32_t flags=(rnd()&0xF8000000u)|0x1Fu, cycles=0, budget=trial%600;
+                r[0]=rnd(); r[1]=dst;
+                r[2]=dst+(trial%500u)-(trial%13==0 ? 512u : 0u);
+                uint32_t flags=(rnd()&0xF8000000u)|0x1Fu, cycles=0;
+                const uint32_t budget=trial%5==0 ? trial%600 : trial%12;
+                uint32_t nextPc=pc+entry*4;
+                unsigned words=0;
                 for (unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(cpu,i,r[i]);
                 CpuBackendAccess::writeCpsr(cpu,flags);
-                CpuBackendAccess::branchTo(cpu,pc,false);
-                const unsigned n=Arm9FillLoop::run(d,r,flags,cycles,budget,
+                CpuBackendAccess::branchTo(cpu,nextPc,false);
+                unsigned written=0;
+                const unsigned n=Arm9FillLoop::runFrom(d,r,flags,pc,entry,nextPc,cycles,budget,words,
                     [&](uint32_t addr,uint32_t value,unsigned count) {
-                        assert(addr==dst && (addr&4095u)+count*4u<=4096u);
+                        assert(addr==dst+written*4u && (addr&4095u)+count*4u<=4096u);
                         assert(value==r[0]);
                         for(unsigned i=0;i<count;i++) core->memory.write<uint32_t>(0,addr+i*4u,~value);
+                        written+=count;
                         return count;
                     });
                 unsigned actual=0;
                 for (unsigned i=0;i<n;i++) actual+=cpu.runOpcode();
                 assert(actual==cycles && cycles<=budget);
-                assert(pc==CpuBackendAccess::nextInstructionAddress(cpu));
+                assert(nextPc==CpuBackendAccess::nextInstructionAddress(cpu));
                 assert(flags==CpuBackendAccess::readCpsr(cpu));
                 for(unsigned i=0;i<15;i++) assert(r[i]==CpuBackendAccess::readReg(cpu,i));
-                for(unsigned i=0;i<n/3;i++) assert(core->memory.read<uint32_t>(0,dst+i*4)==r[0]);
+                assert(words==written);
+                for(unsigned i=0;i<words;i++) assert(core->memory.read<uint32_t>(0,dst+i*4)==r[0]);
             }
             std::puts("ARM9 startup fill differential: OK");
+        }
+
+        // ARM7 IRQ prefix must stop before MSR, preserving live CPSR and
+        // all banked registers. Test both entries with short budgets.
+        {
+            auto &cpu7=core->interpreter[1];
+            constexpr uint32_t addr=0x03801000;
+            uint32_t ops[]={0xE10F1000u,0xE3C12080u,0xE1822000u,0xE121F002u,0xE1A00000u};
+            const auto d=Arm7IrqPrefix::decode(ops);
+            assert(d.valid);
+            for(unsigned i=0;i<5;i++) core->memory.write<uint32_t>(1,addr+i*4,ops[i]);
+            for(unsigned trial=0;trial<1000;trial++)
+            for(unsigned entry=0;entry<2;entry++)
+            {
+                uint32_t r[16]={};
+                uint32_t cpsr=(rnd()&0xF00000C0u)|0x1Fu;
+                CpuBackendAccess::writeCpsr(cpu7,cpsr);
+                for(unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(cpu7,i,r[i]=rnd());
+                CpuBackendAccess::branchTo(cpu7,addr+entry*4,false);
+                unsigned n=Arm7IrqPrefix::run(d,r,cpsr,entry,trial%8);
+                unsigned actual=0;
+                for(unsigned i=0;i<n;i++) actual+=cpu7.runOpcode();
+                assert(actual==n && n<=trial%8 && entry+n<=3);
+                assert(CpuBackendAccess::readCpsr(cpu7)==cpsr);
+                assert(CpuBackendAccess::nextInstructionAddress(cpu7)==addr+(entry+n)*4);
+                for(unsigned i=0;i<15;i++) assert(r[i]==CpuBackendAccess::readReg(cpu7,i));
+            }
+            ops[3]^=1; assert(!Arm7IrqPrefix::decode(ops).valid);
+            std::puts("ARM7 IRQ prefix differential: OK");
         }
 
         // Cache maintenance loop uses the interpreter as an oracle, including
@@ -867,6 +908,35 @@ namespace
             core->memory.rollbackWriteJournal(journal);
             assert(core->memory.read<uint32_t>(0,region+0xffc)==0xAABBCCDDu);
         }
+        // TCM mapping and load mode have priority over special-region
+        // pointers, including rollback of a write-only TCM mapping.
+        {
+            constexpr uint32_t addr=0x05000000u;
+            const uint32_t oldCtrl=core->cp15.read(1,0,0), oldDtcm=core->cp15.read(9,1,0);
+            core->cp15.write(1,0,0,oldCtrl & ~(1u<<16));
+            core->memory.write<uint32_t>(0,addr,0x12345678u);
+            core->cp15.write(9,1,0,addr|0xAu);
+            core->cp15.write(1,0,0,(oldCtrl|(1u<<16))&~(1u<<17));
+            assert(!core->memory.getArm9SmallRegion(addr,4));
+            assert(!core->memory.getArm9SmallRegion(addr,4,true));
+            core->memory.write<uint32_t>(0,addr,0xCAFEBABEu);
+            assert(core->memory.read<uint32_t>(0,addr)==0xCAFEBABEu);
+            core->cp15.write(1,0,0,oldCtrl|(3u<<16));
+            assert(core->memory.getArm9SmallRegion(addr,4));
+            assert(!core->memory.getArm9SmallRegion(addr,4,true));
+            assert(core->memory.read<uint32_t>(0,addr)==0x12345678u);
+            MemoryWriteJournal journal;
+            core->memory.beginWriteJournal(&journal,false);
+            core->memory.write<uint32_t>(0,addr,0x55667788u);
+            core->memory.endWriteJournal(&journal);
+            core->memory.rollbackWriteJournal(journal);
+            core->cp15.write(1,0,0,(oldCtrl|(1u<<16))&~(1u<<17));
+            assert(core->memory.read<uint32_t>(0,addr)==0xCAFEBABEu);
+            core->cp15.write(1,0,0,oldCtrl&~(1u<<16));
+            assert(core->memory.read<uint32_t>(0,addr)==0x12345678u);
+            core->cp15.write(9,1,0,oldDtcm);
+            core->cp15.write(1,0,0,oldCtrl);
+        }
         uint32_t regs[16]={ram,0x070003D0u,0}, cpsr=0x1F, next=pc, cycles=0;
         regs[12]=regs[1]+20;
         CpuBackendAccess::writeCpsr(cpu,cpsr);
@@ -1012,7 +1082,7 @@ namespace
         std::puts("ARM9/ARM7 compile quota preserves hot PCs across frames: OK");
     }
 
-    Ctx runFrame(uint32_t quantum)
+    Ctx runFrame(uint32_t quantum, uint8_t minimum = 1)
     {
         const std::string b9 = fixture(0x1000, true), b7 = fixture(0x4000, true), fw = fixture(0x40000, false);
         Settings::setBios9Path(b9); Settings::setBios7Path(b7); Settings::setFirmwarePath(fw);
@@ -1020,7 +1090,7 @@ namespace
         std::unique_ptr<Core> core(new Core());
         unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
 
-        Ctx ctx = {core.get(), quantum, 0, 0, 0, 0, false};
+        Ctx ctx = {core.get(), quantum, 0, 0, 0, 0, false, minimum};
         core->setSyncQuantum(quantum);
         assert(core->getSyncQuantum() == quantum);
 
@@ -1033,7 +1103,7 @@ namespace
         core->arm9BlockHotPc[slot] = key;
         core->arm9BlockMinCycles[slot] = 1;
         core->arm9BlockHotCount = 1;
-        core->setArm9BlockRunner(&ctx, fakeRunner);
+        core->setArm9BlockRunner(&ctx, fakeRunner, minimum);
 
         core->runNdsFrame();
         return ctx;
@@ -1053,6 +1123,15 @@ int main()
     assert(!base.violation);
     assert(base.calls > 0);
     assert(base.ahead == 0); // Original lockstep: never beyond the ARM7 deadline
+
+    for (uint8_t minimum : {2, 3, 7})
+    for (uint32_t quantum : {0u, 1u, 64u})
+    {
+        Ctx ctx=runFrame(quantum,minimum);
+        assert(!ctx.violation);
+        if (!quantum) assert(ctx.ahead==0);
+    }
+    std::puts("Minimum native budget respects CPU and task deadlines: OK");
 
     long aheadTotal = 0;
     const uint32_t quanta[] = {1, 16, 64, 1000};

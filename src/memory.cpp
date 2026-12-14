@@ -85,7 +85,7 @@ void Memory::rollbackWriteJournal(MemoryWriteJournal &journal)
         const MemoryWriteJournalEntry &entry = journal.entries[i - 1];
         if (!entry.size || (entry.address & 0xFFFu) + entry.size > 0x1000u)
             continue;
-        uint8_t *data = !journal.cpu ? getArm9SmallRegion(entry.address, entry.size) : nullptr;
+        uint8_t *data = !journal.cpu ? getArm9SmallRegion(entry.address, entry.size, true) : nullptr;
         if (!data)
         {
             uint8_t *page = writeMap.get(entry.address);

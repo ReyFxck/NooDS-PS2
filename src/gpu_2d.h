@@ -83,7 +83,7 @@ struct Gpu2DTextDetailCounters
     uint64_t tilePageMaps = 0;
     uint64_t tileFallbackReads = 0;
     uint64_t rowCacheHits = 0;
-    uint64_t uniformRows = 0;
+    uint64_t uniformRows = 0, opaqueRowHits = 0;
     uint64_t indexPageHits = 0;
     uint64_t indexPageMaps = 0;
     uint64_t indexFallbackReads = 0;
