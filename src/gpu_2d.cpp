@@ -700,6 +700,51 @@ void Gpu2D::drawScanline(int line)
                             gpu2dBlendAction(bldCnt, top, lower, semi != 0);
                     blendActionKey = bldCnt;
                 }
+                // Common normal-alpha scanlines: no 3D alpha override,
+                // no window rejection and no brightness mode. Only two
+                // actions are possible. RGB5 values index the term tables
+                // directly and repeated tile colors reuse the last result.
+                uint32_t lastTop = 0, lastLower = 0, lastBlend = 0;
+                bool alphaPairValid = false;
+                auto blend5Cached = [&](uint32_t top, uint32_t lower) -> uint32_t
+                {
+                    top &= 0x7FFFu;
+                    lower &= 0x7FFFu;
+                    GPU2D_DETAIL_INC(composeDetail, alpha5Pixels, 1);
+                    if (alphaPairValid && top == lastTop && lower == lastLower)
+                    {
+                        GPU2D_DETAIL_INC(composeDetail, alphaPairHits, 1);
+                    }
+                    else
+                    {
+                        lastBlend = gpu2dBlendAlpha5(top, lower, alphaMulA, alphaMulB);
+                        lastTop = top; lastLower = lower; alphaPairValid = true;
+                    }
+                    return lastBlend;
+                };
+                if (!has3D && effectsUnmasked && mode == 1)
+                {
+                    for (int i = 0; i < 256; ++i)
+                    {
+                        const uint32_t raw = layers[0][i];
+                        const unsigned semi = (raw >> 19) & 64u;
+                        GPU2D_DETAIL_INC(composeDetail, semiTransparentPixels, semi != 0);
+                        const unsigned action = blendActions[semi |
+                            (blendBits[0][i] << 3) | blendBits[1][i]];
+                        if (action == 1)
+                        {
+                            GPU2D_DETAIL_INC(composeDetail, alphaBlend, 1);
+                            output[i] = blend5Cached(raw, layers[1][i]);
+                        }
+                        else
+                        {
+                            GPU2D_DETAIL_INC(composeDetail, rgbConversions, 1);
+                            output[i] = gpu2dRgb5ToRgb6(raw);
+                        }
+                        GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
+                    }
+                }
+                else
                 for (int i = 0; i < 256; i++)
                 {
                     const uint32_t raw = layers[0][i];
@@ -748,6 +793,15 @@ void Gpu2D::drawScanline(int line)
                         {
                             GPU2D_DETAIL_INC(composeDetail, alphaBlend, 1);
                             const uint32_t lower = layers[1][i];
+                            // Even on a 3D-enabled screen the two selected
+                            // layers can both be 2D. Keep window/action rules
+                            // unchanged, but reuse the exact RGB5 pair path.
+                            if (!has3D || !((raw | lower) & BIT(26)))
+                            {
+                                output[i] = blend5Cached(raw, lower);
+                                GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
+                                continue;
+                            }
                             const uint32_t blend = (has3D && (lower & BIT(26)))
                                 ? lower : gpu2dRgb5ToRgb6(lower);
                             const uint32_t r = std::min<uint32_t>(

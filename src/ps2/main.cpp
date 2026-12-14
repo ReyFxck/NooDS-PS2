@@ -1522,6 +1522,7 @@ int main(int argc, char **argv)
         // validated against deterministic CPU tests.
         DynarecR5900 dynarec(&core->memory);
         bool arm9DeferredGateEligible = false;
+        bool arm9PipelineGatePassed = false;
         bool arm9RealBlockGatePassed = false;
         bool arm9DifferentialGatePassed = false;
         bool arm9GateHardFailure = false;
@@ -1545,13 +1546,16 @@ int main(int argc, char **argv)
                         PS2_LOG("[PS2][OK] ARM9 live-state dynarec gate passed: hash=%08lX.\n",
                             static_cast<unsigned long>(arm9StateHash));
 
+                        // Static/live-state tests passed. An unsupported
+                        // entry opcode is a deferral, not a permanent failure.
+                        arm9DeferredGateEligible = true;
                         uint32_t livePc = 0;
                         uint32_t liveOpcode = 0;
                         int pipelineGate = dynarec.runArm9PipelineSelfTest(
                             core->interpreter[0], &livePc, &liveOpcode);
                         if (pipelineGate > 0)
                         {
-                            arm9DeferredGateEligible = true;
+                            arm9PipelineGatePassed = true;
                             PS2_LOG("[PS2][OK] ARM9 next-opcode shadow gate passed: pc=%08lX opcode=%08lX.\n",
                                 static_cast<unsigned long>(livePc),
                                 static_cast<unsigned long>(liveOpcode));
@@ -1607,9 +1611,12 @@ int main(int argc, char **argv)
                         else if (pipelineGate == 0)
                             PS2_LOG("[PS2] ARM9 next-opcode shadow gate: opcode is outside current ALU subset.\n");
                         else
+                        {
+                            arm9GateHardFailure = true;
                             PS2_LOG("[PS2][WARN] ARM9 next-opcode shadow gate mismatch: pc=%08lX opcode=%08lX.\n",
                                 static_cast<unsigned long>(livePc),
                                 static_cast<unsigned long>(liveOpcode));
+                        }
                     }
                     else
                         PS2_LOG("[PS2][WARN] ARM9 live-state dynarec gate failed; interpreter remains active.\n");
@@ -1672,7 +1679,7 @@ int main(int argc, char **argv)
         auto enableArm9ActiveExecutor = [&]()
         {
             if (arm9ActiveExecutorEnabled || !arm9DeferredGateEligible ||
-                !arm9RealBlockGatePassed || !arm9DifferentialGatePassed ||
+                !arm9PipelineGatePassed || !arm9RealBlockGatePassed || !arm9DifferentialGatePassed ||
                 arm9GateHardFailure)
                 return;
 
@@ -1696,10 +1703,23 @@ int main(int argc, char **argv)
         {
             if (!arm9DeferredGateEligible ||
                 (arm9RealBlockGatePassed && arm9DifferentialGatePassed) ||
-                arm9GateHardFailure || arm9DeferredGateAttempts >= 16)
+                arm9GateHardFailure || arm9DeferredGateAttempts >= 22)
                 return;
 
             arm9DeferredGateAttempts++;
+            if (!arm9PipelineGatePassed)
+            {
+                uint32_t pc = 0, opcode = 0;
+                const int gate = dynarec.runArm9PipelineSelfTest(core->interpreter[0], &pc, &opcode);
+                if (gate <= 0)
+                {
+                    if (gate < 0) arm9GateHardFailure = true;
+                    return;
+                }
+                arm9PipelineGatePassed = true;
+                PS2_LOG("[PS2][OK] ARM9 deferred pipeline gate passed: pc=%08lX.\n",
+                    static_cast<unsigned long>(pc));
+            }
 
             uint32_t blockPc = 0;
             uint32_t blockInstructions = 0;
@@ -1709,9 +1729,9 @@ int main(int argc, char **argv)
             if (blockGate == 0)
             {
                 if (arm9DeferredGateAttempts == 1 || arm9DeferredGateAttempts == 4 ||
-                    arm9DeferredGateAttempts == 8 || arm9DeferredGateAttempts == 16)
+                    arm9DeferredGateAttempts == 8 || arm9DeferredGateAttempts == 16 || arm9DeferredGateAttempts == 22)
                 {
-                    PS2_LOG("[PS2] ARM9 deferred gate sample %lu/16: current frame-boundary PC has no differential-safe block yet.\n",
+                    PS2_LOG("[PS2] ARM9 deferred gate sample %lu/22: current frame-boundary PC has no differential-safe block yet.\n",
                         static_cast<unsigned long>(arm9DeferredGateAttempts));
                 }
                 return;
@@ -1758,6 +1778,21 @@ int main(int argc, char **argv)
                 arm9GateHardFailure = true;
                 PS2_LOG("[PS2][WARN] ARM9 interpreter<->dynarec differential mismatch during deferred sample %lu; scheduler remains interpreter-only.\n",
                     static_cast<unsigned long>(arm9DeferredGateAttempts));
+            }
+        };
+
+        clock_t startupGateTicks = 0;
+        int arm9EnabledFrame = arm9ActiveExecutorEnabled ? 1 : 0;
+        auto tryEarlyArm9Gate = [&](int nextFrame)
+        {
+            if (!arm9ActiveExecutorEnabled && arm9DeferredGateEligible && !arm9GateHardFailure &&
+                (nextFrame == 2 || nextFrame == 4 || nextFrame == 8 ||
+                 nextFrame == 16 || nextFrame == 32 || nextFrame == 48))
+            {
+                const clock_t before = clock();
+                runDeferredArm9Gate();
+                startupGateTicks += clock() - before;
+                if (arm9ActiveExecutorEnabled) arm9EnabledFrame = nextFrame;
             }
         };
 
@@ -1877,6 +1912,7 @@ int main(int argc, char **argv)
         {
             if (padReady)
                 pollPadIntoNds(core);
+            tryEarlyArm9Gate(frameNo);
             dynarec.beginFrame();
             if (arm7ShadowDynarec) arm7ShadowDynarec->beginFrame();
             core->runFrame();
@@ -2061,6 +2097,7 @@ int main(int argc, char **argv)
         clock_t benchStart = clock();
         int benchFrames = 0;
 
+
 #ifdef NOODS_PROFILE
         core->setProfileEnabled(true);
         core->resetProfile();
@@ -2077,7 +2114,8 @@ int main(int argc, char **argv)
         clock_t profMaxReportTicks = 0;
         int profFrames = 0;
         uint64_t sessionRomPolls = 0, sessionRomPollGuest = 0;
-        uint64_t sessionRomCopyBlocks = 0, sessionRomCopyWords = 0;
+        uint64_t sessionRomCopyBlocks = 0, sessionRomCopyWords = 0, sessionRomCopyBodyBlocks = 0;
+        uint64_t sessionPollResumes = 0, sessionCacheWalkResumes = 0;
 #if NOODS_PROFILE_LEVEL >= 2
         unsigned profileHistoryRecords = 0;
 #endif
@@ -2110,6 +2148,8 @@ int main(int argc, char **argv)
             uint32_t arm9Pc = 0;
             uint32_t arm7Pc = 0;
             uint32_t arm9Op[2] = {}, arm7Op[2] = {};
+            uint32_t arm9Before[4] = {}, arm9Regs[6] = {}, arm9Cpsr = 0;
+            bool arm9Context = false;
             bool arm9Thumb = false, arm7Thumb = false;
             uint32_t dispCntA = 0;
             uint32_t dispCntB = 0;
@@ -2151,6 +2191,10 @@ int main(int argc, char **argv)
         {
             if (padReady)
                 pollPadIntoNds(core);
+
+            // Keep trying at the same absolute frame milestones even after
+            // the display boot probe finishes. Gate cost is outside coreMs.
+            tryEarlyArm9Gate(frameNo);
 
 #ifdef NOODS_PROFILE
             clock_t profTick = clock();
@@ -2207,6 +2251,25 @@ int main(int argc, char **argv)
                 }
                 sample.arm9Thumb=CpuBackendAccess::isThumb(core->interpreter[0]);
                 sample.arm7Thumb=CpuBackendAccess::isThumb(core->interpreter[1]);
+                // Read only direct mapped main RAM, never MMIO. Snapshot
+                // preceding words and selected registers for the expensive
+                // frames; this is memory context, not an execution trace.
+                if (!sample.arm9Thumb && (sample.arm9Pc >> 24) == 2 &&
+                    (sample.arm9Pc & 0xFFFu) >= 16u &&
+                    (sample.coreTicks > profSessionSlowFrames[2].coreTicks ||
+                     sample.coreTicks > profSlowFrames[2].coreTicks))
+                {
+                    if (const uint8_t *page = core->memory.getDirectReadPage(0, sample.arm9Pc))
+                    {
+                        std::memcpy(sample.arm9Before, page + (sample.arm9Pc & 0xFFFu) - 16u,
+                            sizeof(sample.arm9Before));
+                        for (unsigned i=0;i<5;i++)
+                            sample.arm9Regs[i] = CpuBackendAccess::readReg(core->interpreter[0],i);
+                        sample.arm9Regs[5] = CpuBackendAccess::readReg(core->interpreter[0],14);
+                        sample.arm9Cpsr = CpuBackendAccess::readCpsr(core->interpreter[0]);
+                        sample.arm9Context = true;
+                    }
+                }
                 sample.dispCntA = core->gpu2D[0].readDispCnt();
                 sample.dispCntB = core->gpu2D[1].readDispCnt();
                 sample.bldCntA = core->gpu2D[0].readBldCnt();
@@ -2509,6 +2572,9 @@ int main(int argc, char **argv)
                 sessionRomPollGuest += jitProfile.activeRomPollGuest;
                 sessionRomCopyBlocks += jitProfile.activeRomCopyBlocks;
                 sessionRomCopyWords += jitProfile.activeRomCopyWords;
+                sessionRomCopyBodyBlocks += jitProfile.activeRomCopyBodyBlocks;
+                sessionPollResumes += jitProfile.activePollResumes;
+                sessionCacheWalkResumes += jitProfile.activeCacheWalkResumes;
                 sessionDirectPolls += jitProfile.activeDirectPolls;
                 sessionDirectPollGuest += jitProfile.activeDirectPollGuest;
                 double arm7JitCoverage = 0.0;
@@ -2617,9 +2683,10 @@ int main(int argc, char **argv)
                     static char report[10240];
 #ifdef NOODS_VU1
                     const auto vu = VU1G3D::stats();
+                    const auto vuMatrix = VU1G3D::matrixStats();
 #else
                     struct { const char *status; unsigned qualified, rejected, accelerated, checked; }
-                        vu = {"not-built", 0, 0, 0, 0};
+                        vu = {"not-built", 0, 0, 0, 0}, vuMatrix = vu;
 #endif
                     int length = snprintf(report, sizeof(report),
                         "revision=%s\nprofile=%d frame=%d fps=%.2f windowFps=%.2f\n"
@@ -2651,16 +2718,42 @@ int main(int argc, char **argv)
                     };
                     appendReport("previousReportMs=%.2f maxReportMs=%.2f\n",
                         ticksToMs(profLastReportTicks), ticksToMs(profMaxReportTicks));
+                    appendReport("VU1matrix=%s qualified=%u rejected=%u accelerated=%u checked=%u\n",
+                        vuMatrix.status, (unsigned)vuMatrix.qualified, (unsigned)vuMatrix.rejected,
+                        (unsigned)vuMatrix.accelerated, (unsigned)vuMatrix.checked);
+                    appendReport("ARM9 startupGateMs=%.2f gateAttempts=%lu enabledFrame=%d\n",
+                        ticksToMs(startupGateTicks), (unsigned long)arm9DeferredGateAttempts, arm9EnabledFrame);
+#if NOODS_PROFILE_LEVEL >= 2
+                    const auto &g3 = core->gpu3DRenderer.getDetailProfile();
+                    appendReport("GPU3D polygonCalls=%llu polygonSamples=%llu pixels=%llu perspective=%llu depthFail=%llu texture=%llu texelHits=%llu shadeHits=%llu opaque=%llu translucent=%llu\n",
+                        (unsigned long long)g3.polygonCalls, (unsigned long long)g3.polygonSamples,
+                        (unsigned long long)g3.sampledPixels, (unsigned long long)g3.perspectivePixels,
+                        (unsigned long long)g3.depthFailBoth, (unsigned long long)g3.textureSamples,
+                        (unsigned long long)g3.texelCacheHits, (unsigned long long)g3.shadeCacheHits,
+                        (unsigned long long)g3.opaqueWrites, (unsigned long long)g3.transparentWrites);
+                    appendReport("GPU3D samples=%llu clearAvgUs=%.2f rasterAvgUs=%.2f finishSamples=%llu finishAvgUs=%.2f\n",
+                        (unsigned long long)g3.scanlineTimingSamples,
+                        g3.scanlineTimingSamples ? ticksToMs(g3.clearTicks)*1000.0/g3.scanlineTimingSamples : 0.0,
+                        g3.scanlineTimingSamples ? ticksToMs(g3.polygonTicks)*1000.0/g3.scanlineTimingSamples : 0.0,
+                        (unsigned long long)g3.finishTimingSamples,
+                        g3.finishTimingSamples ? ticksToMs(g3.finishTicks)*1000.0/g3.finishTimingSamples : 0.0);
+#endif
+
                     appendReport("rom pageBytes=%lu cacheBytes=%lu hits=%lu misses=%lu seeks=%lu readBytes=%llu maxReadMs=%.2f shortReads=%llu\n",
                         (unsigned long)core->cartridgeNds.getRomCachePageSize(),
                         (unsigned long)core->cartridgeNds.getRomCacheBytes(),
                         (unsigned long)windowHits, (unsigned long)windowMisses,
                         (unsigned long)windowSeeks, (unsigned long long)windowReadBytes,
                         ticksToMs(romIo.maxReadTicks), (unsigned long long)romIo.shortReads);
-                    appendReport("ARM9 session romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu\n",
+                    appendReport("rom session hits=%lu misses=%lu seeks=%lu readBytes=%llu\n",
+                        (unsigned long)currentRomHits, (unsigned long)currentRomMisses,
+                        (unsigned long)currentRomSeeks, (unsigned long long)currentRomReadBytes);
+                    appendReport("ARM9 session romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyBodyBlocks=%llu pollResumes=%llu cacheWalkResumes=%llu\n",
                         (unsigned long long)sessionRomPolls, (unsigned long long)sessionRomPollGuest,
                         (unsigned long long)sessionDirectPolls, (unsigned long long)sessionDirectPollGuest,
-                        (unsigned long long)sessionRomCopyBlocks, (unsigned long long)sessionRomCopyWords);
+                        (unsigned long long)sessionRomCopyBlocks, (unsigned long long)sessionRomCopyWords,
+                        (unsigned long long)sessionRomCopyBodyBlocks, (unsigned long long)sessionPollResumes,
+                        (unsigned long long)sessionCacheWalkResumes);
                     // Guest stdout is often absent on ARMSX2. Persist
                     // sampled phase estimates (ms/frame) and hot interpreted
                     // instructions so a slow scene can be attributed.
@@ -2699,11 +2792,12 @@ int main(int argc, char **argv)
                             (unsigned long long)t.writes, (unsigned long long)t.rejected,
                             (unsigned long long)t.indexFallbackReads,
                             (unsigned long long)t.rowCacheHits, (unsigned long long)t.uniformRows);
-                        appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu\n",
+                        appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu alpha5=%llu alphaPairHits=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.composeDetailSamples,
                             (unsigned long long)c.inactiveBlendCalls, (unsigned long long)c.alphaBlend, (unsigned long long)c.special3DAlpha,
                             (unsigned long long)c.brightUp, (unsigned long long)c.brightDown,
-                            (unsigned long long)c.windowRejects);
+                            (unsigned long long)c.windowRejects, (unsigned long long)c.alpha5Pixels,
+                            (unsigned long long)c.alphaPairHits);
 #endif
                     }
 #if NOODS_PROFILE_LEVEL >= 2
@@ -2736,6 +2830,15 @@ int main(int argc, char **argv)
                             (unsigned long)slow.arm7Pc,
                             (unsigned)slow.arm9Thumb,(unsigned long)slow.arm9Op[0],(unsigned long)slow.arm9Op[1],
                             (unsigned)slow.arm7Thumb,(unsigned long)slow.arm7Op[0],(unsigned long)slow.arm7Op[1]);
+                        if (slow.arm9Context)
+                            appendReport("hitch9ctx scope=%s frame=%d preceding=%08lX/%08lX/%08lX/%08lX cpsr=%08lX r0=%08lX r1=%08lX r2=%08lX r3=%08lX r4=%08lX lr=%08lX\n",
+                                rank < 3 ? "session" : "window", slow.frame,
+                                (unsigned long)slow.arm9Before[0],(unsigned long)slow.arm9Before[1],
+                                (unsigned long)slow.arm9Before[2],(unsigned long)slow.arm9Before[3],
+                                (unsigned long)slow.arm9Cpsr,(unsigned long)slow.arm9Regs[0],
+                                (unsigned long)slow.arm9Regs[1],(unsigned long)slow.arm9Regs[2],
+                                (unsigned long)slow.arm9Regs[3],(unsigned long)slow.arm9Regs[4],
+                                (unsigned long)slow.arm9Regs[5]);
                     }
 #endif
                     // Include the actual fallback reasons even when guest stdout
@@ -2754,7 +2857,7 @@ int main(int argc, char **argv)
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
-                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu romCopyBodyBlocks=%llu cacheWalks=%llu cacheWalkGuest=%llu\n"
+                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu romCopyBodyBlocks=%llu cacheWalks=%llu cacheWalkGuest=%llu pollResumes=%llu cacheWalkResumes=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
@@ -2800,7 +2903,8 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeRomCopyBlocks,(unsigned long long)j.activeRomCopyWords,
                             (unsigned long long)j.activeRomCopyCandidates,(unsigned long long)j.activeRomCopyMemoryRejects,
                             (unsigned long long)j.activeRomCopyBodyBlocks,
-                            (unsigned long long)j.activeCacheWalks,(unsigned long long)j.activeCacheWalkGuest,name,
+                            (unsigned long long)j.activeCacheWalks,(unsigned long long)j.activeCacheWalkGuest,
+                            (unsigned long long)j.activePollResumes,(unsigned long long)j.activeCacheWalkResumes,name,
                             ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
                             (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed,
                             (unsigned long long)j.activeMetadataColdEvictions,
@@ -2912,6 +3016,7 @@ int main(int argc, char **argv)
                 // Its temporary interpreter execution is then discarded by the
                 // profile reset below and cannot distort the measured window.
                 runDeferredArm9Gate();
+                if (arm9ActiveExecutorEnabled && !arm9EnabledFrame) arm9EnabledFrame = frameNo + 1;
                 runDeferredArm7ShadowGate();
 
 #if NOODS_PROFILE_LEVEL >= 2
@@ -2964,6 +3069,7 @@ int main(int argc, char **argv)
                 // RELEASE/DEBUG have no profile-window reset, so retry the
                 // gate at the same 60-frame cadence without enabling execution.
                 runDeferredArm9Gate();
+                if (arm9ActiveExecutorEnabled && !arm9EnabledFrame) arm9EnabledFrame = frameNo + 1;
                 runDeferredArm7ShadowGate();
 #endif
 

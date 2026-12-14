@@ -30,6 +30,13 @@ Matrix Matrix::operator*(Matrix &mtx)
 {
     Matrix result;
 
+#ifdef NOODS_VU1
+    // Four independent row vectors share the right-hand matrix. This is a
+    // natural exact VU batch, measured independently of eight-vertex boxes.
+    // If VIF transfer/qualification costs more than EE, stay on the EE.
+    if (VU1G3D::tryTransform(mtx.data, data, result.data, 4))
+        return result;
+#endif
     // Multiply 2 matrices
     for (int y = 0; y < 4; y++)
     {

@@ -78,6 +78,27 @@ int main()
         assert(output[0] == 0 && output[9] == 0);
     }
 
+    for (unsigned a = 0; a <= 16; ++a)
+    for (unsigned b = 0; b <= 16; ++b)
+    {
+        uint8_t ta[64], tb[64];
+        for (unsigned c=0;c<64;c++) { ta[c]=gpu2dAlphaTerm(c,a); tb[c]=gpu2dAlphaTerm(c,b); }
+        for (unsigned x=0;x<32;x++)
+        for (unsigned y=0;y<32;y++)
+        {
+            const uint32_t top=x | ((31-x)<<5) | (y<<10);
+            const uint32_t lower=y | (x<<5) | ((31-y)<<10);
+            uint32_t expected=0;
+            for (unsigned channel=0;channel<3;channel++)
+            {
+                unsigned aa=((top>>(channel*5))&31u)*2u;
+                unsigned bb=((lower>>(channel*5))&31u)*2u;
+                expected |= std::min(63u,(aa*a)/16u+(bb*b)/16u)<<(channel*6);
+            }
+            assert(gpu2dBlendAlpha5(top,lower,ta,tb)==expected);
+        }
+    }
+
     for (unsigned a = 1; a <= 64; a++)
     for (unsigned x = 0; x < 64; x++)
     for (unsigned y = 0; y < 64; y++)

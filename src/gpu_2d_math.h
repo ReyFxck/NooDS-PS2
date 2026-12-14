@@ -215,6 +215,21 @@ inline uint32_t gpu2dRgb5ToRgb6(uint32_t color)
         ((color & 0x7C00u) << 3);
 }
 
+// Both source pixels have RGB5 lanes. The 64-entry tables already
+// contain independently truncated RGB6 contributions; use even entries
+// directly rather than expanding both pixels before compositing.
+inline uint32_t gpu2dBlendAlpha5(uint32_t top, uint32_t lower,
+    const uint8_t *a, const uint8_t *b)
+{
+    unsigned r = a[(top & 31u) << 1] + b[(lower & 31u) << 1];
+    unsigned g = a[(top >> 4) & 62u] + b[(lower >> 4) & 62u];
+    unsigned blue = a[(top >> 9) & 62u] + b[(lower >> 9) & 62u];
+    if (r > 63u) r = 63u;
+    if (g > 63u) g = 63u;
+    if (blue > 63u) blue = 63u;
+    return r | (g << 6) | (blue << 12);
+}
+
 inline uint64_t gpu2dRgb5PairToRgb6(uint64_t colors)
 {
     // Same transform for two independent 32-bit lanes. Masks prevent shifts

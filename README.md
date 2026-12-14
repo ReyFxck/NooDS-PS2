@@ -398,6 +398,23 @@ A regra é manter `src/ps2/` como backend/aceleração. O core NDS continua inde
   `rowCacheHits` e `uniformRows` medem o reuso de linhas de tiles e
   preenchimentos uniformes sem repetir leituras de paleta.
   O arquivo compacto mais recente continua sendo sobrescrito normalmente.
+- O relatório de nível 2 também separa a calibração VU1 de matrizes
+  de quatro linhas da calibração de BOX_TEST. Cada classe só continua
+  usando a VU se os resultados exatos e a vantagem de tempo forem
+  comprovados; o EE permanece como referência/fallback.
+- A composição 2D de alpha normal usa diretamente as contribuições
+  RGB5 (sem mudar o truncamento por canal) e reaproveita pares de
+  cores repetidos. `alpha5`/`alphaPairHits` indicam o uso desse caminho.
+- A rasterização 3D reaproveita a cor já sombreada quando os texels
+  e a cor do vértice são iguais, evita interpolação de ST em polígonos
+  sem textura e pula os efeitos de borda em linhas vazias. O relatório
+  inclui `texelHits`, `shadeHits` e os tempos amostrados por fase.
+- A ativação ARM9 tenta as verificações nos frames 2, 4, 8, 16, 32
+  e 48 antes da cadência normal. Nenhum teste é dispensado.
+  `enabledFrame`, `startupGateMs` e `hitch9ctx` ajudam a investigar
+  travadas de boot. Os loops de polling/cache também podem retomar
+  pelo meio quando o scheduler interrompeu um prefixo.
+
 - Testes de regressão: `make -C tests test` (ordem OBJ, geometria, pixels
   renderizados, transparência e brilho, também com NOODS_PS2 no host).
 

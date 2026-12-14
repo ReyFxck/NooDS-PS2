@@ -401,6 +401,7 @@ namespace
         }
         const auto poll = quick.valid ? quick : standard;
         for (unsigned trial = 0; trial < 240; ++trial)
+        for (unsigned entry=0;entry<3;entry++)
         {
             uint32_t regs[16] = {};
             for (unsigned i = 0; i < 15; ++i) regs[i] = rnd();
@@ -408,14 +409,14 @@ namespace
             regs[1] = ram + (trial & 1);
             uint16_t value = static_cast<uint16_t>(rnd());
             uint32_t cpsr = (rnd() & 0xF8000000u) | 0x1Fu;
-            uint32_t cycles = 0, nextPC = pc, budget = trial % 400;
+            uint32_t cycles = 0, nextPC = pc + entry*4u, budget = trial % 400;
             CpuBackendAccess::writeCpsr(cpu, cpsr);
             for (unsigned i = 0; i < 15; ++i) CpuBackendAccess::writeReg(cpu,i,regs[i]);
             core->memory.write<uint16_t>(0, ram + 0x36, value);
             for (unsigned i = 0; i < 3; ++i)
                 core->memory.write<uint32_t>(0, pc + i*4, pollOps[i]);
-            CpuBackendAccess::branchTo(cpu, pc, false);
-            unsigned instructions = Arm9PollLoop::run(poll, regs, cpsr, pc,
+            CpuBackendAccess::branchTo(cpu, nextPC, false);
+            unsigned instructions = Arm9PollLoop::runFrom(poll, regs, cpsr, pc, entry,
                 nextPC, cycles, budget, [&](uint32_t address, uint16_t *out) {
                     assert(address == ram + 0x36);
                     *out = core->memory.read<uint16_t>(0,address);
@@ -495,17 +496,18 @@ namespace
             assert(d.valid);
             for (unsigned i=0;i<4;i++) core->memory.write<uint32_t>(0,pc+i*4,ops[i]);
             for (unsigned trial=0;trial<1800;trial++)
+            for (unsigned entry=0;entry<4;entry++)
             {
                 uint32_t r[16] = {};
                 for (unsigned i=0;i<15;i++) r[i]=rnd();
                 if (trial%3==0) r[1]=r[0]+(trial%300)*32u;
                 if (trial%3==1) { r[0]=0x7FFFFFE0u+(trial&31); r[1]=0x7FFFFFFFu; }
                 uint32_t flags=(rnd()&0xF8000000u)|0x1Fu;
-                uint32_t next=pc, cycles=0, budget=trial%900;
+                uint32_t next=pc+entry*4u, cycles=0, budget=trial%900;
                 CpuBackendAccess::writeCpsr(cpu,flags);
                 for (unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(cpu,i,r[i]);
-                CpuBackendAccess::branchTo(cpu,pc,false);
-                const unsigned n=Arm9CacheLoop::run(d,r,flags,pc,next,cycles,budget);
+                CpuBackendAccess::branchTo(cpu,next,false);
+                const unsigned n=Arm9CacheLoop::runFrom(d,r,flags,pc,entry,next,cycles,budget);
                 unsigned actual=0;
                 for (unsigned i=0;i<n;i++) actual+=cpu.runOpcode();
                 assert(actual==cycles && cycles<=budget);

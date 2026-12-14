@@ -106,6 +106,24 @@ int main()
     assert(VU1Exact::recover(-3.0f, 10, 0, recovered) && recovered == -1);
     assert(!VU1Exact::recover(1.5f, 0, 0, recovered));
     assert(!VU1Exact::recover(4194304.0f, 30, 30, recovered));
+    Matrix left, right;
+    for (int i=0;i<16;i++)
+    {
+        left.data[i]=(i%5-2)*1024;
+        right.data[i]=(i%7-3)*2048;
+    }
+    const Matrix referenceProduct = left * right;
+    assert(VU1Exact::qualify(right.data,left.data,4,ms,vs));
+    for (int i=0;i<4;i++)
+    for (int j=0;j<4;j++)
+    {
+        float sum=0;
+        for (int k=0;k<4;k++)
+            sum += static_cast<float>(left.data[i*4+k] >> vs) *
+                   static_cast<float>(right.data[k*4+j] >> ms);
+        assert(VU1Exact::recover(sum,ms,vs,recovered));
+        assert(recovered==referenceProduct.data[i*4+j]);
+    }
     matrix[0] = INT32_MAX;
     assert(!VU1Exact::qualify(matrix, input, 1, ms, vs));
 #ifdef NOODS_PS2

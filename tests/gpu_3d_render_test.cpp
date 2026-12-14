@@ -62,8 +62,9 @@ int main()
     std::vector<uint32_t> color(pixels), attrib(pixels);
     std::vector<int32_t> depth(pixels);
     unsigned varied = 0;
-    for (unsigned scene = 0; scene < 24; scene++)
+    for (unsigned scene = 0; scene < 25; scene++)
     {
+        core->gpu3D.polygonCountOut = scene == 24 ? 0 : count;
         for (int j = 0; j < count; j++)
         {
             auto &p = core->gpu3D.getPolygons()[j];
@@ -91,7 +92,7 @@ int main()
             const int bottom = std::min(191, top + 12 + int(rnd() % 80));
             const int xs[] = {left, right, right - int(rnd() % 10), left + int(rnd() % 10)};
             const int ys[] = {top, top + int(rnd() % 5), bottom, bottom - int(rnd() % 5)};
-            const uint32_t flat = rnd() & 0x3FFFF;
+            const uint32_t flat = (j % 5 == 1) ? 0x3FFFFu : rnd() & 0x3FFFF;
             for (int k = 0; k < p.size; k++)
             {
                 Vertex &v = vertices[j][k];
@@ -99,8 +100,8 @@ int main()
                 v.z = 0x100000 + j * 0x2000 + int(rnd() & 0x1FFF);
                 v.w = (scene & 1) ? 1024 + (rnd() & 127) : 1024;
                 v.color = j & 1 ? flat : rnd() & 0x3FFFF;
-                v.s = int(rnd() % 256) - 64;
-                v.t = int(rnd() % 256) - 64;
+                v.s = (j % 5 == 1) ? 32 : int(rnd() % 256) - 64;
+                v.t = (j % 5 == 1) ? 32 : int(rnd() % 256) - 64;
             }
         }
         r.writeClearColor(~0u, 0x001F001Fu | (scene & 1 ? 0x8000u : 0));
@@ -143,5 +144,5 @@ int main()
         }
     }
     assert(varied > 100000);
-    std::printf("gpu_3d_render_test: OK (24 full frames, %u varied pixels)\n", varied);
+    std::printf("gpu_3d_render_test: OK (25 full frames, %u varied pixels)\n", varied);
 }

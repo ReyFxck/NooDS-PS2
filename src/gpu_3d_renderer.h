@@ -46,6 +46,7 @@ struct Gpu3DDetailProfile
     uint64_t depthFailBoth = 0;
     uint64_t shadowPixels = 0;
     uint64_t textureSamples = 0;
+    uint64_t texelCacheHits = 0, shadeCacheHits = 0;
     uint64_t textureFormat[8] = {};
     uint64_t alphaRejects = 0;
     uint64_t opaqueWrites = 0;

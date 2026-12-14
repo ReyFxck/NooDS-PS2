@@ -395,8 +395,16 @@ void Gpu3DRenderer::finishScanline(int line)
         }
     }
 #endif
+    const bool hasPolygons = polygonFirstWord[line] < polygonEndWord[line];
+#ifdef NOODS_PS2_PORTABLE_TEST
+    const bool skipEmptyEffects = !referenceRasterizer && !hasPolygons;
+#else
+    const bool skipEmptyEffects = !hasPolygons;
+#endif
+    // A cleared line has no edge bits and its AA coverage is 63.
+    // Fog stays live even on a clear line (clear-color fog is legal).
     // Perform edge marking if enabled
-    if (disp3DCnt & BIT(5))
+    if (!skipEmptyEffects && (disp3DCnt & BIT(5)))
     {
         for (int i = line * 256; i < (line + 1) * 256; i++)
         {
@@ -504,7 +512,7 @@ void Gpu3DRenderer::finishScanline(int line)
     }
 
     // Perform anti-aliasing if enabled
-    if (disp3DCnt & BIT(4))
+    if (!skipEmptyEffects && (disp3DCnt & BIT(4)))
     {
         for (int i = line * 256; i < (line + 1) * 256; i++)
         {
@@ -1269,18 +1277,22 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
 
     // Interpolate the texture coordinates of the polygon edges on the current line
     // Interpolation is unsigned, so temporarily convert the signed values to unsigned
-    int32_t s1 = static_cast<int32_t>(interpolateEdgeValue(leftEdge,
-        static_cast<uint32_t>(static_cast<int32_t>(vertices[v[0]]->s) + 0xFFFF),
-        static_cast<uint32_t>(static_cast<int32_t>(vertices[v[1]]->s) + 0xFFFF))) - 0xFFFF;
-    int32_t t1 = static_cast<int32_t>(interpolateEdgeValue(leftEdge,
-        static_cast<uint32_t>(static_cast<int32_t>(vertices[v[0]]->t) + 0xFFFF),
-        static_cast<uint32_t>(static_cast<int32_t>(vertices[v[1]]->t) + 0xFFFF))) - 0xFFFF;
-    int32_t s2 = static_cast<int32_t>(interpolateEdgeValue(rightEdge,
-        static_cast<uint32_t>(static_cast<int32_t>(vertices[v[2]]->s) + 0xFFFF),
-        static_cast<uint32_t>(static_cast<int32_t>(vertices[v[3]]->s) + 0xFFFF))) - 0xFFFF;
-    int32_t t2 = static_cast<int32_t>(interpolateEdgeValue(rightEdge,
-        static_cast<uint32_t>(static_cast<int32_t>(vertices[v[2]]->t) + 0xFFFF),
-        static_cast<uint32_t>(static_cast<int32_t>(vertices[v[3]]->t) + 0xFFFF))) - 0xFFFF;
+    int32_t s1 = 0, t1 = 0, s2 = 0, t2 = 0;
+    if (!fastRasterizer || polygon->textureFmt)
+    {
+        s1 = static_cast<int32_t>(interpolateEdgeValue(leftEdge,
+            static_cast<uint32_t>(static_cast<int32_t>(vertices[v[0]]->s) + 0xFFFF),
+            static_cast<uint32_t>(static_cast<int32_t>(vertices[v[1]]->s) + 0xFFFF))) - 0xFFFF;
+        t1 = static_cast<int32_t>(interpolateEdgeValue(leftEdge,
+            static_cast<uint32_t>(static_cast<int32_t>(vertices[v[0]]->t) + 0xFFFF),
+            static_cast<uint32_t>(static_cast<int32_t>(vertices[v[1]]->t) + 0xFFFF))) - 0xFFFF;
+        s2 = static_cast<int32_t>(interpolateEdgeValue(rightEdge,
+            static_cast<uint32_t>(static_cast<int32_t>(vertices[v[2]]->s) + 0xFFFF),
+            static_cast<uint32_t>(static_cast<int32_t>(vertices[v[3]]->s) + 0xFFFF))) - 0xFFFF;
+        t2 = static_cast<int32_t>(interpolateEdgeValue(rightEdge,
+            static_cast<uint32_t>(static_cast<int32_t>(vertices[v[2]]->t) + 0xFFFF),
+            static_cast<uint32_t>(static_cast<int32_t>(vertices[v[3]]->t) + 0xFFFF))) - 0xFFFF;
+    }
 
     // Keep track of shadow mask polygons
     if (polygon->mode == 3 && polygon->id == 0) // Shadow mask polygon
@@ -1385,7 +1397,12 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
     auto sampleTexture = [&](int s, int t)
     {
         if (reuseTexel && texelValid && s == lastS && t == lastT)
+        {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+            if (profileSampled) detailProfile.texelCacheHits++;
+#endif
             return lastTexel;
+        }
         uint32_t value = readTexture(polygon, s, t, basePalette,
             textureSizeShiftS, profileSampled);
         if (reuseTexel)
@@ -1394,6 +1411,13 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
         }
         return value;
     };
+
+    // With constant vertex color, texture mode and toon state fixed for
+    // this polygon scanline, identical texels produce identical shaded
+    // colors. This deliberately does not cache depth, alpha tests or writes.
+    const bool reuseShade = flatColor && reuseTexel;
+    bool shadeValid = false;
+    uint32_t lastShadeTexel = 0, lastShade = 0;
 
     // Draw a line segment
     for (uint32_t x = beginX; x < endX; x++)
@@ -1587,12 +1611,27 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
                     static_cast<uint32_t>(t2 + 0xFFFF))) - 0xFFFF;
             texel = sampleTexture(s >> 4, t >> 4);
 #endif
+            if (reuseShade && shadeValid && lastShadeTexel == texel)
+            {
+                color = lastShade;
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+                if (profileSampled) detailProfile.shadeCacheHits++;
+#endif
+            }
+            else
+            {
             // Apply texture blending
             // These formulas are a translation of the pseudocode from GBATEK to C++
             switch (polygon->mode)
             {
                 case 0: // Modulation
                 {
+                    // Multiplication by (63+1) is exactly the identity.
+                    if (fastRasterizer && color == 0xFFFFFFu)
+                    {
+                        color = texel;
+                        break;
+                    }
                     uint8_t r = ((((texel >>  0) & 0x3F) + 1) * (((color >>  0) & 0x3F) + 1) - 1) / 64;
                     uint8_t g = ((((texel >>  6) & 0x3F) + 1) * (((color >>  6) & 0x3F) + 1) - 1) / 64;
                     uint8_t b = ((((texel >> 12) & 0x3F) + 1) * (((color >> 12) & 0x3F) + 1) - 1) / 64;
@@ -1638,6 +1677,13 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
                     color = (a << 18) | (b << 12) | (g << 6) | r;
                     break;
                 }
+            }
+            if (reuseShade)
+            {
+                shadeValid = true;
+                lastShadeTexel = texel;
+                lastShade = color;
+            }
             }
         }
         else if (polygon->mode == 2) // Toon/Highlight (no texture)

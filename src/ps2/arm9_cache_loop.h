@@ -60,5 +60,42 @@ inline unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     }
     return guest;
 }
+// Execute only the pending suffix of a verified cache-line walk. Do not
+// replay the ADD or CMP if the previous event already executed it.
+inline unsigned runFrom(const Decoded &d, uint32_t *r, uint32_t &cpsr,
+    uint32_t pc, unsigned entry, uint32_t &nextPc, uint32_t &cycles, uint32_t budget)
+{
+    if (!entry) return run(d,r,cpsr,pc,nextPc,cycles,budget);
+    if (!d.valid || entry > 3 || !budget) return 0;
+    cycles = 0;
+    unsigned guest = 0;
+    nextPc = pc + entry * 4u;
+    if (entry == 1)
+    {
+        r[d.counter] += 32u;
+        ++cycles; ++guest; nextPc += 4u; ++entry;
+    }
+    if (entry == 2 && cycles < budget)
+    {
+        const uint32_t value = r[d.counter], limit = r[d.limit], sub = value-limit;
+        const uint32_t overflow = ((value ^ limit) & (value ^ sub) & 0x80000000u) >> 3;
+        cpsr = (cpsr & 0x0FFFFFFFu) | (sub & 0x80000000u) |
+            (!sub ? 0x40000000u : 0u) | (value >= limit ? 0x20000000u : 0u) | overflow;
+        ++cycles; ++guest; nextPc += 4u; ++entry;
+    }
+    if (entry != 3) return guest;
+    const bool taken = ((cpsr >> 31) ^ (cpsr >> 28)) & 1u;
+    const unsigned branchCost = taken ? 3u : 1u;
+    if (budget - cycles < branchCost) return guest;
+    ++guest; cycles += branchCost; nextPc = taken ? pc : pc + 16u;
+    if (taken && budget - cycles >= 3u)
+    {
+        uint32_t extra = 0, next = pc;
+        const unsigned n = run(d,r,cpsr,pc,next,extra,budget-cycles);
+        if (n) { guest += n; cycles += extra; nextPc = next; }
+    }
+    return guest;
+}
+
 }
 #endif

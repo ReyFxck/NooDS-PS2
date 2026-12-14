@@ -94,5 +94,37 @@ unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     cycles = iterations * (taken ? 5u : 3u) + (prefix ? 2u : 0u);
     return iterations * 3u + (prefix ? 2u : 0u);
 }
+// Resume a validated loop at ANDS or Bcc, as happens when a previous
+// scheduler slot consumed the load/test prefix. The pending flags/value
+// are architectural state, not a new RAM read. Only after a taken branch
+// may the ordinary loop helper read RAM again.
+template<typename Read>
+unsigned runFrom(const Decoded &d, uint32_t *r, uint32_t &cpsr,
+    uint32_t pc, unsigned entry, uint32_t &nextPc, uint32_t &cycles,
+    uint32_t budget, Read read)
+{
+    if (!entry) return run(d,r,cpsr,pc,nextPc,cycles,budget,read);
+    if (!d.valid || entry > 2 || !budget) return 0;
+    unsigned guest = 0;
+    cycles = 0;
+    nextPc = pc + entry * 4u;
+    if (entry == 1)
+    {
+        Ps2ArmAlu::execute(d.opcode,r,&cpsr);
+        ++guest; ++cycles; nextPc = pc + 8u;
+    }
+    const bool taken = Ps2ArmAlu::conditionPassed(d.condition,cpsr);
+    const unsigned branchCost = taken ? 3u : 1u;
+    if (budget - cycles < branchCost) return guest;
+    ++guest; cycles += branchCost; nextPc = taken ? pc : pc + 12u;
+    if (taken && budget - cycles >= 2u)
+    {
+        uint32_t extra = 0, next = pc;
+        const unsigned n = run(d,r,cpsr,pc,next,extra,budget-cycles,read);
+        if (n) { guest += n; cycles += extra; nextPc = next; }
+    }
+    return guest;
+}
+
 }
 #endif

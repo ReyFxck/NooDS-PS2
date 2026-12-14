@@ -23,10 +23,15 @@ namespace VU1G3D
     static bool initialized = false;
     static bool available = false;
     static uint16_t mark = 0;
-    static Stats counters = {"not-initialized", 0, 0, 0, 0};
-    static clock_t vuTicks = 0, eeTicks = 0;
-    static bool benchmarkDone = false, profitable = false;
-    Stats stats() { return counters; }
+    struct Calibration
+    {
+        Stats stats = {"not-initialized", 0, 0, 0, 0};
+        clock_t vuTicks = 0, eeTicks = 0;
+        bool done = false, profitable = false;
+    };
+    static Calibration matrixCalibration, boxCalibration;
+    Stats stats() { return boxCalibration.stats; }
+    Stats matrixStats() { return matrixCalibration.stats; }
 
     // EE <-> VU transfers are aligned quadwords. Do not access the mapped
     // registers/memory with ordinary compiler-generated scalar memcpy.
@@ -62,7 +67,7 @@ namespace VU1G3D
         if (available)
             std::printf("[VU1] %s; continuing with exact EE geometry.\n", reason);
         available = false;
-        counters.status = reason;
+        matrixCalibration.stats.status = boxCalibration.stats.status = reason;
     }
 
     static bool waitIdle(bool checkMark)
@@ -177,15 +182,22 @@ namespace VU1G3D
             fail("microprogram self-test failed");
             return;
         }
-        counters.status = "self-test-passed; measuring";
+        matrixCalibration.stats.status = boxCalibration.stats.status = "self-test-passed; measuring";
         std::printf("[VU1] Self-test passed; measuring exact batches.\n");
     }
 
     bool tryTransform(const int32_t* matrix, const int32_t* input,
                       int32_t* output, int count)
     {
-        if (!available || (benchmarkDone && !profitable) ||
-            count < 8 || count > MAX_VERTICES) return false;
+        if (!available || (count != 4 && count < 8) || count > MAX_VERTICES)
+            return false;
+        Calibration &cal = count == 4 ? matrixCalibration : boxCalibration;
+        if (cal.done && !cal.profitable) return false;
+        Stats &counters = cal.stats;
+        auto &benchmarkDone = cal.done;
+        auto &profitable = cal.profitable;
+        auto &vuTicks = cal.vuTicks;
+        auto &eeTicks = cal.eeTicks;
 
         clock_t begin = benchmarkDone ? 0 : clock();
         unsigned ms, vs;

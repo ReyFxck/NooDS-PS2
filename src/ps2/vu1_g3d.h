@@ -33,6 +33,7 @@ namespace VU1G3D
         uint32_t qualified, rejected, accelerated, checked;
     };
     Stats stats();
+    Stats matrixStats();
 }
 
 #endif

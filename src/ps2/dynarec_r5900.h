@@ -90,6 +90,7 @@ struct R5900DynarecProfile
     uint64_t activeRomCopyBodyBlocks = 0;
     uint64_t activeRomCopyCandidates = 0, activeRomCopyMemoryRejects = 0;
     uint64_t activeCacheWalks = 0, activeCacheWalkGuest = 0;
+    uint64_t activePollResumes = 0, activeCacheWalkResumes = 0;
     uint64_t activeDirectPolls = 0, activeDirectPollGuest = 0;
     uint64_t activeNativeTraces = 0;
     uint64_t activeNativePrefixes = 0;

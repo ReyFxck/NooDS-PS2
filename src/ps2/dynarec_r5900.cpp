@@ -12473,49 +12473,61 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // allocating/validating a generic JIT block or creating a write journal.
     // Match the live pipeline and direct code page; only main RAM reads
     // qualify and the usual scheduler deadline still bounds every iteration.
+    const uint32_t fastOp0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
+    const uint32_t fastOp1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
+    // The exact ANDS/BNE suffix signatures are narrow; the complete loop
+    // and both live pipeline words still have to match the same RAM page.
     if (!thumb && (guestPc >> 24) == 2 &&
-        (CpuBackendAccess::pipelineOpcode(cpu, 0) & 0xFF7000F0u) == 0xE15000B0u &&
-        (CpuBackendAccess::pipelineOpcode(cpu, 1) & 0xFFF00FF0u) == 0xE0100000u &&
-        (guestPc & 0xFFFu) <= 0xFE8u)
+        (((fastOp0 & 0xFF7000F0u) == 0xE15000B0u &&
+          (fastOp1 & 0xFFF00FF0u) == 0xE0100000u) ||
+         ((fastOp0 & 0xFFF00FF0u) == 0xE0100000u && fastOp1 == 0x1AFFFFFCu) ||
+         fastOp0 == 0x1AFFFFFCu))
     {
         Core *core = CpuBackendAccess::getCore(cpu);
         const uint8_t *page = memory->getDirectReadPageCached(0, guestPc);
         if (page && core && !core->isGbaMode() && !core->getSyncQuantum())
         {
-            const uint32_t offset = guestPc & 0xFFFu;
-            uint32_t ops[3];
-            std::memcpy(ops, page + offset, sizeof(ops));
-            if (ops[0] == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
-                ops[1] == CpuBackendAccess::pipelineOpcode(cpu, 1))
+            const unsigned entry = fastOp0 == 0x1AFFFFFCu ? 2u :
+                ((fastOp0 & 0xFFF00FF0u) == 0xE0100000u ? 1u : 0u);
+            const uint32_t basePc = guestPc - entry * 4u;
+            const uint32_t offset = basePc & 0xFFFu;
+            if ((basePc >> 12) == (guestPc >> 12) && offset <= 0xFE8u)
             {
-                const auto d = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
-                if (d.valid)
+                uint32_t ops[4];
+                std::memcpy(ops, page + offset, sizeof(ops));
+                if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
-                    uint32_t regs[16];
-                    regs[d.base] = CpuBackendAccess::readReg(cpu, d.base);
-                    regs[d.opcode & 15u] = CpuBackendAccess::readReg(cpu, d.opcode & 15u);
-                    uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
-                    const unsigned n = Arm9PollLoop::run(d, regs, flags, guestPc, nextPc,
-                        cycles, cycleBudget, [&](uint32_t address, uint16_t *value) {
-                            if ((address >> 24) != 2) return false;
-                            const uint8_t *data = memory->getDirectReadPageCached(0, address);
-                            if (!data) return false;
-                            std::memcpy(value, data + (address & 0xFFFu), 2);
-                            return true;
-                        });
-                    if (n)
+                    const auto d = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
+                    if (d.valid)
                     {
-                        uint32_t nextOps[2];
-                        std::memcpy(nextOps, page + (nextPc & 0xFFFu), sizeof(nextOps));
-                        if (CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
-                                &d.result, 1, flags, nextPc, nextOps[0], nextOps[1]))
+                        uint32_t regs[16];
+                        regs[d.result] = CpuBackendAccess::readReg(cpu, d.result);
+                        regs[d.base] = CpuBackendAccess::readReg(cpu, d.base);
+                        regs[d.opcode & 15u] = CpuBackendAccess::readReg(cpu, d.opcode & 15u);
+                        uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
+                        const unsigned n = Arm9PollLoop::runFrom(d, regs, flags, basePc, entry, nextPc,
+                            cycles, cycleBudget, [&](uint32_t address, uint16_t *value) {
+                                if ((address >> 24) != 2) return false;
+                                const uint8_t *data = memory->getDirectReadPageCached(0, address);
+                                if (!data) return false;
+                                std::memcpy(value, data + (address & 0xFFFu), 2);
+                                return true;
+                            });
+                        if (n)
                         {
-                            if (guestInstructions) *guestInstructions = n;
-                            DYNAREC_PROFILE(profile.activeExecutions++;
-                                profile.activeGuestInstructions += n; profile.activeCycles += cycles;
-                                profile.activePollLoops++; profile.activePollGuest += n;
-                                profile.activeDirectPolls++; profile.activeDirectPollGuest += n);
-                            return static_cast<int>(cycles);
+                            uint32_t nextOps[2];
+                            std::memcpy(nextOps, page + (nextPc & 0xFFFu), sizeof(nextOps));
+                            if (CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
+                                    &d.result, 1, flags, nextPc, nextOps[0], nextOps[1]))
+                            {
+                                if (guestInstructions) *guestInstructions = n;
+                                DYNAREC_PROFILE(profile.activeExecutions++;
+                                    profile.activeGuestInstructions += n; profile.activeCycles += cycles;
+                                    profile.activePollLoops++; profile.activePollGuest += n;
+                                    profile.activeDirectPolls++; profile.activeDirectPollGuest += n;
+                                    if (entry) profile.activePollResumes++);
+                                return static_cast<int>(cycles);
+                            }
                         }
                     }
                 }
@@ -12525,36 +12537,45 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     // Cache maintenance is modeled as a no-op. Recognize the precise
     // cache-line walk before the generic block/JIT verification overhead.
-    if (!thumb && cycleBudget >= 3u && (guestPc & 0xFFFu) <= 0xFE8u &&
-        Arm9CacheLoop::isCandidate(CpuBackendAccess::pipelineOpcode(cpu, 0)))
+    if (!thumb && (Arm9CacheLoop::isCandidate(fastOp0) ||
+        ((fastOp0 & 0xFFF00FFFu) == 0xE2800020u && (fastOp1 & 0xFFF0FFF0u) == 0xE1500000u) ||
+        ((fastOp0 & 0xFFF0FFF0u) == 0xE1500000u && fastOp1 == 0xBAFFFFFBu) ||
+        fastOp0 == 0xBAFFFFFBu))
     {
         Core *core = CpuBackendAccess::getCore(cpu);
         const uint8_t *page = memory->getDirectReadPageCached(0, guestPc);
         if (page && core && !core->isGbaMode() && !core->getSyncQuantum())
         {
-            uint32_t ops[4];
-            std::memcpy(ops, page + (guestPc & 0xFFFu), sizeof(ops));
-            if (ops[0] == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
-                ops[1] == CpuBackendAccess::pipelineOpcode(cpu, 1))
+            const unsigned entry = fastOp0 == 0xBAFFFFFBu ? 3u :
+                ((fastOp0 & 0xFFF0FFF0u) == 0xE1500000u ? 2u :
+                ((fastOp0 & 0xFFF00FFFu) == 0xE2800020u ? 1u : 0u));
+            const uint32_t basePc = guestPc - entry * 4u;
+            if ((basePc >> 12) == (guestPc >> 12) && (basePc & 0xFFFu) <= 0xFE8u)
             {
-                const auto d = Arm9CacheLoop::decode(ops);
-                if (d.valid)
+                uint32_t ops[5];
+                std::memcpy(ops, page + (basePc & 0xFFFu), sizeof(ops));
+                if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
-                    uint32_t regs[16];
-                    regs[d.counter] = CpuBackendAccess::readReg(cpu, d.counter);
-                    regs[d.limit] = CpuBackendAccess::readReg(cpu, d.limit);
-                    uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
-                    unsigned n = Arm9CacheLoop::run(d, regs, flags, guestPc, nextPc, cycles, cycleBudget);
-                    uint32_t nextOps[2];
-                    std::memcpy(nextOps, page + (nextPc & 0xFFFu), sizeof(nextOps));
-                    if (n && CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
-                            &d.counter, 1, flags, nextPc, nextOps[0], nextOps[1]))
+                    const auto d = Arm9CacheLoop::decode(ops);
+                    if (d.valid)
                     {
-                        if (guestInstructions) *guestInstructions = n;
-                        DYNAREC_PROFILE(profile.activeExecutions++;
-                            profile.activeGuestInstructions += n; profile.activeCycles += cycles;
-                            profile.activeCacheWalks++; profile.activeCacheWalkGuest += n);
-                        return static_cast<int>(cycles);
+                        uint32_t regs[16];
+                        regs[d.counter] = CpuBackendAccess::readReg(cpu, d.counter);
+                        regs[d.limit] = CpuBackendAccess::readReg(cpu, d.limit);
+                        uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
+                        unsigned n = Arm9CacheLoop::runFrom(d, regs, flags, basePc, entry, nextPc, cycles, cycleBudget);
+                        uint32_t nextOps[2];
+                        std::memcpy(nextOps, page + (nextPc & 0xFFFu), sizeof(nextOps));
+                        if (n && CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
+                                &d.counter, 1, flags, nextPc, nextOps[0], nextOps[1]))
+                        {
+                            if (guestInstructions) *guestInstructions = n;
+                            DYNAREC_PROFILE(profile.activeExecutions++;
+                                profile.activeGuestInstructions += n; profile.activeCycles += cycles;
+                                profile.activeCacheWalks++; profile.activeCacheWalkGuest += n;
+                                if (entry) profile.activeCacheWalkResumes++);
+                            return static_cast<int>(cycles);
+                        }
                     }
                 }
             }
