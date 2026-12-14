@@ -302,6 +302,9 @@ int main()
         gpu.drawScanline(0);
     const Gpu2DTextDetailCounters &detail = gpu.getProfile().textDetail;
     assert(detail.culledTiles > 0);
-    assert(detail.paletteReads + detail.rejected == detail.writes);
+    // Uniform tiles and decoded-row caches can write several pixels from
+    // one palette lookup. Rejected pixels must never require a palette read.
+    assert(detail.writes > 0 && detail.rejected <= detail.writes);
+    assert(detail.paletteReads <= detail.writes - detail.rejected);
 #endif
 }

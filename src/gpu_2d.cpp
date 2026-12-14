@@ -379,35 +379,21 @@ void Gpu2D::drawScanline(int line)
     const int bgMosaicLine =
         (bgMosaicSize > 1) ? (line - (line % bgMosaicSize)) : line;
 
-    // Early-out for full-screen fade (MASTER_BRIGHT or BLDCNT with BLDY==16).
-    // If the entire screen fades to solid white/black, skip all layer drawing,
-    // compositing, and per-pixel blending. Just fill the framebuffer line.
+    // MASTER_BRIGHT is downstream of display capture. Engine A must
+    // still compose its raw line, even when the LCD is solid black/white.
+    // Affine backgrounds also need their internal coordinates advanced.
     const uint8_t masterBrightMode = (masterBright >> 14) & 0x3;
     const uint8_t masterBrightFactor = std::min(masterBright & 0x1F, 16);
     const uint8_t blendMode = (bldCnt >> 6) & 0x3;
-    const bool bldAllLayers = (bldCnt & 0x3F) == 0x3F; // All 6 layers (BG0-3, OBJ, backdrop) enabled
-    const bool blendFullFade = (blendMode == 2 || blendMode == 3) && bldY == 16 && bldAllLayers;
-
-    if ((masterBrightMode == 1 && masterBrightFactor == 16) || // White fade
-        (masterBrightMode == 2 && masterBrightFactor == 16) || // Black fade
-        blendFullFade)
+    if (engine && plainTextMode && masterBrightFactor == 16 &&
+        (masterBrightMode == 1 || masterBrightMode == 2) &&
+        ((dispCnt >> 16) & 3u) != 3)
     {
-        // Skip all rendering, compose directly to framebuffer
-        uint32_t fillColor = 0;
-        if (masterBrightMode == 1 && masterBrightFactor == 16)
-            fillColor = 0x3FFFFu; // White in 18-bit
-        else if (masterBrightMode == 2 && masterBrightFactor == 16)
-            fillColor = 0;        // Black
-        else if (blendMode == 2) // Brightness increase to white
-            fillColor = 0x3FFFFu;
-        else // blendMode == 3, brightness decrease to black
-            fillColor = 0;
-
-        // Profile the clear phase only
 #ifdef NOODS_PROFILE
         ProfileScope profile(this, GPU2D_PROFILE_CLEAR);
 #endif
-        gpu2dFill32(&framebuffer[line * 256], 256, fillColor | BIT(25) | BIT(26)); // Mark as opaque
+        gpu2dFill32(&framebuffer[line * 256], 256,
+            masterBrightMode == 1 ? 0x3FFFFu : 0u);
         return;
     }
 
@@ -529,7 +515,24 @@ void Gpu2D::drawScanline(int line)
             {
                 for (int i = 0; i < count; i++)
                 {
-                    if (textCoveredPixels == 256) break;
+                    if (textCoveredPixels == 256)
+                    {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+                        // A whole skipped BG is still culled work; account
+                        // for it using the same sampling policy as drawText.
+                        if (profileEnabled)
+                            for (int skipped=i; skipped<count; ++skipped)
+                                if (profileSample64(runProfile.textDetailSampleState,
+                                        0x620u + static_cast<uint32_t>(engine)))
+                                {
+                                    ++runProfile.textDetailSamples;
+                                    ++runProfile.textDetail.calls;
+                                    runProfile.textDetail.culledTiles +=
+                                        32 + ((bgHOfs[textOrder[skipped]] & 7) != 0);
+                                }
+#endif
+                        break;
+                    }
                     textFirstBackground = i == 0;
                     drawText(textOrder[i], line, bgMosaicLine);
                 }

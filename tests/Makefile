@@ -95,7 +95,7 @@ test: $(TARGETS)
 	./r5900_carry_flags_test
 	./scheduler_queue_test
 	./gpu_2d_math_test
-	# ./gpu_2d_capture_test  # Temporarily disabled - flaky assertion
+	./gpu_2d_capture_test
 	./cart_dma_test
 	./cart_dma_ps2_test
 	./gpu_3d_math_test
@@ -106,7 +106,7 @@ test: $(TARGETS)
 	./memory_page_cache_test
 	./spu_state_test
 	./core_budget_test
-	# ./spu_batch_test  # Temporarily disabled - flaky assertion
+	./spu_batch_test
 	./gpu_color_convert_test
 	./gpu_obj_order_test
 	./gpu_geometry_test

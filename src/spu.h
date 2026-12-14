@@ -161,6 +161,7 @@ class Spu
 
         // Core cycle at which the last NDS sample was run
         int64_t lastSampleCycles = 0;
+        bool catchingUp = false;
 
         void runGbaSample();
         void runSample();
