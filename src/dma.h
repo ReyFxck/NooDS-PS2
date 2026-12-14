@@ -31,6 +31,12 @@ class Dma
         Dma(Core *core, bool cpu);
 
         void trigger(int mode, uint8_t channels = 0x0F);
+        bool hasTrigger(int mode) const
+        {
+            if (mode < 0 || mode > 7) return false;
+            if (cpu) mode <<= 1;
+            return mode <= 7 && triggerMasks[mode] != 0;
+        }
 
         uint32_t readDmaSad(int channel) { return dmaSad[channel]; }
         uint32_t readDmaDad(int channel) { return dmaDad[channel]; }

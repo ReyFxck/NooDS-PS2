@@ -4,7 +4,7 @@
 
 // Recognize the SDK-style card status loop without assuming a game or PC:
 // LDR status,[base,#imm]; ANDS ready,status,#0x00800000; BEQ skip;
-// ... side-effectful card data transfer (never executed here) ...
+// ... card data transfer (only the guarded copy helper can batch it) ...
 // skip: ANDS busy,status,#0x80000000; BNE loop.
 // Only the side-effect-free status path or a prefix prior to the data
 // transfer is eligible. The caller fences execution at scheduler deadlines.
@@ -62,6 +62,50 @@ inline void testBit(uint32_t bit, uint32_t status, uint32_t &dest, uint32_t &cps
     cpsr = (cpsr & 0x1FFFFFFFu) | (dest & 0x80000000u) |
         (!dest ? 0x40000000u : 0u) | (bit == 0x80000000u ? 0x20000000u : 0u);
 }
+// Exact nine-instruction card-to-RAM loop with a 512-word destination
+// limit. The body is checked in full, independent of game or guest PC.
+// The callback must consume only event-free card words, stopping before
+// the final word, and must validate/limit the destination before writing.
+template<class Fetch>
+bool isCopyLoop(uint32_t pc, Fetch fetch)
+{
+    constexpr uint32_t ops[] = {0xE5962000u, 0xE2121502u, 0x0A000003u,
+        0xE5951000u, 0xE3500C02u, 0x37881100u, 0x32800001u,
+        0xE2121102u, 0x1AFFFFF6u};
+    for (unsigned i = 0; i < 9; ++i)
+    {
+        uint32_t op;
+        if (!fetch(pc + i * 4u, op) || op != ops[i]) return false;
+    }
+    return true;
+}
+
+template<class Copy>
+unsigned runCopy(uint32_t status, uint32_t *r, uint32_t &cpsr,
+    uint32_t &cycles, uint32_t budget, Copy copy)
+{
+    if (budget < 11u || r[6] != ROMCTRL || r[5] != 0x04100010u ||
+        (status & 0x80800000u) != 0x80800000u) return 0;
+    unsigned count = budget / 11u;
+    if (count > 32u) count = 32u;
+    const bool store = r[0] < 512u;
+    if (store && count > 512u - r[0]) count = 512u - r[0];
+    // If full, the guest still consumes card words, but discards the
+    // values. CMP's overflow flag is preserved by the final ANDS.
+    const uint32_t index = r[0];
+    const unsigned n = copy(store, r[8] + (index << 2), count);
+    if (!n || n > count) return 0;
+    if (store) r[0] += n;
+    r[2] = status;
+    r[1] = 0x80000000u;
+    const uint32_t cmp = (store ? r[0] - 1u : index);
+    const uint32_t sub = cmp - 512u;
+    const uint32_t overflow = ((cmp ^ 512u) & (cmp ^ sub) & 0x80000000u) >> 3;
+    cpsr = (cpsr & 0x0FFFFFFFu) | 0xA0000000u | overflow;
+    cycles = n * 11u;
+    return n * 9u;
+}
+
 inline unsigned run(const Decoded &d, uint32_t status, uint32_t *r,
     uint32_t &cpsr, uint32_t pc, uint32_t &nextPc, uint32_t &cycles, uint32_t budget)
 {

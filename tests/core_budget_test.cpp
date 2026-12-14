@@ -33,6 +33,7 @@
 #include "../src/ps2/arm9_copy_loop.h"
 #include "../src/ps2/arm9_poll_loop.h"
 #include "../src/ps2/arm9_rom_poll.h"
+#include "../src/ps2/arm9_cache_loop.h"
 #include "../src/ps2/counter_loop.h"
 #include "../src/ps2/arm_pc_ops.h"
 #include "../src/ps2/arm_extra_mem.h"
@@ -467,6 +468,35 @@ namespace
                 if (status & 0x00800000u) assert(guest <= 3); // do not consume card data
             }
             std::puts("ARM9 ROMCTRL polling loop differential: OK");
+        }
+
+        // Cache maintenance loop uses the interpreter as an oracle, including
+        // partial branches and signed wraparound at the comparison.
+        {
+            const uint32_t ops[] = {0xEE070F35u,0xE2800020u,0xE1500001u,0xBAFFFFFBu};
+            auto d=Arm9CacheLoop::decode(ops);
+            assert(d.valid);
+            for (unsigned i=0;i<4;i++) core->memory.write<uint32_t>(0,pc+i*4,ops[i]);
+            for (unsigned trial=0;trial<1800;trial++)
+            {
+                uint32_t r[16] = {};
+                for (unsigned i=0;i<15;i++) r[i]=rnd();
+                if (trial%3==0) r[1]=r[0]+(trial%300)*32u;
+                if (trial%3==1) { r[0]=0x7FFFFFE0u+(trial&31); r[1]=0x7FFFFFFFu; }
+                uint32_t flags=(rnd()&0xF8000000u)|0x1Fu;
+                uint32_t next=pc, cycles=0, budget=trial%900;
+                CpuBackendAccess::writeCpsr(cpu,flags);
+                for (unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(cpu,i,r[i]);
+                CpuBackendAccess::branchTo(cpu,pc,false);
+                const unsigned n=Arm9CacheLoop::run(d,r,flags,pc,next,cycles,budget);
+                unsigned actual=0;
+                for (unsigned i=0;i<n;i++) actual+=cpu.runOpcode();
+                assert(actual==cycles && cycles<=budget);
+                assert(next==CpuBackendAccess::nextInstructionAddress(cpu));
+                assert(flags==CpuBackendAccess::readCpsr(cpu));
+                for (unsigned i=0;i<15;i++) assert(r[i]==CpuBackendAccess::readReg(cpu,i));
+            }
+            std::puts("ARM9 cache-line walk differential: OK");
         }
 
         for (bool arm7 : {false,true})

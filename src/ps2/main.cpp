@@ -2077,6 +2077,7 @@ int main(int argc, char **argv)
         clock_t profMaxReportTicks = 0;
         int profFrames = 0;
         uint64_t sessionRomPolls = 0, sessionRomPollGuest = 0;
+        uint64_t sessionRomCopyBlocks = 0, sessionRomCopyWords = 0;
         uint64_t sessionDirectPolls = 0, sessionDirectPollGuest = 0;
         uint32_t profLastRomHits = core->cartridgeNds.getRomCacheHits();
         uint32_t profLastRomMisses = core->cartridgeNds.getRomCacheMisses();
@@ -2503,6 +2504,8 @@ int main(int argc, char **argv)
                 const R5900DynarecProfile &jitProfile = dynarec.getProfile();
                 sessionRomPolls += jitProfile.activeRomPolls;
                 sessionRomPollGuest += jitProfile.activeRomPollGuest;
+                sessionRomCopyBlocks += jitProfile.activeRomCopyBlocks;
+                sessionRomCopyWords += jitProfile.activeRomCopyWords;
                 sessionDirectPolls += jitProfile.activeDirectPolls;
                 sessionDirectPollGuest += jitProfile.activeDirectPollGuest;
                 double arm7JitCoverage = 0.0;
@@ -2651,9 +2654,10 @@ int main(int argc, char **argv)
                         (unsigned long)windowHits, (unsigned long)windowMisses,
                         (unsigned long)windowSeeks, (unsigned long long)windowReadBytes,
                         ticksToMs(romIo.maxReadTicks), (unsigned long long)romIo.shortReads);
-                    appendReport("ARM9 session romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu\n",
+                    appendReport("ARM9 session romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu\n",
                         (unsigned long long)sessionRomPolls, (unsigned long long)sessionRomPollGuest,
-                        (unsigned long long)sessionDirectPolls, (unsigned long long)sessionDirectPollGuest);
+                        (unsigned long long)sessionDirectPolls, (unsigned long long)sessionDirectPollGuest,
+                        (unsigned long long)sessionRomCopyBlocks, (unsigned long long)sessionRomCopyWords);
                     // Guest stdout is often absent on ARMSX2. Persist
                     // sampled phase estimates (ms/frame) and hot interpreted
                     // instructions so a slow scene can be attributed.
@@ -2746,7 +2750,7 @@ int main(int argc, char **argv)
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
-                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu\n"
+                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu cacheWalks=%llu cacheWalkGuest=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
@@ -2788,7 +2792,10 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeCounterLoops,(unsigned long long)j.activeCounterGuest,
                             (unsigned long long)j.activePollLoops,(unsigned long long)j.activePollGuest,
                             (unsigned long long)j.activeRomPolls,(unsigned long long)j.activeRomPollGuest,
-                            (unsigned long long)j.activeDirectPolls,(unsigned long long)j.activeDirectPollGuest,name,
+                            (unsigned long long)j.activeDirectPolls,(unsigned long long)j.activeDirectPollGuest,
+                            (unsigned long long)j.activeRomCopyBlocks,(unsigned long long)j.activeRomCopyWords,
+                            (unsigned long long)j.activeRomCopyCandidates,(unsigned long long)j.activeRomCopyMemoryRejects,
+                            (unsigned long long)j.activeCacheWalks,(unsigned long long)j.activeCacheWalkGuest,name,
                             ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
                             (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed,
                             (unsigned long long)j.activeMetadataColdEvictions,

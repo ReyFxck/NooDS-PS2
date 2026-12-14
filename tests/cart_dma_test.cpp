@@ -9,6 +9,8 @@
 
 #include "../src/core.h"
 #include "../src/settings.h"
+#include "../src/cpu_backend.h"
+#include "../src/ps2/arm9_rom_poll.h"
 
 static std::string fixture(int size)
 {
@@ -99,6 +101,78 @@ int main()
             assert(bool(core->cartridgeNds.readRomCtrl(cpu) & (1u << 23)) == (i != 127));
             assert(bool(core->interpreter[cpu].readIrf() & (1u << 19)) == (i == 127));
         }
+    }
+    // Differential of the exact nine-opcode CPU-driven cart copy loop,
+    // with the real B7 transfer buffer and real interpreter as oracle.
+    {
+        auto &cart = core->cartridgeNds;
+        auto &cpu = core->interpreter[0];
+        constexpr uint32_t pc = 0x02001000u, dest = 0x02003000u;
+        const uint32_t ops[] = {0xE5962000u,0xE2121502u,0x0A000003u,
+            0xE5951000u,0xE3500C02u,0x37881100u,0x32800001u,
+            0xE2121102u,0x1AFFFFF6u};
+        auto start = [&]() {
+            while (cart.readRomCtrl(0) & (1u<<23)) cart.readRomDataIn(0);
+            cart.writeRomCmdOutL(0, ~0u, 0x900000B7u);
+            cart.writeRomCmdOutH(0, ~0u, 0);
+            cart.writeRomCtrl(0, ~0u, 0x81000000u);
+        };
+        auto fetch = [&](uint32_t address, uint32_t &op) {
+            op = core->memory.read<uint32_t>(0,address); return true;
+        };
+        for (unsigned i=0;i<9;i++) core->memory.write<uint32_t>(0,pc+i*4,ops[i]);
+        assert(Arm9RomPoll::isCopyLoop(pc,fetch));
+        core->memory.write<uint32_t>(0,pc+20,0xE1A00000u);
+        assert(!Arm9RomPoll::isCopyLoop(pc,fetch));
+        core->memory.write<uint32_t>(0,pc+20,ops[5]);
+        for (uint32_t index : {0u, 497u, 511u, 512u, 0x80000000u, 0xFFFFFFFFu})
+        for (unsigned budget : {10u, 11u, 21u, 22u, 44u, 352u, 1000u})
+        {
+            start();
+            uint32_t r[16] = {};
+            r[0]=index; r[1]=0x55555555u; r[2]=0xA5A5A5A5u;
+            r[5]=0x04100010u; r[6]=0x040001A4u; r[8]=dest;
+            uint32_t flags=0xF800001Fu, cycles=0;
+            CpuBackendAccess::writeCpsr(cpu,flags);
+            for (unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(cpu,i,r[i]);
+            CpuBackendAccess::branchTo(cpu,pc,false);
+            auto *page=core->memory.getDirectWritePageCached(0,dest);
+            assert(page);
+            for (unsigned i=0;i<512;i++) core->memory.write<uint32_t>(0,dest+i*4,0xDEADBEEFu);
+            const uint64_t before=core->getRunProfile().scheduleCalls;
+            const unsigned count=Arm9RomPoll::runCopy(cart.readRomCtrl(0),r,flags,cycles,budget,
+                [&](bool store,uint32_t address,unsigned words) {
+                    return cart.copyDataWordsNoEvents(0,store ? page+(address-dest) : nullptr,words);
+                });
+            assert((budget < 11) == (count == 0));
+            assert(core->getRunProfile().scheduleCalls==before);
+            uint32_t fast[512];
+            for (unsigned i=0;i<512;i++) fast[i]=core->memory.read<uint32_t>(0,dest+i*4);
+            const auto following=cart.readRomDataIn(0);
+            start();
+            for (unsigned i=0;i<512;i++) core->memory.write<uint32_t>(0,dest+i*4,0xDEADBEEFu);
+            unsigned actual=0;
+            for (unsigned i=0;i<count;i++) actual+=cpu.runOpcode();
+            assert(cycles==actual && cycles<=budget);
+            assert(CpuBackendAccess::nextInstructionAddress(cpu)==pc);
+            assert(CpuBackendAccess::readCpsr(cpu)==flags);
+            for (unsigned i=0;i<15;i++) assert(CpuBackendAccess::readReg(cpu,i)==r[i]);
+            for (unsigned i=0;i<512;i++) assert(fast[i]==core->memory.read<uint32_t>(0,dest+i*4));
+            assert(following==cart.readRomDataIn(0));
+        }
+        // The final word and a live card DMA must not be consumed in bulk.
+        start(); cpu.writeIrf(~0u,~0u);
+        assert(cart.copyDataWordsNoEvents(0,nullptr,128)==127);
+        assert(cart.copyDataWordsNoEvents(0,nullptr,1)==0);
+        assert(!(cpu.readIrf() & (1u<<19)));
+        cart.readRomDataIn(0);
+        assert(cpu.readIrf() & (1u<<19));
+        start();
+        core->dma[0].writeDmaCnt(0,~0u,0xA8000001u);
+        assert(core->dma[0].hasTrigger(5));
+        assert(cart.copyDataWordsNoEvents(0,nullptr,32)==0);
+        core->dma[0].writeDmaCnt(0,~0u,0);
+        std::puts("ARM9 cart copy loop differential: OK");
     }
     unlink(rom.c_str());
     std::remove((rom + ".sav").c_str());

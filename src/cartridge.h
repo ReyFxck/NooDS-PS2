@@ -195,6 +195,9 @@ class CartridgeNds: public Cartridge
         uint8_t  readAuxSpiData(bool cpu) { return auxSpiData[cpu]; }
         uint32_t readRomCtrl(bool cpu)    { return romCtrl[cpu];    }
         uint32_t readRomDataIn(bool cpu);
+        // Consecutive ordinary data words with no DMA/IRQ side effects.
+        // The last word is always left for the regular MMIO handler.
+        unsigned copyDataWordsNoEvents(bool cpu, uint8_t *destination, unsigned words);
 
         void writeAuxSpiCnt(bool cpu, uint16_t mask, uint16_t value);
         void writeAuxSpiData(bool cpu, uint8_t value);

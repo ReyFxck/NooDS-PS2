@@ -1266,6 +1266,30 @@ inline uint32_t cardReadWord(const uint8_t *data, size_t size, uint32_t address)
 }
 }
 
+unsigned CartridgeNds::copyDataWordsNoEvents(bool cpu, uint8_t *destination, unsigned words)
+{
+    // Only the ordinary B7 transfer has a contiguous plain byte buffer.
+    // Secure/header/chip commands and the protected area keep the exact
+    // per-word handlers. A null destination discards the consumed words.
+    if (!words || cmdMode != CMD_DATA || (romCtrl[cpu] & 0x80800000u) != 0x80800000u ||
+        romAddrReal[cpu] < 0x8000u || !rom ||
+        core->dma[cpu].hasTrigger(cpu ? 2 : 5) ||
+        readCount[cpu] >= blockSize[cpu]) return 0;
+    // Leave the final word for the standard DMA/IRQ/status transition.
+    const unsigned remaining = (blockSize[cpu] - readCount[cpu]) / 4u;
+    if (remaining <= 1) return 0;
+    const uint64_t address = uint64_t(romAddrVirt[cpu]) + readCount[cpu];
+    if (address >= static_cast<uint64_t>(romCapacity) ||
+        address >= static_cast<uint64_t>(romSize)) return 0;
+    words = std::min(words, remaining - 1u);
+    words = std::min<uint64_t>(words, (static_cast<uint64_t>(romCapacity) - address) / 4u);
+    words = std::min<uint64_t>(words, (static_cast<uint64_t>(romSize) - address) / 4u);
+    if (!words) return 0;
+    if (destination) std::memcpy(destination, rom + address, words * 4u);
+    readCount[cpu] += words * 4u;
+    return words;
+}
+
 uint32_t CartridgeNds::readRomDataIn(bool cpu)
 {
     // Don't transfer if the word ready bit isn't set
