@@ -85,6 +85,7 @@ struct R5900DynarecProfile
     uint64_t activeCopyPrefixes = 0;
     uint64_t activeCounterLoops = 0, activeCounterGuest = 0;
     uint64_t activePollLoops = 0, activePollGuest = 0;
+    uint64_t activeRomPolls = 0, activeRomPollGuest = 0;
     uint64_t activeNativeTraces = 0;
     uint64_t activeNativePrefixes = 0;
     uint64_t activeNativeVariants = 0;

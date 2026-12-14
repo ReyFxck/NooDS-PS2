@@ -32,6 +32,7 @@
 #include "../src/ps2/arm9_branch.h"
 #include "../src/ps2/arm9_copy_loop.h"
 #include "../src/ps2/arm9_poll_loop.h"
+#include "../src/ps2/arm9_rom_poll.h"
 #include "../src/ps2/counter_loop.h"
 #include "../src/ps2/arm_pc_ops.h"
 #include "../src/ps2/arm_extra_mem.h"
@@ -410,6 +411,55 @@ namespace
         assert(flags == 0x1F && nextPoll == pc && !pollCycles);
         }
         std::puts("ARM9 polling loop differential: OK");
+        // Actual ARM interpreter differential for the card polling shape.
+        // Substitute a RAM word for ROMCTRL in the reference to exercise
+        // all four ready/busy combinations without consuming any ROM data.
+        {
+            const uint32_t ops[] = {0xE5962000u, 0xE2121502u, 0x0A000003u,
+                0xE5951000u, 0xE3500C02u, 0x37881100u, 0x32800001u,
+                0xE2121102u, 0x1AFFFFF6u};
+            auto fetch = [&](uint32_t addr, uint32_t &word) {
+                const unsigned idx = (addr - pc) / 4;
+                if (idx >= sizeof(ops)/sizeof(ops[0])) return false;
+                word = ops[idx]; return true;
+            };
+            auto poll = Arm9RomPoll::decode(pc, ops[0], ops[1], fetch);
+            assert(poll.valid && poll.tail == 28);
+            assert(Arm9RomPoll::address(poll, 0x040001A4u) == Arm9RomPoll::ROMCTRL);
+            assert(!Arm9RomPoll::decode(pc, 0xE5B62000u, ops[1], fetch).valid);
+            assert(!Arm9RomPoll::decode(pc, ops[0], 0xE2122502u, fetch).valid);
+            for (unsigned i = 0; i < sizeof(ops)/sizeof(ops[0]); ++i)
+                core->memory.write<uint32_t>(0,pc+i*4,ops[i]);
+            assert(core->memory.read<uint32_t>(0,Arm9RomPoll::ROMCTRL) ==
+                core->cartridgeNds.readRomCtrl(0));
+            assert(core->memory.read<uint32_t>(0,0x04100010u) == 0);
+            for (unsigned trial = 0; trial < 1600; ++trial)
+            {
+                uint32_t status = (rnd() & ~0x80800000u) |
+                    ((trial & 1u) ? 0x80000000u : 0) |
+                    ((trial & 2u) ? 0x00800000u : 0);
+                uint32_t r[16] = {};
+                for (unsigned i=0;i<15;++i) r[i]=rnd();
+                r[6] = ram;
+                uint32_t flags = (rnd() & 0xF8000000u) | 0x1Fu;
+                uint32_t budget = 2 + (trial / 4) % 400;
+                uint32_t next = pc, cycles = 0;
+                core->memory.write<uint32_t>(0,ram,status);
+                CpuBackendAccess::writeCpsr(cpu,flags);
+                for (unsigned i=0;i<15;++i) CpuBackendAccess::writeReg(cpu,i,r[i]);
+                CpuBackendAccess::branchTo(cpu,pc,false);
+                unsigned guest = Arm9RomPoll::run(poll,status,r,flags,pc,next,cycles,budget);
+                unsigned actual = 0;
+                for (unsigned i=0;i<guest;++i) actual += cpu.runOpcode();
+                assert(actual == cycles && cycles <= budget);
+                assert(next == CpuBackendAccess::nextInstructionAddress(cpu));
+                assert(flags == CpuBackendAccess::readCpsr(cpu));
+                for (unsigned i=0;i<15;++i) assert(r[i] == CpuBackendAccess::readReg(cpu,i));
+                if (status & 0x00800000u) assert(guest <= 3); // do not consume card data
+            }
+            std::puts("ARM9 ROMCTRL polling loop differential: OK");
+        }
+
         for (bool arm7 : {false,true})
         for (bool thumb : {false,true})
         for (bool add : {false,true})

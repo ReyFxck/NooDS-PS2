@@ -2680,11 +2680,13 @@ int main(int argc, char **argv)
                         collectTopHotPc(cpu ? arm7Profile : arm9Profile, hot, 4);
                         for (const auto &entry : hot)
                             if (entry.samples)
-                                appendReport("CPU%u interpreted pc=%08lX op=%08lX/%08lX cpsr=%08lX samples=%lu nextEventCycles=%lu\n",
+                                appendReport("CPU%u interpreted pc=%08lX op=%08lX/%08lX cpsr=%08lX samples=%lu nextEventCycles=%lu addr=%08lX rn=%08lX rd=%08lX rm=%08lX target=%08lX\n",
                                     cpu ? 7u : 9u, (unsigned long)entry.pc,
                                     (unsigned long)entry.opcode, (unsigned long)entry.nextOpcode,
                                     (unsigned long)entry.cpsr, (unsigned long)entry.samples,
-                                    (unsigned long)entry.nextEventCycles);
+                                    (unsigned long)entry.nextEventCycles, (unsigned long)entry.memoryAddress,
+                                    (unsigned long)entry.rnValue, (unsigned long)entry.rdValue,
+                                    (unsigned long)entry.rmValue, (unsigned long)entry.branchTarget);
                     }
                     for (int rank = 0; rank < 6; ++rank)
                     {
@@ -2719,7 +2721,7 @@ int main(int argc, char **argv)
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
-                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu\n"
+                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
@@ -2759,7 +2761,8 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeNativeVariants,
                             (unsigned long long)j.activeSelectiveRetired, name,
                             (unsigned long long)j.activeCounterLoops,(unsigned long long)j.activeCounterGuest,
-                            (unsigned long long)j.activePollLoops,(unsigned long long)j.activePollGuest,name,
+                            (unsigned long long)j.activePollLoops,(unsigned long long)j.activePollGuest,
+                            (unsigned long long)j.activeRomPolls,(unsigned long long)j.activeRomPollGuest,name,
                             ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
                             (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed,
                             (unsigned long long)j.activeMetadataColdEvictions,

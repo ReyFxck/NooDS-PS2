@@ -540,6 +540,9 @@ class Memory
         uint16_t rcnt = 0;
 
         template <typename T> T readFallback(bool cpu, uint32_t address);
+#ifdef NOODS_PS2
+        uint32_t readCardWord(bool cpu, uint32_t address);
+#endif
         template <typename T> void writeFallback(bool cpu, uint32_t address, T value);
 
         template <typename T> T ioRead9(uint32_t address);
@@ -582,6 +585,16 @@ template <typename T> FORCE_INLINE T Memory::read(bool cpu, uint32_t address)
     address &= ~(sizeof(T) - 1);
 
 #ifdef NOODS_PS2
+    // ARM7 GBA mappings differ. Restrict the shortcut to ARM9 DS card
+    // registers: both aligned word reads have exact handlers, and data
+    // reads still consume a word and trigger their usual DMA/IRQ behavior.
+    if (!cpu && sizeof(T) == 4 && (address == 0x040001A4u || address == 0x04100010u))
+    {
+#ifdef NOODS_PROFILE
+        profileAccess(cpu, rawAddress, sizeof(T), false, false, false);
+#endif
+        return static_cast<T>(readCardWord(cpu, address));
+    }
     // Palette and OAM are only 2 KiB each, so they intentionally stay out of
     // the 4 KiB sparse page tables. ARM9 software (including common copy
     // loops) hits them frequently, though, and routing every access through

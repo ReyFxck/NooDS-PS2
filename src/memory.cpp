@@ -477,6 +477,22 @@ void Memory::updateMap7(uint32_t start, uint32_t end)
     }
 }
 
+#ifdef NOODS_PS2
+uint32_t Memory::readCardWord(bool cpu, uint32_t address)
+{
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+    clock_t timingStart = 0;
+    bool timingSampled = beginMmioTiming(timingStart);
+#endif
+    const uint32_t value = address == 0x040001A4u ?
+        core->cartridgeNds.readRomCtrl(cpu) : core->cartridgeNds.readRomDataIn(cpu);
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+    endMmioTiming(false, timingStart, timingSampled);
+#endif
+    return value;
+}
+#endif
+
 template <typename T> T Memory::readFallback(bool cpu, uint32_t address)
 {
     uint8_t *data = nullptr;

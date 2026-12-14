@@ -1238,6 +1238,34 @@ void CartridgeNds::writeRomCtrl(bool cpu, uint32_t mask, uint32_t value)
     }
 }
 
+namespace
+{
+// The card transfer buffer is little-endian. On EE, a naturally aligned
+// word can be loaded directly rather than assembled from four byte loads.
+// Preserve unaligned access and pad a truncated tail with open-bus bytes.
+inline uint32_t cardReadWord(const uint8_t *data, size_t size, uint32_t address)
+{
+    if (data && address < size && size - address >= 4)
+    {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+        uint32_t result;
+        std::memcpy(&result, data + address, sizeof(result));
+        return result;
+#endif
+    }
+    uint32_t result = 0xFFFFFFFFu;
+    if (data && address < size)
+    {
+        const size_t count = std::min<size_t>(4, size - address);
+        for (size_t i = 0; i < count; ++i)
+            result = (result & ~(0xFFu << (i * 8))) |
+                (static_cast<uint32_t>(data[address + i]) << (i * 8));
+    }
+    return result;
+}
+}
+
 uint32_t CartridgeNds::readRomDataIn(bool cpu)
 {
     // Don't transfer if the word ready bit isn't set
@@ -1267,7 +1295,7 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu)
         case CMD_HEADER:
         {
             // Read the ROM header, repeated every 0x1000 bytes
-            return U8TO32(rom, (readCount[cpu] - 4) & 0xFFF);
+            return cardReadWord(rom, romCapacity, (readCount[cpu] - 4) & 0xFFF);
         }
 
         case CMD_CHIP:
@@ -1301,7 +1329,7 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu)
             }
 
             // Read data from the selected secure area block
-            return U8TO32(rom, romAddrVirt[cpu] + readCount[cpu] - 4);
+            return cardReadWord(rom, romCapacity, romAddrVirt[cpu] + readCount[cpu] - 4);
         }
 
         case CMD_DATA:
@@ -1311,7 +1339,7 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu)
             // Some games verify that the first 32KB are unreadable as an anti-piracy measure
             uint32_t address = romAddrVirt[cpu] + readCount[cpu] - 4;
             if (romAddrReal[cpu] + readCount[cpu] <= 0x8000) address = 0x8000 + (address & 0x1FF);
-            if (address < romSize) return U8TO32(rom, address);
+            if (address < romSize) return cardReadWord(rom, romCapacity, address);
         }
     }
 

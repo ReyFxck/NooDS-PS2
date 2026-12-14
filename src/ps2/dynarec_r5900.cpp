@@ -5,6 +5,7 @@
 #include "arm9_dsp.h"
 #include "arm9_memory_ops.h"
 #include "arm9_branch.h"
+#include "arm9_rom_poll.h"
 #include "arm_pc_ops.h"
 #include "arm_extra_mem.h"
 #include "arm_system_ops.h"
@@ -12465,6 +12466,63 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
         return -2;
+    }
+
+    // The card transfer's status register is read-only. A normal JIT
+    // memory block rejects MMIO, so recognize this exact guarded polling
+    // sequence before the ordinary reject/compilation path. Never emulate
+    // ROMDATAIN here: it consumes words and can schedule DMA/interrupts.
+    if (!thumb &&
+        Arm9RomPoll::isCandidate(CpuBackendAccess::pipelineOpcode(cpu, 0),
+            CpuBackendAccess::pipelineOpcode(cpu, 1)))
+    {
+        Core *core = CpuBackendAccess::getCore(cpu);
+        if (core && !core->isGbaMode() && !core->getSyncQuantum())
+        {
+            const uint32_t op0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
+            const uint32_t op1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
+            const uint8_t *page = memory->getDirectReadPageCached(0, guestPc);
+            // Both pipeline words and all examined branch instructions must
+            // still match direct executable memory (including DMA aliases).
+            if (page && (guestPc & 0xFFFu) <= 0xFC0u)
+            {
+                auto fetch = [&](uint32_t addr, uint32_t &op) {
+                    if ((addr >> 12) != (guestPc >> 12)) return false;
+                    std::memcpy(&op, page + (addr & 0xFFFu), 4);
+                    return true;
+                };
+                uint32_t a, b;
+                if (fetch(guestPc, a) && fetch(guestPc + 4u, b) && a == op0 && b == op1)
+                {
+                    auto d = Arm9RomPoll::decode(guestPc, op0, op1, fetch);
+                    if (d.valid && Arm9RomPoll::address(d,
+                            CpuBackendAccess::readReg(cpu, d.base)) == Arm9RomPoll::ROMCTRL)
+                    {
+                        uint32_t regs[16];
+                        regs[d.status] = CpuBackendAccess::readReg(cpu, d.status);
+                        regs[d.ready] = CpuBackendAccess::readReg(cpu, d.ready);
+                        regs[d.busy] = CpuBackendAccess::readReg(cpu, d.busy);
+                        uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
+                        const unsigned n = Arm9RomPoll::run(d, core->cartridgeNds.readRomCtrl(0),
+                            regs, flags, guestPc, nextPc, cycles, cycleBudget);
+                        const uint8_t writes[] = {d.status, d.ready, d.busy};
+                        // This path performs no writes to guest memory.
+                        // Reuse the validated direct page for pipeline refill.
+                        uint32_t p0, p1;
+                        if (n && fetch(nextPc, p0) && fetch(nextPc + 4u, p1) &&
+                            CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
+                                regs, writes, 3, flags, nextPc, p0, p1))
+                        {
+                            if (guestInstructions) *guestInstructions = n;
+                            DYNAREC_PROFILE(profile.activeExecutions++;
+                                profile.activeGuestInstructions += n; profile.activeCycles += cycles;
+                                profile.activeRomPolls++; profile.activeRomPollGuest += n);
+                            return static_cast<int>(cycles);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     synchronizeMemoryMap();

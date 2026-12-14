@@ -83,6 +83,22 @@ int main()
             (uint32_t(bytes[8]) | (uint32_t(bytes[9]) << 8) | (uint32_t(bytes[10]) << 16) | (uint32_t(bytes[11]) << 24)));
         // Drain before changing CPUs/commands: partial reads consumed one word each.
         for (int i = 3; i < 128; i++) core->memory.read<uint32_t>(cpu, 0x4100010);
+        // Main-data command B7: compare every consumed word and the exact
+        // end-of-transfer interrupt on both CPUs (including PS2 fast MMIO).
+        core->interpreter[cpu].writeIrf(~0u, ~0u);
+        core->cartridgeNds.writeRomCmdOutL(cpu, ~0u, 0x900000B7u);
+        core->cartridgeNds.writeRomCmdOutH(cpu, ~0u, 0);
+        core->cartridgeNds.writeRomCtrl(cpu, ~0u, 0x81000000u);
+        for (unsigned i = 0; i < 128; ++i)
+        {
+            const unsigned offset = 0x9000u + i * 4u;
+            const uint32_t expected = uint32_t(bytes[offset]) |
+                (uint32_t(bytes[offset+1]) << 8) | (uint32_t(bytes[offset+2]) << 16) |
+                (uint32_t(bytes[offset+3]) << 24);
+            assert(core->memory.read<uint32_t>(cpu, 0x4100010) == expected);
+            assert(bool(core->cartridgeNds.readRomCtrl(cpu) & (1u << 23)) == (i != 127));
+            assert(bool(core->interpreter[cpu].readIrf() & (1u << 19)) == (i == 127));
+        }
     }
     unlink(rom.c_str());
     std::remove((rom + ".sav").c_str());
