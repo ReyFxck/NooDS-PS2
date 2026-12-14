@@ -131,7 +131,7 @@ struct Gpu2DComposeDetailCounters
     uint64_t semiTransparentPixels = 0;
     uint64_t special3DAlpha = 0;
     uint64_t alphaBlend = 0;
-    uint64_t alphaPairHits = 0, alpha5Pixels = 0;
+    uint64_t alphaPairHits = 0, alpha5Pixels = 0, alpha3dPairHits = 0;
     uint64_t brightUp = 0;
     uint64_t brightDown = 0;
     uint64_t windowChecks = 0;

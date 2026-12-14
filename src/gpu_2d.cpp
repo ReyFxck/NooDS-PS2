@@ -706,6 +706,8 @@ void Gpu2D::drawScanline(int line)
                 // directly and repeated tile colors reuse the last result.
                 uint32_t lastTop = 0, lastLower = 0, lastBlend = 0;
                 bool alphaPairValid = false;
+                uint32_t last3D = 0, last3DLower = 0, last3DBlend = 0;
+                bool alpha3DPairValid = false;
                 auto blend5Cached = [&](uint32_t top, uint32_t lower) -> uint32_t
                 {
                     top &= 0x7FFFu;
@@ -758,9 +760,18 @@ void Gpu2D::drawScanline(int line)
                         if (bldCnt & BIT(8 + blendBits[1][i]))
                         {
                             GPU2D_DETAIL_INC(composeDetail, special3DAlpha, 1);
-                            const uint32_t lower = gpu2dRgb5ToRgb6(layers[1][i]);
-                            const unsigned a = ((raw >> 18) & 63) + 1;
-                            output[i] = gpu2dBlend3D(raw, lower, a);
+                            const uint32_t lower = layers[1][i] & 0x7FFFu;
+                            if (alpha3DPairValid && raw == last3D && lower == last3DLower)
+                            {
+                                GPU2D_DETAIL_INC(composeDetail, alpha3dPairHits, 1);
+                            }
+                            else
+                            {
+                                const unsigned a = ((raw >> 18) & 63) + 1;
+                                last3DBlend = gpu2dBlend3D(raw, gpu2dRgb5ToRgb6(lower), a);
+                                last3D = raw; last3DLower = lower; alpha3DPairValid = true;
+                            }
+                            output[i] = last3DBlend;
                             GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
                             continue;
                         }

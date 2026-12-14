@@ -48,6 +48,7 @@ struct Gpu3DDetailProfile
     uint64_t textureSamples = 0;
     uint64_t texelCacheHits = 0, shadeCacheHits = 0;
     uint64_t textureFormat[8] = {};
+    uint64_t paletteCacheHits = 0;
     uint64_t alphaRejects = 0;
     uint64_t opaqueWrites = 0;
     uint64_t transparentWrites = 0;
@@ -174,9 +175,15 @@ class Gpu3DRenderer
         static uint32_t interpolateEdge(uint32_t v1, uint32_t v2, uint32_t x1, uint32_t x, uint32_t x2, uint32_t w1, uint32_t w2);
         static uint32_t interpolateColor(uint32_t c1, uint32_t c2, uint32_t x1, uint32_t x, uint32_t x2);
 
+        struct PaletteCache {
+            // A decoded color is at most 24 bits; retain an 8-bit tag.
+            // The separate validity mask avoids initializing the color array.
+            uint32_t entries[16];
+            unsigned valid = 0;
+        };
         uint32_t readTexture(_Polygon *polygon, int s, int t,
             uint8_t *basePalette, uint8_t sizeShiftS,
-            bool profileSampled = false);
+            bool profileSampled = false, PaletteCache *cache = nullptr);
         void drawPolygon(int line, int polygonIndex);
 };
 

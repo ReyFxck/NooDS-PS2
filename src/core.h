@@ -247,6 +247,7 @@ class Core
         uint8_t arm9BlockFrameDeferred[ARM9_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm9BlockHotFailures[ARM9_BLOCK_FILTER_SLOTS] = {};
         uint8_t arm9BlockMinCycles[ARM9_BLOCK_FILTER_SLOTS] = {};
+        unsigned arm9BudgetRefreshSlot = 0;
         uint8_t arm9BlockBackEdge[ARM9_BLOCK_FILTER_SLOTS] = {}; // 1 = has backward branch
         uint8_t arm9BlockIterCycles[ARM9_BLOCK_FILTER_SLOTS] = {}; // guestCycles per iteration for back-edge blocks
         uint16_t arm9BlockHotCount = 0;

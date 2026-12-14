@@ -7,6 +7,7 @@
 #include "arm9_branch.h"
 #include "arm9_rom_poll.h"
 #include "arm9_cache_loop.h"
+#include "arm9_fill_loop.h"
 #include "arm_pc_ops.h"
 #include "arm_extra_mem.h"
 #include "arm_system_ops.h"
@@ -414,10 +415,12 @@ bool DynarecR5900::arm7StoreTouchesCode(const R5900CompiledBlock *block,
     return false;
 }
 
-bool DynarecR5900::writeRangeOverlapsCode(uint32_t address, uint8_t size,
+bool DynarecR5900::writeRangeOverlapsCode(uint32_t address, uint32_t size,
     const uint8_t *page)
 {
-    if (!size || blocks.empty()) return false;
+    if (!size) return false;
+    if (!page || size > 4096u - (address & 4095u)) return true;
+    if (blocks.empty()) return false;
     DYNAREC_PROFILE(profile.activeCodeWriteChecks++);
     const uint16_t offset = address & 0xFFFu;
 #ifdef NOODS_PROFILE
@@ -446,7 +449,7 @@ bool DynarecR5900::writeOverlapsCompiledCode(uint32_t address, uint8_t size)
     {
         const uint32_t count = std::min<uint32_t>(4096 - (address & 0xFFFu), remaining);
         auto *page = memory->getDirectWritePageCached(targetCpuId != 0, address);
-        if (writeRangeOverlapsCode(address, static_cast<uint8_t>(count), page))
+        if (writeRangeOverlapsCode(address, count, page))
             return true;
         address += count;
         remaining -= count;
@@ -12467,6 +12470,55 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     {
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
         return -2;
+    }
+
+    // SDK startup RAM initialization: recognize live opcodes, never a
+    // game-specific address. All stores stay on one validated physical page.
+    if (!thumb && cycleBudget >= 10 && (guestPc >> 24) == 2 &&
+        Arm9FillLoop::candidate(CpuBackendAccess::pipelineOpcode(cpu, 0),
+            CpuBackendAccess::pipelineOpcode(cpu, 1)) && (guestPc & 4095u) <= 4084u)
+    {
+        Core *core = CpuBackendAccess::getCore(cpu);
+        const uint8_t *page = memory->getDirectReadPageCached(0, guestPc);
+        if (page && core && !core->isGbaMode() && !core->getSyncQuantum())
+        {
+            uint32_t ops[3];
+            std::memcpy(ops, page + (guestPc & 4095u), sizeof(ops));
+            auto d = Arm9FillLoop::decode(ops);
+            if (d.valid && ops[0] == CpuBackendAccess::pipelineOpcode(cpu, 0) &&
+                ops[1] == CpuBackendAccess::pipelineOpcode(cpu, 1))
+            {
+                uint32_t regs[16];
+                regs[d.address] = CpuBackendAccess::readReg(cpu, d.address);
+                regs[d.limit] = CpuBackendAccess::readReg(cpu, d.limit);
+                regs[d.value] = CpuBackendAccess::readReg(cpu, d.value);
+                uint32_t flags = CpuBackendAccess::readCpsr(cpu), cycles = 0;
+                const unsigned n = Arm9FillLoop::run(d, regs, flags, cycles, cycleBudget,
+                    [&](uint32_t address, uint32_t value, unsigned count) {
+                        uint8_t *dest = memory->getDirectWritePageCached(0, address);
+                        if (!dest || dest == page) return 0u;
+                        synchronizeMemoryMap();
+                        if (writeRangeOverlapsCode(address, count * 4u, dest)) return 0u;
+                        dest += address & 4095u;
+                        if (value == (value & 255u) * 0x01010101u)
+                            std::memset(dest, value & 255u, count * 4u);
+                        else
+                            for (unsigned i = 0; i < count; ++i)
+                                std::memcpy(dest + i * 4u, &value, 4);
+                        return count;
+                    });
+                if (n)
+                {
+                    CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
+                        &d.address, 1, flags, guestPc, ops[0], ops[1]);
+                    if (guestInstructions) *guestInstructions = n;
+                    DYNAREC_PROFILE(profile.activeExecutions++;
+                        profile.activeGuestInstructions += n; profile.activeCycles += cycles;
+                        profile.activeFillBlocks++; profile.activeFillWords += n / 3u);
+                    return static_cast<int>(cycles);
+                }
+            }
+        }
     }
 
     // A very common RAM wait loop is only three opcodes. Handle it before

@@ -60,8 +60,18 @@ void DivSqrt::divide()
             }
             else if ((int32_t)divDenom != 0)
             {
-                divResult    = divNumer / (int32_t)divDenom;
-                divRemResult = divNumer % (int32_t)divDenom;
+                const int32_t denom = static_cast<int32_t>(divDenom);
+                if (divNumer >= INT32_MIN && divNumer <= INT32_MAX &&
+                    !(divNumer == INT32_MIN && denom == -1))
+                {
+                    divResult = static_cast<int32_t>(divNumer) / denom;
+                    divRemResult = static_cast<int32_t>(divNumer) % denom;
+                }
+                else
+                {
+                    divResult = divNumer / denom;
+                    divRemResult = divNumer % denom;
+                }
             }
             else // Division by 0
             {
@@ -80,8 +90,18 @@ void DivSqrt::divide()
             }
             else if (divDenom != 0)
             {
-                divResult    = divNumer / divDenom;
-                divRemResult = divNumer % divDenom;
+                if (divNumer >= INT32_MIN && divNumer <= INT32_MAX &&
+                    divDenom >= INT32_MIN && divDenom <= INT32_MAX &&
+                    !(divNumer == INT32_MIN && divDenom == -1))
+                {
+                    divResult = static_cast<int32_t>(divNumer) / static_cast<int32_t>(divDenom);
+                    divRemResult = static_cast<int32_t>(divNumer) % static_cast<int32_t>(divDenom);
+                }
+                else
+                {
+                    divResult = divNumer / divDenom;
+                    divRemResult = divNumer % divDenom;
+                }
             }
             else // Division by 0
             {
@@ -95,17 +115,14 @@ void DivSqrt::divide()
 
 void DivSqrt::squareRoot()
 {
-    // Calculate the square root result
-    switch (sqrtCnt & 0x0001) // Square root mode
-    {
-        case 0: // 32-bit
-            sqrtResult = sqrt((uint32_t)sqrtParam);
-            break;
-
-        case 1: // 64-bit
-            sqrtResult = sqrtl(sqrtParam);
-            break;
-    }
+    // Floating-point sqrt can round UINT64_MAX to 2^32. Clamp the
+    // estimate before converting and correct it in exact integer arithmetic.
+    const uint64_t input = (sqrtCnt & 1u) ? sqrtParam : static_cast<uint32_t>(sqrtParam);
+    const double estimate = std::sqrt(static_cast<double>(input));
+    uint64_t root = estimate >= 4294967295.0 ? 0xFFFFFFFFull : static_cast<uint32_t>(estimate);
+    while (root * root > input) --root;
+    while (root < 0xFFFFFFFFull && (root + 1u) * (root + 1u) <= input) ++root;
+    sqrtResult = static_cast<uint32_t>(root);
 }
 
 void DivSqrt::writeDivCnt(uint16_t mask, uint16_t value)
@@ -153,23 +170,26 @@ void DivSqrt::writeSqrtCnt(uint16_t mask, uint16_t value)
 {
     // Write to the SQRTCNT register
     mask &= 0x0001;
-    sqrtCnt = (sqrtCnt & ~mask) | (value & mask);
-
+    const uint16_t next = (sqrtCnt & ~mask) | (value & mask);
+    if (next == sqrtCnt) return;
+    sqrtCnt = next;
     squareRoot();
 }
 
 void DivSqrt::writeSqrtParamL(uint32_t mask, uint32_t value)
 {
     // Write to the DIVDENOM register
-    sqrtParam = (sqrtParam & ~((uint64_t)mask)) | (value & mask);
-
+    const uint64_t next = (sqrtParam & ~((uint64_t)mask)) | (value & mask);
+    if (next == sqrtParam) return;
+    sqrtParam = next;
     squareRoot();
 }
 
 void DivSqrt::writeSqrtParamH(uint32_t mask, uint32_t value)
 {
     // Write to the SQRTPARAM register
-    sqrtParam = (sqrtParam & ~((uint64_t)mask << 32)) | ((uint64_t)(value & mask) << 32);
-
-    squareRoot();
+    const uint64_t next = (sqrtParam & ~((uint64_t)mask << 32)) | ((uint64_t)(value & mask) << 32);
+    if (next == sqrtParam) return;
+    sqrtParam = next;
+    if (sqrtCnt & 1u) squareRoot();
 }

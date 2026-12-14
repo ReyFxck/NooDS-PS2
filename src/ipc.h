@@ -21,7 +21,7 @@
 #define IPC_H
 
 #include <cstdint>
-#include <queue>
+#include <cstddef>
 
 class Core;
 
@@ -41,7 +41,18 @@ class Ipc
     private:
         Core *core;
 
-        std::queue<uint32_t> fifos[2];
+        // The hardware FIFO has exactly sixteen words. No heap allocation
+        // or deque bookkeeping is required for the hot ARM9/ARM7 mailbox.
+        struct Fifo {
+            uint32_t words[16] = {};
+            unsigned head = 0, count = 0;
+            bool empty() const { return count == 0; }
+            unsigned size() const { return count; }
+            uint32_t front() const { return words[head]; }
+            void push(uint32_t word) { words[(head + count) & 15u] = word; ++count; }
+            void pop() { head = (head + 1u) & 15u; --count; }
+            void clear() { head = count = 0; }
+        } fifos[2];
 
         uint16_t ipcSync[2] = {};
         uint16_t ipcFifoCnt[2] = { 0x0101, 0x0101 };

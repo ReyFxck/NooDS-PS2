@@ -224,6 +224,11 @@ void Core::runNdsFrame()
     {
         arm9BlockQuotaPaused = false;
         memset(arm9BlockFrameDeferred, 0, sizeof(arm9BlockFrameDeferred));
+        // Cycle requirements can change with branch flags and native prefixes.
+        // Re-offer a rotating fraction once per frame, not on every budget miss.
+        for (size_t slot = arm9BudgetRefreshSlot; slot < ARM9_BLOCK_FILTER_SLOTS; slot += 16)
+            if (arm9BlockMinCycles[slot] > 2) arm9BlockMinCycles[slot] = 2;
+        arm9BudgetRefreshSlot = (arm9BudgetRefreshSlot + 1) & 15u;
     }
     if (arm7BlockRunner)
     {
@@ -298,6 +303,8 @@ void Core::runNdsFrame()
                             if (arm9StepCycles > 0)
                             {
                                 arm9BlockHotFailures[hotSlot] = 0;
+                                if (arm9StepCycles < arm9BlockMinCycles[hotSlot])
+                                    arm9BlockMinCycles[hotSlot] = static_cast<uint8_t>(arm9StepCycles);
 #ifdef NOODS_PROFILE
                                 if (profileEnabled)
                                     runProfile.arm9BlockExecutions++;
@@ -358,6 +365,8 @@ void Core::runNdsFrame()
                                         arm9StepInstructions += nextInstructions
                                             ? nextInstructions : 1;
                                         arm9BlockHotFailures[nextSlot] = 0;
+                                        if (nextCycles < arm9BlockMinCycles[nextSlot])
+                                            arm9BlockMinCycles[nextSlot] = static_cast<uint8_t>(nextCycles);
                                         chainedBlocks++;
 #ifdef NOODS_PROFILE
                                         if (profileEnabled)

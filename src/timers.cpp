@@ -59,7 +59,7 @@ void Timers::overflow(int timer)
 
     // If the next timer has count-up timing enabled, tick it now
     // In count-up timing mode, the timer only ticks when the previous timer overflows
-    if (timer < 3 && (tmCntH[timer + 1] & BIT(2)) && ++timers[timer + 1] == 0)
+    if (timer < 3 && (tmCntH[timer + 1] & 0x84u) == 0x84u && ++timers[timer + 1] == 0)
         overflow(timer + 1);
 }
 
@@ -72,40 +72,26 @@ void Timers::writeTmCntL(int timer, uint16_t mask, uint16_t value)
 
 void Timers::writeTmCntH(int timer, uint16_t mask, uint16_t value)
 {
-    bool dirty = false;
-
-    // Update the current timer value if it's running on the scheduler
-    if ((tmCntH[timer] & BIT(7)) && (timer == 0 || !(value & BIT(2))))
-        timers[timer] = 0x10000 - ((endCycles[timer] - core->getGlobalCycles()) >> shifts[timer]);
-
-    // Update the timer shift if the prescaler setting was changed
-    // The prescaler allows timers to tick at frequencies of f/1, f/64, f/256, or f/1024 (when not in count-up mode)
-    if (mask & 0x00FF)
-    {
-        int shift = (((value & 0x0003) && (timer == 0 || !(value & BIT(2)))) ? (4 + (value & 0x0003) * 2) : 0);
-        if (shifts[timer] != shift)
-        {
-            shifts[timer] = shift;
-            dirty = true;
-        }
-    }
-
-    // Reload the counter if the enable bit changes from 0 to 1
-    if (!(tmCntH[timer] & BIT(7)) && (value & BIT(7)))
-    {
-        timers[timer] = tmCntL[timer];
-        dirty = true;
-    }
-
-    // Write to one of the TMCNT_H registers
     mask &= 0x00C7;
-    tmCntH[timer] = (tmCntH[timer] & ~mask) | (value & mask);
-
-    // Schedule a timer overflow if the timer changed and isn't in count-up mode
-    if (dirty && (tmCntH[timer] & BIT(7)) && (timer == 0 || !(tmCntH[timer] & BIT(2))))
+    const uint16_t old = tmCntH[timer];
+    const uint16_t next = (old & ~mask) | (value & mask);
+    const bool oldScheduled = (old & BIT(7)) && (timer == 0 || !(old & BIT(2)));
+    const bool newScheduled = (next & BIT(7)) && (timer == 0 || !(next & BIT(2)));
+    const unsigned shift = ((next & 3u) && (timer == 0 || !(next & BIT(2))))
+        ? 4u + (next & 3u) * 2u : 0u;
+    // Preserve the elapsed value using the OLD clock source and prescaler.
+    if (oldScheduled && (!newScheduled || shifts[timer] != shift))
+        timers[timer] = 0x10000u - ((endCycles[timer] - core->getGlobalCycles()) >> shifts[timer]);
+    if (!(old & BIT(7)) && (next & BIT(7)))
+        timers[timer] = tmCntL[timer];
+    const bool reschedule = newScheduled && (!oldScheduled || shifts[timer] != shift);
+    shifts[timer] = shift;
+    tmCntH[timer] = next;
+    if (reschedule)
     {
-        core->schedule(Task(&overflowTask[timer], (0x10000 - timers[timer]) << shifts[timer], TASK_PROFILE_TIMER));
-        endCycles[timer] = core->getGlobalCycles() + ((0x10000 - timers[timer]) << shifts[timer]);
+        const uint32_t delay = (0x10000u - timers[timer]) << shifts[timer];
+        endCycles[timer] = core->getGlobalCycles() + delay;
+        core->schedule(Task(&overflowTask[timer], delay, TASK_PROFILE_TIMER));
     }
 }
 

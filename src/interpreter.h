@@ -54,6 +54,7 @@ struct InterpreterProfile
     uint64_t instructions = 0;
     uint64_t armInstructions = 0;
     uint64_t thumbInstructions = 0;
+    uint64_t irqRequests = 0, irqEntries = 0, irqStaleTasks = 0, irqModeChanges = 0;
 
     // ARM: data/misc, single transfer, block transfer, branch, coprocessor/SWI.
     uint64_t armClass[5] = {};

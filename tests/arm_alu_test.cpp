@@ -273,6 +273,9 @@ int main()
         assert(!index.overlaps(13, 0x1010, 24, 28, live));
         assert(index.overlaps(14, 0, 1, 2, live));
         assert(index.overlaps(13, 0, 4095, 4096, live));
+        // Bulk stores must check the entire range, including later regions.
+        assert(index.overlaps(99, 0x1010, 1024, 4096, live));
+        assert(!index.overlaps(99, 0x1010, 1024, 4092, live));
         uint32_t probes = 0;
         assert(!index.overlaps(13, 0x1010, 1024, 1028, live, &probes));
         assert(probes == 0);

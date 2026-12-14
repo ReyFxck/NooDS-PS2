@@ -34,6 +34,7 @@
 #include "../src/ps2/arm9_poll_loop.h"
 #include "../src/ps2/arm9_rom_poll.h"
 #include "../src/ps2/arm9_cache_loop.h"
+#include "../src/ps2/arm9_fill_loop.h"
 #include "../src/ps2/counter_loop.h"
 #include "../src/ps2/arm_pc_ops.h"
 #include "../src/ps2/arm_extra_mem.h"
@@ -161,6 +162,89 @@ namespace
             core->spu.writeSoundCnt(ch,~0u,0);
         }
         unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
+        // Hardware mailbox wraps at sixteen words; masks must not fire
+        // write-only strobes for a byte the CPU did not write.
+        {
+            Ipc ipc(core.get());
+            ipc.writeIpcFifoCnt(0, 0xFFFF, 0x8000);
+            ipc.writeIpcFifoCnt(1, 0xFFFF, 0x8000);
+            for (unsigned round=0;round<32;round++)
+            {
+                for(unsigned i=0;i<16;i++) ipc.writeIpcFifoSend(0,~0u,round*16+i);
+                assert(ipc.readIpcFifoCnt(0)&2);
+                ipc.writeIpcFifoSend(0,~0u,0xDEADBEEFu);
+                assert(ipc.readIpcFifoCnt(0)&0x4000);
+                ipc.writeIpcFifoCnt(0,0xFF00,0x0008); // masked clear
+                assert(ipc.readIpcFifoCnt(0)&2);
+                for(unsigned i=0;i<16;i++) assert(ipc.readIpcFifoRecv(1)==round*16+i);
+                assert(ipc.readIpcFifoCnt(0)&1);
+                ipc.writeIpcFifoCnt(0,0xFFFF,0xC000);
+            }
+            ipc.writeIpcFifoSend(0,~0u,123);
+            ipc.writeIpcFifoCnt(0,0x00FF,8);
+            assert(ipc.readIpcFifoCnt(0)&1);
+            std::puts("IPC FIFO wrap, full, clear and masked strobes: OK");
+        }
+        {
+            DivSqrt ds(core.get());
+            ds.writeSqrtCnt(1,1);
+            for (uint64_t root : {0ull,1ull,2ull,65535ull,65536ull,0xFFFFFFFEull,0xFFFFFFFFull})
+            for (int offset=-1;offset<=1;offset++)
+            {
+                if (!root && offset<0) continue;
+                const uint64_t value=root*root+offset;
+                ds.writeSqrtParamL(~0u,static_cast<uint32_t>(value));
+                ds.writeSqrtParamH(~0u,static_cast<uint32_t>(value>>32));
+                const uint64_t got=ds.readSqrtResult();
+                assert(got*got<=value && (got==0xFFFFFFFFull || (got+1)*(got+1)>value));
+            }
+            ds.writeSqrtParamL(~0u,~0u);
+            ds.writeSqrtParamH(~0u,~0u);
+            assert(ds.readSqrtResult()==0xFFFFFFFFu);
+            ds.writeSqrtCnt(1,0);
+            assert(ds.readSqrtResult()==65535u);
+            for (unsigned mode : {1u,2u,3u})
+            {
+                ds.writeDivCnt(3,mode);
+                for (int32_t num : {INT32_MIN,-999,0,999,INT32_MAX})
+                for (int32_t den : {-999,-1,1,999})
+                {
+                    ds.writeDivNumerL(~0u,static_cast<uint32_t>(num));
+                    ds.writeDivNumerH(~0u,num<0?~0u:0u);
+                    ds.writeDivDenomL(~0u,static_cast<uint32_t>(den));
+                    ds.writeDivDenomH(~0u,den<0?~0u:0u);
+                    const uint64_t q=(uint64_t(ds.readDivResultH())<<32)|ds.readDivResultL();
+                    const uint64_t rem=(uint64_t(ds.readDivRemResultH())<<32)|ds.readDivRemResultL();
+                    assert(q==static_cast<uint64_t>(int64_t(num)/den));
+                    assert(rem==static_cast<uint64_t>(int64_t(num)%den));
+                }
+            }
+            std::puts("DIV/SQRT signed division and exact integer root boundaries: OK");
+        }
+        {
+            // Partial IRQ-enable writes retain timer source and running state.
+            auto &t=core->timers[0];
+            t.writeTmCntL(2,0xFFFF,0xFFF0);
+            t.writeTmCntH(2,0xFFFF,0x0081);
+            const uint32_t deadline=t.endCycles[2];
+            t.writeTmCntH(2,0x0040,0x0040);
+            assert(t.readTmCntH(2)==0x00C1 && t.endCycles[2]==deadline && t.shifts[2]==6);
+            t.writeTmCntH(2,4,4);
+            assert(t.readTmCntH(2)==0x00C5 && t.shifts[2]==0);
+            t.writeTmCntH(2,4,0);
+            assert(t.readTmCntH(2)==0x00C1 && t.shifts[2]==6);
+            t.writeTmCntH(2,0x80,0);
+            // A disabled count-up timer must not advance on overflow.
+            t.writeTmCntL(1,0xFFFF,0xFFFF);
+            t.writeTmCntH(1,0xFFFF,0x0084);
+            t.writeTmCntH(1,0x80,0);
+            t.writeTmCntH(0,0xFFFF,0x80);
+            t.endCycles[0]=core->getGlobalCycles();
+            t.overflow(0);
+            assert(t.readTmCntL(1)==0xFFFF);
+            t.writeTmCntH(0,0x80,0);
+            std::puts("Timer masked source transitions and disabled cascades: OK");
+        }
         // Video bank changes invalidate cached data pointers but not code
         // mapped outside VRAM. WRAM changes still invalidate all JIT code.
         const uint32_t staticEpoch = core->memory.getJitMapGeneration();
@@ -483,6 +567,41 @@ namespace
                 if (status & 0x00800000u) assert(guest <= 3); // do not consume card data
             }
             std::puts("ARM9 ROMCTRL polling loop differential: OK");
+        }
+
+        // Startup fill loop: actual interpreter cycles, flags, registers and
+        // memory contents agree for every tested deadline and partial page.
+        {
+            uint32_t ops[] = {0xE1510002u, 0x34810004u, 0x3AFFFFFCu};
+            const auto d = Arm9FillLoop::decode(ops);
+            assert(d.valid);
+            for (unsigned i=0;i<3;i++) core->memory.write<uint32_t>(0,pc+i*4,ops[i]);
+            ops[2] ^= 1; assert(!Arm9FillLoop::decode(ops).valid);
+            for (unsigned trial=0;trial<1000;trial++)
+            {
+                uint32_t r[16] = {};
+                const uint32_t dst = ram + ((trial * 17u) & 1023u) * 4u;
+                r[0]=rnd(); r[1]=dst; r[2]=dst+(trial%500u);
+                uint32_t flags=(rnd()&0xF8000000u)|0x1Fu, cycles=0, budget=trial%600;
+                for (unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(cpu,i,r[i]);
+                CpuBackendAccess::writeCpsr(cpu,flags);
+                CpuBackendAccess::branchTo(cpu,pc,false);
+                const unsigned n=Arm9FillLoop::run(d,r,flags,cycles,budget,
+                    [&](uint32_t addr,uint32_t value,unsigned count) {
+                        assert(addr==dst && (addr&4095u)+count*4u<=4096u);
+                        assert(value==r[0]);
+                        for(unsigned i=0;i<count;i++) core->memory.write<uint32_t>(0,addr+i*4u,~value);
+                        return count;
+                    });
+                unsigned actual=0;
+                for (unsigned i=0;i<n;i++) actual+=cpu.runOpcode();
+                assert(actual==cycles && cycles<=budget);
+                assert(pc==CpuBackendAccess::nextInstructionAddress(cpu));
+                assert(flags==CpuBackendAccess::readCpsr(cpu));
+                for(unsigned i=0;i<15;i++) assert(r[i]==CpuBackendAccess::readReg(cpu,i));
+                for(unsigned i=0;i<n/3;i++) assert(core->memory.read<uint32_t>(0,dst+i*4)==r[0]);
+            }
+            std::puts("ARM9 startup fill differential: OK");
         }
 
         // Cache maintenance loop uses the interpreter as an oracle, including

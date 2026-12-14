@@ -537,6 +537,7 @@ void Gpu3DRenderer::finishScanline(int line)
 FORCE_INLINE uint8_t *Gpu3DRenderer::getTexture(uint32_t address)
 {
     // Get a pointer to texture data
+    if (address >= 0x80000u) return nullptr;
     uint8_t *slot = textureSlots[address >> 17];
     return slot ? &slot[address & 0x1FFFF] : nullptr;
 }
@@ -544,6 +545,7 @@ FORCE_INLINE uint8_t *Gpu3DRenderer::getTexture(uint32_t address)
 FORCE_INLINE uint8_t *Gpu3DRenderer::getPalette(uint32_t address)
 {
     // Get a pointer to palette data
+    if (address >= 0x18000u) return nullptr;
     uint8_t *slot = paletteSlots[address >> 14];
     return slot ? &slot[address & 0x3FFF] : nullptr;
 }
@@ -630,7 +632,7 @@ uint32_t Gpu3DRenderer::interpolateColor(uint32_t c1, uint32_t c2, uint32_t x1, 
 }
 
 uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
-    uint8_t *basePalette, uint8_t sizeShiftS, bool profileSampled)
+    uint8_t *basePalette, uint8_t sizeShiftS, bool profileSampled, PaletteCache *cache)
 {
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
     if (profileSampled)
@@ -687,6 +689,34 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
     const uint32_t us = static_cast<uint32_t>(s);
     const uint32_t ut = static_cast<uint32_t>(t);
 
+    // Decode the palette value only once per index on a synchronous
+    // scanline. The key includes the alpha bits for indexed alpha formats.
+    auto paletteColor = [&](unsigned index, unsigned colorIndex, unsigned alpha, bool maskBit15) -> uint32_t
+    {
+        const unsigned slot = (index ^ (index >> 4)) & 15u;
+        if (cache && (cache->valid & (1u << slot)) &&
+            (cache->entries[slot] >> 24) == index)
+        {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+            if (profileSampled) detailProfile.paletteCacheHits++;
+#endif
+            return cache->entries[slot] & 0xFFFFFFu;
+        }
+        const unsigned offset = colorIndex * 2u;
+        const uint8_t *data = ((polygon->paletteAddr & 0x3FFFu) + offset < 0x4000u)
+            ? basePalette + offset : getPalette(polygon->paletteAddr + offset);
+        if (!data) return 0;
+        uint32_t raw = gpu3dLoad16(data, 0);
+        if (maskBit15) raw &= 0x7FFFu;
+        const uint32_t color = rgba5ToRgba6((alpha << 15) | raw);
+        if (cache)
+        {
+            cache->entries[slot] = color | (index << 24);
+            cache->valid |= 1u << slot;
+        }
+        return color;
+    };
+
     // Decode a texel
     switch (polygon->textureFmt)
     {
@@ -703,9 +733,8 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
             if (!palette) return 0;
 
             // Return the palette color
-            uint16_t color = gpu3dLoad16(palette, (index & 0x1F) * 2) & ~BIT(15);
             uint8_t alpha = (index >> 5) * 4 + (index >> 5) / 2;
-            return rgba5ToRgba6((alpha << 15) | color);
+            return paletteColor(index, index & 0x1F, alpha, true);
         }
 
         case 2: // 4-color palette
@@ -725,7 +754,7 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
             if (!palette) return 0;
 
             // Return the palette color
-            return rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, index * 2));
+            return paletteColor(index, index, 31, false);
         }
 
         case 3: // 16-color palette
@@ -745,7 +774,7 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
             if (!palette) return 0;
 
             // Return the palette color
-            return rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, index * 2));
+            return paletteColor(index, index, 31, false);
         }
 
         case 4: // 256-color palette
@@ -765,7 +794,7 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
             if (!palette) return 0;
 
             // Return the palette color
-            return rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, index * 2));
+            return paletteColor(index, index, 31, false);
         }
 
         case 5: // 4x4 compressed
@@ -779,9 +808,18 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
 
             // Get the palette, using the base for the tile stored in slot 1
             address = 0x20000 + ((polygon->textureAddr & 0x1FFFFu) >> 1) + (((polygon->textureAddr >> 17) == 2) ? 0x10000 : 0);
-            uint16_t palBase = gpu3dLoad16(getTexture(address), tile * 2);
-            uint8_t *palette = getPalette(polygon->paletteAddr + (palBase & 0x3FFF) * 4);
+            const uint8_t *info = getTexture(address + tile * 2u);
+            if (!info) return 0;
+            uint16_t palBase = gpu3dLoad16(info, 0);
+            const uint32_t paletteAddress = polygon->paletteAddr + (palBase & 0x3FFFu) * 4u;
+            uint8_t *palette = getPalette(paletteAddress);
             if (!palette) return 0;
+            auto compressedColor = [&](unsigned i) -> uint32_t {
+                const unsigned offset = i * 2u;
+                const uint8_t *data = ((paletteAddress & 0x3FFFu) + offset < 0x4000u)
+                    ? palette + offset : getPalette(paletteAddress + offset);
+                return data ? rgba5ToRgba6((0x1Fu << 15) | gpu3dLoad16(data, 0)) : 0u;
+            };
 
             // Return the palette color or a transparent or interpolated color based on the mode
             switch ((palBase & 0xC000) >> 14) // Interpolation mode
@@ -789,7 +827,7 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
                 case 0:
                 {
                     if (index == 3) return 0;
-                    return rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, index * 2));
+                    return compressedColor(index);
                 }
 
                 case 1:
@@ -798,8 +836,8 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
                     {
                         case 2:
                         {
-                            uint32_t c1 = rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, 0));
-                            uint32_t c2 = rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, 2));
+                            uint32_t c1 = compressedColor(0);
+                            uint32_t c2 = compressedColor(1);
                             return interpolateColor(c1, c2, 0, 1, 2);
                         }
 
@@ -810,14 +848,14 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
 
                         default:
                         {
-                            return rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, index * 2));
+                            return compressedColor(index);
                         }
                     }
                 }
 
                 case 2:
                 {
-                    return rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, index * 2));
+                    return compressedColor(index);
                 }
 
                 case 3:
@@ -826,21 +864,21 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
                     {
                         case 2:
                         {
-                            uint32_t c1 = rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, 0));
-                            uint32_t c2 = rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, 2));
+                            uint32_t c1 = compressedColor(0);
+                            uint32_t c2 = compressedColor(1);
                             return interpolateColor(c1, c2, 0, 3, 8);
                         }
 
                         case 3:
                         {
-                            uint32_t c1 = rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, 0));
-                            uint32_t c2 = rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, 2));
+                            uint32_t c1 = compressedColor(0);
+                            uint32_t c2 = compressedColor(1);
                             return interpolateColor(c1, c2, 0, 5, 8);
                         }
 
                         default:
                         {
-                            return rgba5ToRgba6((0x1F << 15) | gpu3dLoad16(palette, index * 2));
+                            return compressedColor(index);
                         }
                     }
                 }
@@ -860,19 +898,18 @@ uint32_t Gpu3DRenderer::readTexture(_Polygon *polygon, int s, int t,
             if (!palette) return 0;
 
             // Return the palette color
-            uint16_t color = gpu3dLoad16(palette, (index & 0x07) * 2) & ~BIT(15);
             uint8_t alpha = index >> 3;
-            return rgba5ToRgba6((alpha << 15) | color);
+            return paletteColor(index, index & 7u, alpha, true);
         }
 
         default: // Direct color
         {
             // Get the color data
-            uint8_t *data = getTexture(polygon->textureAddr);
+            uint8_t *data = getTexture(polygon->textureAddr + ((ut << sizeShiftS) + us) * 2u);
             if (!data) return 0;
 
-            // Return the direct color
-            uint16_t color = gpu3dLoad16(data, ((ut << sizeShiftS) + us) * 2);
+            // Both bytes of an aligned texel belong to the resolved slot.
+            uint16_t color = gpu3dLoad16(data, 0);
             uint8_t alpha = (color & BIT(15)) ? 0x1F : 0;
             return rgba5ToRgba6((alpha << 15) | color);
         }
@@ -1394,6 +1431,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
     bool texelValid = false;
     int lastS = 0, lastT = 0;
     uint32_t lastTexel = 0;
+    PaletteCache paletteCache;
     auto sampleTexture = [&](int s, int t)
     {
         if (reuseTexel && texelValid && s == lastS && t == lastT)
@@ -1404,7 +1442,7 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex)
             return lastTexel;
         }
         uint32_t value = readTexture(polygon, s, t, basePalette,
-            textureSizeShiftS, profileSampled);
+            textureSizeShiftS, profileSampled, reuseTexel ? &paletteCache : nullptr);
         if (reuseTexel)
         {
             texelValid = true; lastS = s; lastT = t; lastTexel = value;

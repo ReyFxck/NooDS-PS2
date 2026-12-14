@@ -59,6 +59,39 @@ int main()
     Vertex vertices[count][4] = {};
     core->gpu3D.polygonCountOut = count;
     auto &r = core->gpu3DRenderer;
+    // Exercise slot boundaries independently of raster geometry.
+    {
+        _Polygon p = {};
+        p.sizeS = p.sizeT = 8;
+        p.textureFmt = 7;
+        p.textureAddr = 0x1FFF8;
+        auto *next = core->memory.getTex3D()[1];
+        const uint8_t save0=next[0],save1=next[1];
+        next[0]=0x1F; next[1]=0x80;
+        assert(r.readTexture(&p,4,0,nullptr,3)==r.rgba5ToRgba6(0xF801Fu));
+        next[0]=save0; next[1]=save1;
+        p.textureAddr=0x80000;
+        assert(r.readTexture(&p,0,0,nullptr,3)==0);
+        p.textureFmt=5; p.textureAddr=0;
+        auto **tex=core->memory.getTex3D();
+        tex[1]=nullptr;
+        assert(r.readTexture(&p,0,0,nullptr,3)==0);
+        tex[1]=next;
+        // Palette index crossing a bank must resolve the new slot.
+        auto *pal = core->memory.getPal3D();
+        auto *old = pal[1]; std::vector<uint8_t> extra(0x4000);
+        pal[1]=extra.data(); extra[0]=0x1F;
+        p.textureFmt=4; p.textureAddr=0; p.paletteAddr=0x3FFE;
+        auto *tex0=core->memory.getTex3D()[0];
+        const uint8_t prev=tex0[0]; tex0[0]=1;
+        Gpu3DRenderer::PaletteCache cache;
+        const uint32_t expected=r.rgba5ToRgba6(0xF801Fu);
+        assert(r.readTexture(&p,0,0,pal[0]+0x3FFE,3,false,&cache)==expected);
+        assert(r.readTexture(&p,0,0,pal[0]+0x3FFE,3,false,&cache)==expected);
+        p.paletteAddr=0x17FFE;
+        assert(r.readTexture(&p,0,0,extra.data()+0x3FFE,3)==0);
+        tex0[0]=prev; pal[1]=old;
+    }
     std::vector<uint32_t> color(pixels), attrib(pixels);
     std::vector<int32_t> depth(pixels);
     unsigned varied = 0;

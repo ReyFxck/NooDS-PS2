@@ -91,6 +91,7 @@ struct R5900DynarecProfile
     uint64_t activeRomCopyCandidates = 0, activeRomCopyMemoryRejects = 0;
     uint64_t activeCacheWalks = 0, activeCacheWalkGuest = 0;
     uint64_t activePollResumes = 0, activeCacheWalkResumes = 0;
+    uint64_t activeFillBlocks = 0, activeFillWords = 0;
     uint64_t activeDirectPolls = 0, activeDirectPollGuest = 0;
     uint64_t activeNativeTraces = 0;
     uint64_t activeNativePrefixes = 0;
@@ -347,7 +348,7 @@ class DynarecR5900
         void rememberCompiledCodePages(const R5900CompiledBlock &block, uint32_t id);
         bool compactRetiredBlocks();
         bool writeOverlapsCompiledCode(uint32_t address, uint8_t size);
-        bool writeRangeOverlapsCode(uint32_t address, uint8_t size, const uint8_t *page);
+        bool writeRangeOverlapsCode(uint32_t address, uint32_t size, const uint8_t *page);
         void retireWrittenCode(uint32_t address, uint8_t size);
         int runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *block,
             uint32_t budget, uint32_t *guestInstructions);

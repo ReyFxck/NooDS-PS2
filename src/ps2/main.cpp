@@ -2116,6 +2116,7 @@ int main(int argc, char **argv)
         uint64_t sessionRomPolls = 0, sessionRomPollGuest = 0;
         uint64_t sessionRomCopyBlocks = 0, sessionRomCopyWords = 0, sessionRomCopyBodyBlocks = 0;
         uint64_t sessionPollResumes = 0, sessionCacheWalkResumes = 0;
+        uint64_t sessionFillBlocks = 0, sessionFillWords = 0;
 #if NOODS_PROFILE_LEVEL >= 2
         unsigned profileHistoryRecords = 0;
 #endif
@@ -2148,7 +2149,7 @@ int main(int argc, char **argv)
             uint32_t arm9Pc = 0;
             uint32_t arm7Pc = 0;
             uint32_t arm9Op[2] = {}, arm7Op[2] = {};
-            uint32_t arm9Before[4] = {}, arm9Regs[6] = {}, arm9Cpsr = 0;
+            uint32_t arm9Before[4] = {}, arm9After[4] = {}, arm9Regs[6] = {}, arm9Cpsr = 0;
             bool arm9Context = false;
             bool arm9Thumb = false, arm7Thumb = false;
             uint32_t dispCntA = 0;
@@ -2255,7 +2256,7 @@ int main(int argc, char **argv)
                 // preceding words and selected registers for the expensive
                 // frames; this is memory context, not an execution trace.
                 if (!sample.arm9Thumb && (sample.arm9Pc >> 24) == 2 &&
-                    (sample.arm9Pc & 0xFFFu) >= 16u &&
+                    (sample.arm9Pc & 0xFFFu) >= 16u && (sample.arm9Pc & 0xFFFu) <= 4072u &&
                     (sample.coreTicks > profSessionSlowFrames[2].coreTicks ||
                      sample.coreTicks > profSlowFrames[2].coreTicks))
                 {
@@ -2263,6 +2264,7 @@ int main(int argc, char **argv)
                     {
                         std::memcpy(sample.arm9Before, page + (sample.arm9Pc & 0xFFFu) - 16u,
                             sizeof(sample.arm9Before));
+                        std::memcpy(sample.arm9After, page + (sample.arm9Pc & 0xFFFu) + 8u, sizeof(sample.arm9After));
                         for (unsigned i=0;i<5;i++)
                             sample.arm9Regs[i] = CpuBackendAccess::readReg(core->interpreter[0],i);
                         sample.arm9Regs[5] = CpuBackendAccess::readReg(core->interpreter[0],14);
@@ -2574,6 +2576,8 @@ int main(int argc, char **argv)
                 sessionRomCopyWords += jitProfile.activeRomCopyWords;
                 sessionRomCopyBodyBlocks += jitProfile.activeRomCopyBodyBlocks;
                 sessionPollResumes += jitProfile.activePollResumes;
+                sessionFillBlocks += jitProfile.activeFillBlocks;
+                sessionFillWords += jitProfile.activeFillWords;
                 sessionCacheWalkResumes += jitProfile.activeCacheWalkResumes;
                 sessionDirectPolls += jitProfile.activeDirectPolls;
                 sessionDirectPollGuest += jitProfile.activeDirectPollGuest;
@@ -2680,7 +2684,7 @@ int main(int argc, char **argv)
                 // latest-window snapshot without doing file I/O every frame.
                 if (frameNo == 60 || (frameNo % 300) == 0)
                 {
-                    static char report[10240];
+                    static char report[12288];
 #ifdef NOODS_VU1
                     const auto vu = VU1G3D::stats();
                     const auto vuMatrix = VU1G3D::matrixStats();
@@ -2731,6 +2735,12 @@ int main(int argc, char **argv)
                         (unsigned long long)g3.depthFailBoth, (unsigned long long)g3.textureSamples,
                         (unsigned long long)g3.texelCacheHits, (unsigned long long)g3.shadeCacheHits,
                         (unsigned long long)g3.opaqueWrites, (unsigned long long)g3.transparentWrites);
+                    appendReport("GPU3D textureFmt=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu paletteHits=%llu\n",
+                        (unsigned long long)g3.textureFormat[0],(unsigned long long)g3.textureFormat[1],
+                        (unsigned long long)g3.textureFormat[2],(unsigned long long)g3.textureFormat[3],
+                        (unsigned long long)g3.textureFormat[4],(unsigned long long)g3.textureFormat[5],
+                        (unsigned long long)g3.textureFormat[6],(unsigned long long)g3.textureFormat[7],
+                        (unsigned long long)g3.paletteCacheHits);
                     appendReport("GPU3D samples=%llu clearAvgUs=%.2f rasterAvgUs=%.2f finishSamples=%llu finishAvgUs=%.2f\n",
                         (unsigned long long)g3.scanlineTimingSamples,
                         g3.scanlineTimingSamples ? ticksToMs(g3.clearTicks)*1000.0/g3.scanlineTimingSamples : 0.0,
@@ -2792,12 +2802,12 @@ int main(int argc, char **argv)
                             (unsigned long long)t.writes, (unsigned long long)t.rejected,
                             (unsigned long long)t.indexFallbackReads,
                             (unsigned long long)t.rowCacheHits, (unsigned long long)t.uniformRows);
-                        appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu alpha5=%llu alphaPairHits=%llu\n",
+                        appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu alpha5=%llu alphaPairHits=%llu alpha3dPairHits=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.composeDetailSamples,
                             (unsigned long long)c.inactiveBlendCalls, (unsigned long long)c.alphaBlend, (unsigned long long)c.special3DAlpha,
                             (unsigned long long)c.brightUp, (unsigned long long)c.brightDown,
                             (unsigned long long)c.windowRejects, (unsigned long long)c.alpha5Pixels,
-                            (unsigned long long)c.alphaPairHits);
+                            (unsigned long long)c.alphaPairHits,(unsigned long long)c.alpha3dPairHits);
 #endif
                     }
 #if NOODS_PROFILE_LEVEL >= 2
@@ -2831,16 +2841,27 @@ int main(int argc, char **argv)
                             (unsigned)slow.arm9Thumb,(unsigned long)slow.arm9Op[0],(unsigned long)slow.arm9Op[1],
                             (unsigned)slow.arm7Thumb,(unsigned long)slow.arm7Op[0],(unsigned long)slow.arm7Op[1]);
                         if (slow.arm9Context)
-                            appendReport("hitch9ctx scope=%s frame=%d preceding=%08lX/%08lX/%08lX/%08lX cpsr=%08lX r0=%08lX r1=%08lX r2=%08lX r3=%08lX r4=%08lX lr=%08lX\n",
+                            appendReport("hitch9ctx scope=%s frame=%d preceding=%08lX/%08lX/%08lX/%08lX following=%08lX/%08lX/%08lX/%08lX cpsr=%08lX r0=%08lX r1=%08lX r2=%08lX r3=%08lX r4=%08lX lr=%08lX\n",
                                 rank < 3 ? "session" : "window", slow.frame,
                                 (unsigned long)slow.arm9Before[0],(unsigned long)slow.arm9Before[1],
                                 (unsigned long)slow.arm9Before[2],(unsigned long)slow.arm9Before[3],
+                                (unsigned long)slow.arm9After[0],(unsigned long)slow.arm9After[1],
+                                (unsigned long)slow.arm9After[2],(unsigned long)slow.arm9After[3],
                                 (unsigned long)slow.arm9Cpsr,(unsigned long)slow.arm9Regs[0],
                                 (unsigned long)slow.arm9Regs[1],(unsigned long)slow.arm9Regs[2],
                                 (unsigned long)slow.arm9Regs[3],(unsigned long)slow.arm9Regs[4],
                                 (unsigned long)slow.arm9Regs[5]);
                     }
 #endif
+                    for (unsigned c = 0; c < 2; ++c)
+                    {
+                        const auto &irq = core->interpreter[c].getProfile();
+                        appendReport("CPU%u irqRequests=%llu irqEntries=%llu irqStale=%llu irqModeChanges=%llu\n",
+                            c ? 7u : 9u, (unsigned long long)irq.irqRequests, (unsigned long long)irq.irqEntries,
+                            (unsigned long long)irq.irqStaleTasks, (unsigned long long)irq.irqModeChanges);
+                    }
+                    appendReport("ARM9 session fillBlocks=%llu fillWords=%llu\n",
+                        (unsigned long long)sessionFillBlocks, (unsigned long long)sessionFillWords);
                     // Include the actual fallback reasons even when guest stdout
                     // is suppressed. All counters refer to this same window.
                     auto appendJit = [&](const char *name, const DynarecR5900 &backend,

@@ -71,6 +71,20 @@ int main()
                 assert(raw[i] == 0xAB);
         }
 
+    // Every tail size and alignment, with guard words on both sides.
+    for(unsigned count=0;count<20;++count)
+    for(unsigned a=0;a<2;++a)
+    for(unsigned b=0;b<4;++b)
+    {
+        uint32_t *src=reinterpret_cast<uint32_t*>(srcStore.data())+a;
+        uint16_t *dst=reinterpret_cast<uint16_t*>(dstStore.data())+b;
+        std::memset(dstStore.data(),0xAB,dstStore.size()*sizeof(uint64_t));
+        for(unsigned i=0;i<count;++i) src[i]=rnd();
+        gpuConvertRgb6ToGsCt16(src,dst,count);
+        for(unsigned i=0;i<count;++i) assert(dst[i]==gpuRgb6ToGsCt16(src[i]));
+        assert(dst[count]==0xABAB);
+        if(b) assert(dst[-1]==0xABAB);
+    }
     // Informational timing (x86, aligned): scalar loop vs the 64-bit path
     uint32_t *src = reinterpret_cast<uint32_t*>(srcStore.data());
     uint16_t *dst = reinterpret_cast<uint16_t*>(dstStore.data());

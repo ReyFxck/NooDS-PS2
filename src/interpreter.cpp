@@ -2587,6 +2587,9 @@ int Interpreter::runOpcode()
 
 void Interpreter::sendInterrupt(int bit)
 {
+#ifdef NOODS_PROFILE
+    if (profileEnabled) profile.irqRequests++;
+#endif
     // Set the interrupt's request bit
     irf |= BIT(bit);
 
@@ -2606,6 +2609,9 @@ void Interpreter::interrupt()
     // Perform an interrupt if the conditions still hold
     if (ime && (ie & irf) && !(cpsr & BIT(7)))
     {
+#ifdef NOODS_PROFILE
+        if (profileEnabled) profile.irqEntries++;
+#endif
         // Switch to interrupt mode, save the return address, and jump to the interrupt handler
         setCpsr((cpsr & ~0x3F) | 0x92, true); // ARM, IRQ, interrupts off
         *registers[14] = *registers[15] + ((*spsr & BIT(5)) ? 2 : 0);
@@ -2615,6 +2621,9 @@ void Interpreter::interrupt()
         // Unhalt the CPU
         halted &= ~BIT(0);
     }
+#ifdef NOODS_PROFILE
+    else if (profileEnabled) profile.irqStaleTasks++;
+#endif
 }
 
 void Interpreter::flushPipeline()
@@ -2682,15 +2691,22 @@ void Interpreter::setCpsr(uint32_t value, bool save)
     // Swap banked registers if the CPU mode changed
     if ((value & 0x1F) != (cpsr & 0x1F))
     {
+#ifdef NOODS_PROFILE
+        if (profileEnabled && ((value & 0x1F) == 0x12 || (cpsr & 0x1F) == 0x12))
+            profile.irqModeChanges++;
+#endif
         switch (value & 0x1F)
         {
             case 0x10: // User
             case 0x1F: // System
-                registers[8]  = &registersUsr[8];
-                registers[9]  = &registersUsr[9];
-                registers[10] = &registersUsr[10];
-                registers[11] = &registersUsr[11];
-                registers[12] = &registersUsr[12];
+                if (registers[8] != &registersUsr[8])
+                {
+                    registers[8]  = &registersUsr[8];
+                    registers[9]  = &registersUsr[9];
+                    registers[10] = &registersUsr[10];
+                    registers[11] = &registersUsr[11];
+                    registers[12] = &registersUsr[12];
+                }
                 registers[13] = &registersUsr[13];
                 registers[14] = &registersUsr[14];
                 spsr = nullptr;
@@ -2708,44 +2724,56 @@ void Interpreter::setCpsr(uint32_t value, bool save)
                 break;
 
             case 0x12: // IRQ
-                registers[8]  = &registersUsr[8];
-                registers[9]  = &registersUsr[9];
-                registers[10] = &registersUsr[10];
-                registers[11] = &registersUsr[11];
-                registers[12] = &registersUsr[12];
+                if (registers[8] != &registersUsr[8])
+                {
+                    registers[8]  = &registersUsr[8];
+                    registers[9]  = &registersUsr[9];
+                    registers[10] = &registersUsr[10];
+                    registers[11] = &registersUsr[11];
+                    registers[12] = &registersUsr[12];
+                }
                 registers[13] = &registersIrq[0];
                 registers[14] = &registersIrq[1];
                 spsr = &spsrIrq;
                 break;
 
             case 0x13: // Supervisor
-                registers[8]  = &registersUsr[8];
-                registers[9]  = &registersUsr[9];
-                registers[10] = &registersUsr[10];
-                registers[11] = &registersUsr[11];
-                registers[12] = &registersUsr[12];
+                if (registers[8] != &registersUsr[8])
+                {
+                    registers[8]  = &registersUsr[8];
+                    registers[9]  = &registersUsr[9];
+                    registers[10] = &registersUsr[10];
+                    registers[11] = &registersUsr[11];
+                    registers[12] = &registersUsr[12];
+                }
                 registers[13] = &registersSvc[0];
                 registers[14] = &registersSvc[1];
                 spsr = &spsrSvc;
                 break;
 
             case 0x17: // Abort
-                registers[8]  = &registersUsr[8];
-                registers[9]  = &registersUsr[9];
-                registers[10] = &registersUsr[10];
-                registers[11] = &registersUsr[11];
-                registers[12] = &registersUsr[12];
+                if (registers[8] != &registersUsr[8])
+                {
+                    registers[8]  = &registersUsr[8];
+                    registers[9]  = &registersUsr[9];
+                    registers[10] = &registersUsr[10];
+                    registers[11] = &registersUsr[11];
+                    registers[12] = &registersUsr[12];
+                }
                 registers[13] = &registersAbt[0];
                 registers[14] = &registersAbt[1];
                 spsr = &spsrAbt;
                 break;
 
             case 0x1B: // Undefined
-                registers[8]  = &registersUsr[8];
-                registers[9]  = &registersUsr[9];
-                registers[10] = &registersUsr[10];
-                registers[11] = &registersUsr[11];
-                registers[12] = &registersUsr[12];
+                if (registers[8] != &registersUsr[8])
+                {
+                    registers[8]  = &registersUsr[8];
+                    registers[9]  = &registersUsr[9];
+                    registers[10] = &registersUsr[10];
+                    registers[11] = &registersUsr[11];
+                    registers[12] = &registersUsr[12];
+                }
                 registers[13] = &registersUnd[0];
                 registers[14] = &registersUnd[1];
                 spsr = &spsrUnd;

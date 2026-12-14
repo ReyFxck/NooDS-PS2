@@ -85,31 +85,33 @@ inline uint32_t gpuRgb6x2ToGsCt16(uint64_t pair)
     return static_cast<uint32_t>(lanes | (lanes >> 16));
 }
 
-// Converts a run of RGB6 pixels (count must be a multiple of 4) to CT16. Uses
+// Converts a run of RGB6 pixels to CT16. Uses
 // 64-bit loads and stores when both buffers are 8-byte aligned (always the case
 // for the PS2 frame buffers); any other alignment takes the scalar path.
 inline void gpuConvertRgb6ToGsCt16(const uint32_t *source, uint16_t *out, uint32_t count)
 {
     typedef uint64_t __attribute__((may_alias, aligned(8))) Aligned64;
 
+    const uint32_t grouped = count & ~3u;
+    uint32_t i = 0;
     if (((reinterpret_cast<uintptr_t>(source) | reinterpret_cast<uintptr_t>(out)) & 7) == 0)
     {
-        for (uint32_t i = 0; i < count; i += 4)
+        for (; i < grouped; i += 4)
         {
             const uint64_t lo = gpuRgb6x2ToGsCt16(*reinterpret_cast<const Aligned64*>(source + i));
             const uint64_t hi = gpuRgb6x2ToGsCt16(*reinterpret_cast<const Aligned64*>(source + i + 2));
             *reinterpret_cast<Aligned64*>(out + i) = lo | (hi << 32);
         }
-        return;
     }
 
-    for (uint32_t i = 0; i < count; i += 4)
+    for (; i < grouped; i += 4)
     {
         out[i + 0] = gpuRgb6ToGsCt16(source[i + 0]);
         out[i + 1] = gpuRgb6ToGsCt16(source[i + 1]);
         out[i + 2] = gpuRgb6ToGsCt16(source[i + 2]);
         out[i + 3] = gpuRgb6ToGsCt16(source[i + 3]);
     }
+    for (; i < count; ++i) out[i] = gpuRgb6ToGsCt16(source[i]);
 }
 
 #endif // GPU_COLOR_H

@@ -22,6 +22,8 @@
 
 void Ipc::writeIpcSync(bool cpu, uint16_t mask, uint16_t value)
 {
+    // Keep write-only IRQ strobes only if their byte was actually written.
+    value &= mask;
     // Write to one of the IPCSYNC registers
     mask &= 0x4F00;
     ipcSync[cpu] = (ipcSync[cpu] & ~mask) | (value & mask);
@@ -36,12 +38,12 @@ void Ipc::writeIpcSync(bool cpu, uint16_t mask, uint16_t value)
 
 void Ipc::writeIpcFifoCnt(bool cpu, uint16_t mask, uint16_t value)
 {
+    value &= mask;
     // Clear the FIFO if the clear bit is set
     if ((value & BIT(3)) && !fifos[cpu].empty())
     {
         // Empty the FIFO
-        while (!fifos[cpu].empty())
-            fifos[cpu].pop();
+        fifos[cpu].clear();
         ipcFifoRecv[!cpu] = 0;
 
         // Set the FIFO empty bits and clear the FIFO full bits
