@@ -1536,6 +1536,10 @@ int main(int argc, char **argv)
                     static_cast<unsigned long>(probeValue),
                     static_cast<unsigned int>(dynarec.codeCacheUsed()));
 
+                const bool trace9Ready = dynarec.runNativeAluTraceSelfTest();
+                PS2_LOG("[PS2][JIT] ARM9 extended native trace gate: %s.\n",
+                    trace9Ready ? "passed" : "generic fallback");
+                (void)trace9Ready;
                 if (dynarec.runArmAluSelfTest())
                 {
                     PS2_LOG("[PS2][OK] ARM->R5900 self-test: all groups passed (PSR: 8 cases x 4 register ABIs).\n");
@@ -1644,6 +1648,10 @@ int main(int argc, char **argv)
             arm7ShadowReady = arm7ShadowDynarec->runProbe(&arm7Probe);
             if (arm7ShadowReady)
             {
+                const bool trace7Ready = arm7ShadowDynarec->runNativeAluTraceSelfTest();
+                PS2_LOG("[PS2][JIT] ARM7 extended native trace gate: %s.\n",
+                    trace7Ready ? "passed" : "generic fallback");
+                (void)trace7Ready;
                 PS2_LOG("[PS2][OK] ARM7 R5900 guarded backend ready: probe=%08lX cache=%u bytes (direct-memory + multiply + block-transfer subset).\n",
                     static_cast<unsigned long>(arm7Probe),
                     static_cast<unsigned int>(
@@ -2886,7 +2894,7 @@ int main(int argc, char **argv)
                             "%s cacheBytes=%lu/%lu blocks=%lu resets=%llu mapReset=%llu vramRefresh=%llu "
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
-                            "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
+                            "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu flaggedNative=%llu selectiveRetired=%llu\n"
                             "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu romCopyBodyBlocks=%llu cacheWalks=%llu cacheWalkGuest=%llu pollResumes=%llu cacheWalkResumes=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
@@ -2925,6 +2933,7 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeNativeTraces,
                             (unsigned long long)j.activeNativePrefixes,
                             (unsigned long long)j.activeNativeVariants,
+                            (unsigned long long)j.activeFlaggedNativeExecutions,
                             (unsigned long long)j.activeSelectiveRetired, name,
                             (unsigned long long)j.activeCounterLoops,(unsigned long long)j.activeCounterGuest,
                             (unsigned long long)j.activePollLoops,(unsigned long long)j.activePollGuest,

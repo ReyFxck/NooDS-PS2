@@ -14,7 +14,7 @@ LDFLAGS := -Wl,--gc-sections
 all: $(TARGETS)
 
 # Changes to header-only dynarec and rendering helpers must rebuild tests.
-$(TARGETS): $(wildcard ../src/*.h ../src/ps2/*.h)
+$(TARGETS): $(wildcard ../src/*.h ../src/ps2/*.h) $(wildcard *.h)
 
 cartridge_io_test: cartridge_io_test.cpp ../src/cartridge.cpp
 	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@

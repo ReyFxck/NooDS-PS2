@@ -97,6 +97,7 @@ struct R5900DynarecProfile
     uint64_t activeNativeTraces = 0;
     uint64_t activeNativePrefixes = 0;
     uint64_t activeNativeVariants = 0;
+    uint64_t activeFlaggedNativeExecutions = 0;
     uint64_t activeSelectiveRetired = 0;
     uint64_t activeMetadataCompactions = 0;
     uint64_t activeMetadataReclaimed = 0;
@@ -159,6 +160,7 @@ struct R5900NativeVariant
     uint16_t inputs = 0, writes = 0;
     uint8_t count = 0;
     bool rejected = false;
+    bool usesFlags = false;
 };
 
 struct R5900CompiledBlock
@@ -199,8 +201,9 @@ struct R5900CompiledBlock
     bool activeReady = false;
     bool usesVramMap = false;
     bool nativeAlu = false;
+    bool nativeUsesFlags = false;
     uint8_t nativePrefixLength = 0;
-    R5900NativeVariant nativePrefixes[3];
+    R5900NativeVariant nativePrefixes[4];
     R5900NativeVariant nativeTrace;
 
     uint32_t *hostCode = nullptr;
@@ -231,6 +234,7 @@ class DynarecR5900
         // equivalent R5900 code and execute it against isolated register state.
         // This is the correctness gate before wiring blocks into the scheduler.
         bool runArmAluSelfTest();
+        bool runNativeAluTraceSelfTest();
 
         // Repeat the same ALU gate using a snapshot of the live ARM9 register
         // bank. The emulated CPU itself is never modified by this test.
@@ -312,6 +316,7 @@ class DynarecR5900
 
         Memory *memory;
         uint8_t targetCpuId = 0;
+        bool nativeTraceEnabled = true;
         R5900CodeCache cache;
         std::vector<R5900CompiledBlock> blocks;
 

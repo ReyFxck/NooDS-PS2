@@ -101,46 +101,7 @@ void expectResult(uint32_t opcode, uint8_t rd, uint32_t expected,
 }
 }
 
-// Execute the emitted R5900 leaf in a portable 32-bit architectural
-// simulator. Its final JR delay slot is included in the word stream.
-static void executeNativeLeaf(const uint32_t *code, unsigned words, uint32_t *state)
-{
-    uint32_t r[32]={};
-    for(unsigned i=0;i<words;++i)
-    {
-        uint32_t w=code[i];
-        unsigned op=w>>26, rs=(w>>21)&31, rt=(w>>16)&31, rd=(w>>11)&31;
-        unsigned sh=(w>>6)&31, fn=w&63;
-        uint16_t imm=w; int16_t si=imm;
-        switch(op)
-        {
-            case 0:
-                switch(fn)
-                {
-                    case 0: r[rd]=r[rt]<<sh;break;
-                    case 2: r[rd]=r[rt]>>sh;break;
-                    case 3: r[rd]=static_cast<int32_t>(r[rt])>>sh;break;
-                    case 8: assert(i+2==words && rs==31);break;
-                    case 0x21:r[rd]=r[rs]+r[rt];break;
-                    case 0x23:r[rd]=r[rs]-r[rt];break;
-                    case 0x24:r[rd]=r[rs]&r[rt];break;
-                    case 0x25:r[rd]=r[rs]|r[rt];break;
-                    case 0x26:r[rd]=r[rs]^r[rt];break;
-                    case 0x27:r[rd]=~(r[rs]|r[rt]);break;
-                    default:assert(false);
-                }break;
-            case 9:r[rt]=r[rs]+si;break;
-            case 12:r[rt]=r[rs]&imm;break;
-            case 13:r[rt]=r[rs]|imm;break;
-            case 14:r[rt]=r[rs]^imm;break;
-            case 15:r[rt]=static_cast<uint32_t>(imm)<<16;break;
-            case 0x23:assert(rs==4 && si>=0 && si<=100 && !(si&3));r[rt]=state[si/4];break;
-            case 0x2B:assert(rs==4 && si>=0 && si<=100 && !(si&3));state[si/4]=r[rt];break;
-            default:assert(false);
-        }
-        r[0]=0;
-    }
-}
+#include "r5900_leaf_sim.h"
 
 int main()
 {
@@ -190,13 +151,17 @@ int main()
     {
         NativeAluTrace::Plan p;
         const unsigned count=2+nextRandom()%31;
-        const unsigned registers=2+nextRandom()%9;
-        const unsigned ops[]={0,1,2,3,4,5,6,7,12,13,14,15};
+        const unsigned registers=2+nextRandom()%14;
+        const unsigned ops[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
         for(unsigned j=0;j<count;++j)
         {
-            unsigned operation=ops[nextRandom()%12];
+            unsigned operation=ops[nextRandom()%16];
             unsigned rn=nextRandom()%registers, rd=nextRandom()%registers, rm=nextRandom()%registers;
-            uint32_t op=0xE0000000u|(operation<<21)|(rn<<16)|(rd<<12);
+            unsigned cond=trial%3==0 ? nextRandom()%15 : 14;
+            bool test=operation>=8 && operation<=11;
+            if (test) rd=0;
+            uint32_t op=(cond<<28)|(operation<<21)|(rn<<16)|(rd<<12);
+            if (test || (nextRandom()&1)) op|=1u<<20;
             if(operation==13 || operation==15) op&=~(15u<<16);
             if(nextRandom()&1) op|=0x02000000u|(nextRandom()&0xFFFu);
             else
@@ -209,22 +174,47 @@ int main()
         for(unsigned mode=0;mode<2;++mode)
         {
             uint32_t state[26]={}, expected[16], flags=nextRandom();
-            for(unsigned r=0;r<16;++r) state[r]=expected[r]=nextRandom();
+            for(unsigned r=0;r<16;++r) {
+                const uint32_t edge[]={0,1,0xffffffffu,0x7fffffffu,0x80000000u,0x80000001u};
+                state[r]=expected[r]=trial%4==0?edge[nextRandom()%6]:nextRandom();
+                if(r<15 && (p.writes&(1u<<r)) && !(p.inputs&(1u<<r))) state[r]=0xDEADBEEFu;
+            }
             state[16]=flags;
             for(unsigned j=0;j<count;++j) assert(Ps2ArmAlu::execute(p.encoded[j],expected,&flags));
             uint32_t code[NativeAluTrace::MAX_WORDS];
             unsigned stride=mode?2:4;
             unsigned n=NativeAluTrace::emit(p,0x02000102,stride,code);
-            assert(n && n<=NativeAluTrace::MAX_WORDS);
+            assert(n && n<=NativeAluTrace::reserveWords(p.count));
             executeNativeLeaf(code,n,state);
             assert(!std::memcmp(state,expected,sizeof(expected)));
             assert(state[16]==flags && state[17]==0x02000102+count*stride &&
                 state[21]==count && state[25]==count);
         }
     }
+    for (unsigned trial=0;trial<3000;++trial)
     {
         NativeAluTrace::Plan p;
-        assert(!NativeAluTrace::append(p,0xE2900001)); // ADDS sets flags
+        for (unsigned tries=0;tries<200 && p.count<16;++tries)
+            NativeAluTrace::appendThumb(p,static_cast<uint16_t>(nextRandom()),0x02000000+p.count*2);
+        assert(p.count>=2);
+        uint32_t state[26]={},ref[16],flags=nextRandom();
+        for(unsigned i=0;i<16;++i) state[i]=ref[i]=nextRandom();
+        state[16]=flags;
+        for(unsigned i=0;i<p.count;++i) assert(Ps2ArmAlu::execute(p.encoded[i],ref,&flags));
+        uint32_t code[NativeAluTrace::MAX_WORDS];
+        const unsigned n=NativeAluTrace::emit(p,0x02000000,2,code);
+        assert(n && n<=NativeAluTrace::reserveWords(p.count));
+        executeNativeLeaf(code,n,state);
+        assert(!std::memcmp(state,ref,sizeof(ref)) && state[16]==flags &&
+            state[17]==0x02000000+p.count*2 && state[21]==p.count && state[25]==p.count);
+    }
+    {
+        NativeAluTrace::Plan p;
+        assert(!NativeAluTrace::append(p,0xE1A0F001)); // PC writes stay excluded
+        NativeAluTrace::Plan flags;
+        assert(NativeAluTrace::append(flags,0xE2900001));
+        assert(NativeAluTrace::append(flags,0x02911001)); // conditional ADDS
+        assert(flags.writesFlags && flags.readsCpsr);
         NativeAluTrace::Plan carry;
         assert(NativeAluTrace::append(carry,0xE2A00001)); // ADC reads carry
         assert(NativeAluTrace::append(carry,0xE1A00061)); // RRX reads carry

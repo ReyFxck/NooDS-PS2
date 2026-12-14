@@ -36,6 +36,8 @@
 #include "../src/ps2/arm9_cache_loop.h"
 #include "../src/ps2/arm9_fill_loop.h"
 #include "../src/ps2/arm7_irq_prefix.h"
+#include "../src/ps2/native_alu_trace.h"
+#include "r5900_leaf_sim.h"
 #include "../src/ps2/counter_loop.h"
 #include "../src/ps2/arm_pc_ops.h"
 #include "../src/ps2/arm_extra_mem.h"
@@ -270,6 +272,81 @@ namespace
         std::puts("ARM9/ARM7 VRAM-only and executable map generations: OK");
         auto &cpu = core->interpreter[0];
         constexpr uint32_t pc = 0x02008000, ram = 0x02009000;
+
+        // Run the exact emitted R5900 words against the actual NooDS
+        // interpreter, not just the portable ALU model. Check both CPUs,
+        // ARM/Thumb, timing, destination aliases, all predicates and flags.
+        {
+            for (unsigned processor=0;processor<2;++processor)
+            for (unsigned thumb=0;thumb<2;++thumb)
+            for (unsigned trial=0;trial<1000;++trial)
+            {
+                auto &target=core->interpreter[processor];
+                const unsigned stride=thumb?2:4;
+                NativeAluTrace::Plan plan;
+                for (unsigned attempt=0;attempt<200 && plan.count<12;++attempt)
+                {
+                    if (thumb)
+                    {
+                        uint16_t op=static_cast<uint16_t>(rnd());
+                        unsigned i=plan.count;
+                        if (NativeAluTrace::appendThumb(plan,op,pc+i*2))
+                            core->memory.write<uint16_t>(processor,pc+i*2,op);
+                    }
+                    else
+                    {
+                        unsigned operation=rnd()%16, rn=rnd()%15, rd=rnd()%15;
+                        const bool test=operation>=8 && operation<=11;
+                        if (test) rd=0;
+                        if (operation==13 || operation==15) rn=0;
+                        uint32_t op=((trial%2?14:rnd()%15)<<28)|(operation<<21)|(rn<<16)|(rd<<12);
+                        if(test || (rnd()&1)) op|=1u<<20;
+                        if(rnd()&1) op|=0x02000000u|(rnd()&0xfffu);
+                        else op|=(rnd()%15)|((rnd()%4)<<5)|((rnd()%32)<<7);
+                        unsigned i=plan.count;
+                        if (NativeAluTrace::append(plan,op))
+                            core->memory.write<uint32_t>(processor,pc+i*4,op);
+                    }
+                }
+                assert(plan.count>=2);
+                uint32_t state[26]={}, original[16]={};
+                uint32_t cpsr=(rnd()&0xF8000000u)|0xDFu|(thumb?0x20u:0u);
+                // 0xDF denotes system mode with IRQ/FIQ disabled.
+                CpuBackendAccess::writeCpsr(target,cpsr);
+                for(unsigned r=0;r<15;++r)
+                {
+                    const uint32_t edges[]={0,1,0xFFFFFFFFu,0x80000000u,0x7FFFFFFFu};
+                    const uint32_t v=trial%4==0?edges[rnd()%5]:rnd();
+                    CpuBackendAccess::writeReg(target,r,v);
+                    original[r]=v;
+                    state[r]=(plan.writes&(1u<<r)) && !(plan.inputs&(1u<<r))?0xDEADBEEFu:v;
+                }
+                CpuBackendAccess::branchTo(target,pc,thumb!=0);
+                state[16]=CpuBackendAccess::readCpsr(target);
+                uint32_t code[NativeAluTrace::MAX_WORDS];
+                unsigned words=NativeAluTrace::emit(plan,pc,stride,code);
+                assert(words && words<=NativeAluTrace::reserveWords(plan.count));
+                executeNativeLeaf(code,words,state);
+                unsigned cycles=0;
+                for(unsigned i=0;i<plan.count;++i) cycles+=target.runOpcode();
+                assert(cycles==state[21] && state[25]==plan.count);
+                assert(state[16]==CpuBackendAccess::readCpsr(target));
+                assert(state[17]==CpuBackendAccess::nextInstructionAddress(target));
+                for(unsigned r=0;r<15;++r)
+                {
+                    if(state[r]!=CpuBackendAccess::readReg(target,r))
+                    {
+                        std::fprintf(stderr,"TRACE mismatch cpu=%u thumb=%u trial=%u reg=%u native=%08X interp=%08X cpsr=%08X\n",processor,thumb,trial,r,state[r],CpuBackendAccess::readReg(target,r),cpsr);
+                        for(unsigned q=0;q<plan.count;++q) std::fprintf(stderr," %08X",plan.encoded[q]);
+                        std::fprintf(stderr,"\n");
+                        for(unsigned q=0;q<15;++q) std::fprintf(stderr,"r%u=%08X ",q,original[q]);
+                        std::fprintf(stderr,"\n");
+                        assert(false);
+                    }
+                }
+            }
+            std::puts("ARM9/ARM7 native ALU traces vs interpreter (4000 ARM/Thumb sequences): OK");
+        }
 
         // The interpreter is the JIT differential oracle. C++ shifts by
         // exactly 32 are undefined, but ARM ROR by 0/32/64 is well-defined.

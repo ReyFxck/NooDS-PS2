@@ -5414,10 +5414,10 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     // word. Keep enough headroom for that worst admitted instruction while
     // commitWords still advances by the exact generated size.
     NativeAluTrace::Plan nativePlan;
-    for (size_t i = 0; i < count; ++i)
+    for (size_t i = 0; nativeTraceEnabled && i < count; ++i)
         if (!NativeAluTrace::append(nativePlan, opcodes[i])) break;
     const bool nativeAlu = count >= 2 && nativePlan.count == count;
-    const size_t maxWords = nativeAlu ? NativeAluTrace::MAX_WORDS : count * 384 + (internalSelfLoop ? 128 : 16);
+    const size_t maxWords = nativeAlu ? NativeAluTrace::reserveWords(count) : count * 384 + (internalSelfLoop ? 128 : 16);
     uint32_t *code = cache.reserveWords(maxWords);
     if (!code)
         return false;
@@ -5724,6 +5724,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     R5900CompiledBlock block = {};
     block.nativeAlu = nativeAlu;
     block.nativePrefixLength = static_cast<uint8_t>(nativePlan.count);
+    block.nativeUsesFlags = nativePlan.readsCpsr;
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 4);
     block.mapGeneration = mappedGeneration;
@@ -6188,10 +6189,10 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     }
 
     NativeAluTrace::Plan nativePlan;
-    for (size_t i = 0; i < count; ++i)
+    for (size_t i = 0; nativeTraceEnabled && i < count; ++i)
         if (!NativeAluTrace::appendThumb(nativePlan, opcodes[i], guestPc + i * 2)) break;
     const bool nativeAlu = count >= 2 && nativePlan.count == count;
-    const size_t maxWords = nativeAlu ? NativeAluTrace::MAX_WORDS : count * 384 + 16;
+    const size_t maxWords = nativeAlu ? NativeAluTrace::reserveWords(count) : count * 384 + 16;
     uint32_t *code = cache.reserveWords(maxWords);
     if (!code)
         return false;
@@ -6543,6 +6544,7 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     R5900CompiledBlock block = {};
     block.nativeAlu = nativeAlu;
     block.nativePrefixLength = static_cast<uint8_t>(nativePlan.count);
+    block.nativeUsesFlags = nativePlan.readsCpsr;
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 2);
     block.mapGeneration = mappedGeneration;
@@ -6642,6 +6644,59 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
 
     *entry = code;
     *hostWords = static_cast<uint32_t>(words);
+    return true;
+}
+
+
+bool DynarecR5900::runNativeAluTraceSelfTest()
+{
+    // Verify the extended leaf on the actual EE, not only the host test
+    // simulator. A failure disables the leaf optimizer, NOT either CPU's
+    // existing transactional generic dynarec.
+    nativeTraceEnabled=false;
+    NativeAluTrace::Plan plan;
+    for (unsigned r=0;r<15;++r)
+    {
+        // EOR r,r,r+1: deliberately touch more than ten guest registers.
+        uint32_t op=0xE0200000u | (r<<16) | (r<<12) | ((r+1)%15);
+        if (!NativeAluTrace::append(plan,op)) return false;
+    }
+    const uint32_t tail[]={
+        0xE2B77001u, // ADCS r7,r7,#1
+        0x23D88002u, // BICSCS r8,r8,#2
+        0xE3510000u, // CMP r1,#0
+        0x02822001u, // ADDEQ r2,r2,#1
+        0x12933001u, // ADDSNE r3,r3,#1
+        0xE0D44065u, // SBCS r4,r4,r5,RRX
+        0xE1B0C066u, // MOVS r12,r6,RRX
+        0xE1140002u  // TST r4,r2
+    };
+    for (uint32_t op:tail)
+        if (!NativeAluTrace::append(plan,op)) return false;
+    uint32_t *code=cache.reserveWords(NativeAluTrace::reserveWords(plan.count));
+    if (!code) return false;
+    const uint32_t pc=0x02000100u;
+    const unsigned words=NativeAluTrace::emit(plan,pc,4,code);
+    if (!words || words>NativeAluTrace::reserveWords(plan.count)) return false;
+    cache.commitWords(words);
+    cache.syncExecutable(code,code+words);
+    const uint32_t edges[]={0,1,0xFFFFFFFFu,0x7FFFFFFFu,0x80000000u,0x80000001u};
+    for (unsigned trial=0;trial<32;++trial)
+    {
+        ArmAluState state={};
+        uint32_t expected[16];
+        uint32_t cpsr=(trial<<27)|0x1Fu;
+        state.cpsr=cpsr;
+        for (unsigned r=0;r<16;++r)
+            state.r[r]=expected[r]=edges[(trial*3+r)%6];
+        for (unsigned i=0;i<plan.count;++i)
+            if (!Ps2ArmAlu::execute(plan.encoded[i],expected,&cpsr)) return false;
+        reinterpret_cast<void (*)(ArmAluState*)>(code)(&state);
+        if (std::memcmp(state.r,expected,sizeof(expected)) || state.cpsr!=cpsr ||
+            state.nextPc!=pc+plan.count*4 || state.cycles!=plan.count ||
+            state.guestExecuted!=plan.count) return false;
+    }
+    nativeTraceEnabled=true;
     return true;
 }
 
@@ -11713,11 +11768,12 @@ bool usefulActiveGuestBlock(const R5900CompiledBlock *block)
 
 // Guarded native fusion: both constituent blocks have passed their live
 // differential gate and their actual instruction bytes were checked before
-// entering the leaf. No guest-visible event or memory write can occur inside.
+// entering the leaf. Live NZCV may change; mode/interrupt state cannot.
+// No guest-visible event or memory write can occur inside.
 int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *block,
     uint32_t budget, uint32_t *guestInstructions)
 {
-    if (!block || block->nativePrefixLength < 2 || !block->activeReady) return 0;
+    if (!nativeTraceEnabled || !block || block->nativePrefixLength < 2 || !block->activeReady) return 0;
     const unsigned stride = block->thumb ? 2u : 4u;
     R5900NativeVariant *variant = nullptr;
     R5900CompiledBlock *next = nullptr;
@@ -11730,9 +11786,14 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         // checked below, so no suffix memory/branch side effect is skipped.
         const unsigned fit = std::min<unsigned>(budget, block->nativePrefixLength);
         if (fit < 2 || count <= 2) return 0;
-        const unsigned longPrefix = std::max(4u, count / 2);
-        const unsigned slot = fit >= longPrefix ? 2u : (fit >= 3 ? 1u : 0u);
-        firstCount = count = slot == 2 ? longPrefix : (slot == 1 ? 3u : 2u);
+        // Use the actual native prefix, not half of the mixed block
+        // unconditionally. The extra four-op tier avoids falling back
+        // to three operations when the slot fits more work.
+        const unsigned longPrefix = std::min<unsigned>(block->nativePrefixLength,
+            std::max(5u, count / 2));
+        const unsigned slot = longPrefix > 4 && fit >= longPrefix ? 3u :
+            (fit >= 4 ? 2u : (fit >= 3 ? 1u : 0u));
+        firstCount = count = slot == 3 ? longPrefix : slot + 2;
         variant = &block->nativePrefixes[slot];
     }
     else
@@ -11785,10 +11846,10 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
             variant->successor=successor; variant->count=count; variant->rejected=true;
             return 0;
         }
-        uint32_t *code = cache.reserveWords(NativeAluTrace::MAX_WORDS);
+        uint32_t *code = cache.reserveWords(NativeAluTrace::reserveWords(count));
         if (!code) return 0;
         unsigned words = NativeAluTrace::emit(plan,block->guestPc,stride,code);
-        if (!words) return 0;
+        if (!words || words > NativeAluTrace::reserveWords(count)) return 0;
         cache.commitWords(words);
         cache.syncExecutable(code,code+words);
         // Extra on-target differential check for the exact fused/prefix
@@ -11816,6 +11877,7 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         variant->rejected=false;
         variant->code=code; variant->successor=successor;
         variant->inputs=plan.inputs; variant->writes=plan.writes;
+        variant->usesFlags=plan.readsCpsr;
         variant->count=count;
         DYNAREC_PROFILE(profile.activeNativeVariants++);
     }
@@ -11833,7 +11895,8 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
     state.nextPc=0;
     reinterpret_cast<void (*)(ArmAluState*)>(variant->code)(&state);
     if (state.cycles!=count || state.guestExecuted!=count ||
-        state.nextPc!=block->guestPc+count*stride) return 0;
+        state.nextPc!=block->guestPc+count*stride ||
+        ((state.cpsr ^ liveCpsr) & 0x0FFFFFFFu)) return 0;
     uint8_t regs[15], n=0;
     uint16_t writes=variant->writes;
     while(writes)
@@ -11842,14 +11905,29 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         regs[n++]=reg;
         writes &= writes-1;
     }
-    if(!CpuBackendAccess::commitBlockStateSparse(cpu,state.r,regs,n,liveCpsr,state.nextPc))
-        return 0;
+    // For an in-block prefix, both upcoming opcodes were already checked
+    // against the immutable snapshot. No need to fetch the pipeline again.
+    const bool knownPipeline = !next && count + 2 <= block->guestInstructions;
+    bool committed;
+    if (knownPipeline)
+    {
+        uint32_t op0=0, op1=0;
+        std::memcpy(&op0,block->codeOpcodes+count*stride,stride);
+        std::memcpy(&op1,block->codeOpcodes+(count+1)*stride,stride);
+        committed=CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
+            state.r,regs,n,state.cpsr,state.nextPc,op0,op1);
+    }
+    else committed=CpuBackendAccess::commitBlockStateSparse(cpu,
+        state.r,regs,n,state.cpsr,state.nextPc);
+    if (!committed) return 0;
+    DYNAREC_PROFILE(if (knownPipeline) profile.activePipelineReuses++);
     if(guestInstructions) *guestInstructions=count;
     DYNAREC_PROFILE(profile.activeExecutions += next ? 2 : 1;
         profile.activeGuestInstructions += count;
         profile.activeCycles += count;
         if (next) { profile.activeNativeTraces++; profile.activeInternalChainBlocks++; }
         else profile.activeNativePrefixes++;
+        if (variant->usesFlags) profile.activeFlaggedNativeExecutions++;
         if (block->thumb) { profile.activeThumbExecutions += next ? 2 : 1;
             profile.activeThumbGuestInstructions += count; profile.activeThumbCycles += count; });
     return static_cast<int>(count);
@@ -12130,7 +12208,11 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
                 state.cycles, remainingBudget);
         DYNAREC_PROFILE(if (state.guestExecuted) {
             profile.activeCounterLoops++; profile.activeCounterGuest+=state.guestExecuted; });
-        if (!state.guestExecuted) function(&state);
+        if (!state.guestExecuted) {
+            function(&state);
+            DYNAREC_PROFILE(if (current->nativeAlu && current->nativeUsesFlags)
+                profile.activeFlaggedNativeExecutions++);
+        }
         uint32_t blockCycles = state.cycles;
 
         if (state.readCacheTag && state.readCachePage)
@@ -13091,7 +13173,11 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                 DYNAREC_PROFILE(profile.activeCopyPrefixes++);
         }
         if (!state.guestExecuted)
+        {
             function(&state);
+            DYNAREC_PROFILE(if (current->nativeAlu && current->nativeUsesFlags)
+                profile.activeFlaggedNativeExecutions++);
+        }
         uint32_t blockCycles = state.cycles;
 
         if (state.readCacheTag && state.readCachePage)

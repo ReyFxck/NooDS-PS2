@@ -1564,11 +1564,14 @@ int Interpreter::runOpcode()
             case 0x24C: case 0x24D: case 0x24E: case 0x24F:
                 return sub(opcode, imm(opcode)); // SUB Rd,Rn,#i
 
+            // Arithmetic flag-setting immediates compute carry from the
+            // arithmetic result. In particular ADC/SBC/RSC must consume
+            // *incoming* CPSR.C, not carry from rotating the immediate.
             case 0x250: case 0x251: case 0x252: case 0x253:
             case 0x254: case 0x255: case 0x256: case 0x257:
             case 0x258: case 0x259: case 0x25A: case 0x25B:
             case 0x25C: case 0x25D: case 0x25E: case 0x25F:
-                return subs(opcode, immS(opcode)); // SUBS Rd,Rn,#i
+                return subs(opcode, imm(opcode)); // SUBS Rd,Rn,#i
 
             case 0x260: case 0x261: case 0x262: case 0x263:
             case 0x264: case 0x265: case 0x266: case 0x267:
@@ -1580,7 +1583,7 @@ int Interpreter::runOpcode()
             case 0x274: case 0x275: case 0x276: case 0x277:
             case 0x278: case 0x279: case 0x27A: case 0x27B:
             case 0x27C: case 0x27D: case 0x27E: case 0x27F:
-                return rsbs(opcode, immS(opcode)); // RSBS Rd,Rn,#i
+                return rsbs(opcode, imm(opcode)); // RSBS Rd,Rn,#i
 
             case 0x280: case 0x281: case 0x282: case 0x283:
             case 0x284: case 0x285: case 0x286: case 0x287:
@@ -1592,7 +1595,7 @@ int Interpreter::runOpcode()
             case 0x294: case 0x295: case 0x296: case 0x297:
             case 0x298: case 0x299: case 0x29A: case 0x29B:
             case 0x29C: case 0x29D: case 0x29E: case 0x29F:
-                return adds(opcode, immS(opcode)); // ADDS Rd,Rn,#i
+                return adds(opcode, imm(opcode)); // ADDS Rd,Rn,#i
 
             case 0x2A0: case 0x2A1: case 0x2A2: case 0x2A3:
             case 0x2A4: case 0x2A5: case 0x2A6: case 0x2A7:
@@ -1604,7 +1607,7 @@ int Interpreter::runOpcode()
             case 0x2B4: case 0x2B5: case 0x2B6: case 0x2B7:
             case 0x2B8: case 0x2B9: case 0x2BA: case 0x2BB:
             case 0x2BC: case 0x2BD: case 0x2BE: case 0x2BF:
-                return adcs(opcode, immS(opcode)); // ADCS Rd,Rn,#i
+                return adcs(opcode, imm(opcode)); // ADCS Rd,Rn,#i
 
             case 0x2C0: case 0x2C1: case 0x2C2: case 0x2C3:
             case 0x2C4: case 0x2C5: case 0x2C6: case 0x2C7:
@@ -1616,7 +1619,7 @@ int Interpreter::runOpcode()
             case 0x2D4: case 0x2D5: case 0x2D6: case 0x2D7:
             case 0x2D8: case 0x2D9: case 0x2DA: case 0x2DB:
             case 0x2DC: case 0x2DD: case 0x2DE: case 0x2DF:
-                return sbcs(opcode, immS(opcode)); // SBCS Rd,Rn,#i
+                return sbcs(opcode, imm(opcode)); // SBCS Rd,Rn,#i
 
             case 0x2E0: case 0x2E1: case 0x2E2: case 0x2E3:
             case 0x2E4: case 0x2E5: case 0x2E6: case 0x2E7:
@@ -1628,7 +1631,7 @@ int Interpreter::runOpcode()
             case 0x2F4: case 0x2F5: case 0x2F6: case 0x2F7:
             case 0x2F8: case 0x2F9: case 0x2FA: case 0x2FB:
             case 0x2FC: case 0x2FD: case 0x2FE: case 0x2FF:
-                return rscs(opcode, immS(opcode)); // RSCS Rd,Rn,#i
+                return rscs(opcode, imm(opcode)); // RSCS Rd,Rn,#i
 
             case 0x310: case 0x311: case 0x312: case 0x313:
             case 0x314: case 0x315: case 0x316: case 0x317:
@@ -1652,7 +1655,7 @@ int Interpreter::runOpcode()
             case 0x354: case 0x355: case 0x356: case 0x357:
             case 0x358: case 0x359: case 0x35A: case 0x35B:
             case 0x35C: case 0x35D: case 0x35E: case 0x35F:
-                return cmp(opcode, immS(opcode)); // CMP Rn,#i
+                return cmp(opcode, imm(opcode)); // CMP Rn,#i
 
             case 0x360: case 0x361: case 0x362: case 0x363:
             case 0x364: case 0x365: case 0x366: case 0x367:
@@ -1664,7 +1667,7 @@ int Interpreter::runOpcode()
             case 0x374: case 0x375: case 0x376: case 0x377:
             case 0x378: case 0x379: case 0x37A: case 0x37B:
             case 0x37C: case 0x37D: case 0x37E: case 0x37F:
-                return cmn(opcode, immS(opcode)); // CMN Rn,#i
+                return cmn(opcode, imm(opcode)); // CMN Rn,#i
 
             case 0x380: case 0x381: case 0x382: case 0x383:
             case 0x384: case 0x385: case 0x386: case 0x387:
