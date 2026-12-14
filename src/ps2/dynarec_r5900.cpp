@@ -11830,6 +11830,7 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
     R5900CompiledBlock *next = nullptr;
     unsigned count = block->guestInstructions;
     unsigned firstCount = count;
+    bool budgeted = false;
     const unsigned firstCycles=NativeAluTrace::maxCycles(block->nativeExtraCycles,count);
     if (budget < firstCycles || !block->nativeAlu)
     {
@@ -11838,15 +11839,13 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         // checked below, so no suffix memory/branch side effect is skipped.
         const unsigned fit = NativeAluTrace::fitPrefix(block->nativeExtraCycles,block->nativePrefixLength,budget);
         if (fit < 2 || (fit == count && block->nativeAlu)) return 0;
-        // Use the actual native prefix, not half of the mixed block
-        // unconditionally. Fixed two-through-six tiers avoid compiling
-        // or interpreting an unnecessarily short prefix for small slots.
-        const unsigned longPrefix = std::min<unsigned>(block->nativePrefixLength,
-            std::max(7u, count / 2));
-        const unsigned slot = longPrefix > 6 && fit >= longPrefix ? 5u :
-            std::min(4u, fit - 2u);
-        firstCount = count = slot == 5 ? longPrefix : slot + 2;
-        variant = &block->nativePrefixes[slot];
+        // Compile once for the full eligible ALU span, then select the
+        // longest safe prefix on every call, without recompiling for a new
+        // slice length or losing capacity to fixed tiers.
+        budgeted = true;
+        firstCount = block->nativePrefixLength;
+        count = fit;
+        variant = &block->nativePrefix;
     }
     else
     {
@@ -11862,9 +11861,10 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         variant = &block->nativeTrace;
     }
     uint32_t *successor = next ? next->hostCode : nullptr;
-    if (variant->rejected && variant->count == count && variant->successor == successor)
+    const unsigned compiledCount = budgeted ? firstCount : count;
+    if (variant->rejected && variant->count == compiledCount && variant->successor == successor)
         return 0;
-    if (!variant->code || variant->count != count || variant->successor != successor)
+    if (!variant->code || variant->count != compiledCount || variant->successor != successor)
     {
         if (!compileThrottle.acquire())
         {
@@ -11895,40 +11895,50 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         if (!append(block,firstCount) || (next && !append(next,next->guestInstructions)))
         {
             *variant=R5900NativeVariant();
-            variant->successor=successor; variant->count=count; variant->rejected=true;
+            variant->successor=successor; variant->count=compiledCount; variant->rejected=true;
             return 0;
         }
-        uint32_t *code = cache.reserveWords(NativeAluTrace::reserveWords(count));
+        const unsigned reserve = budgeted ? NativeAluTrace::reservePrefixWords(compiledCount) :
+            NativeAluTrace::reserveWords(compiledCount);
+        uint32_t *code = cache.reserveWords(reserve);
         if (!code) return 0;
-        unsigned words = NativeAluTrace::emit(plan,block->guestPc,stride,code);
-        if (!words || words > NativeAluTrace::reserveWords(count)) return 0;
+        unsigned words = NativeAluTrace::emit(plan,block->guestPc,stride,code,budgeted);
+        if (!words || words > reserve) return 0;
         cache.commitWords(words);
         cache.syncExecutable(code,code+words);
         // Extra on-target differential check for the exact fused/prefix
         // sequence, before it is admitted to the live dispatch path.
-        ArmAluState check = {};
+        ArmAluState initial = {};
         uint32_t expected[16];
         for (unsigned r=0;r<16;++r)
-            check.r[r]=expected[r]=CpuBackendAccess::readReg(cpu,r);
-        check.cpsr=CpuBackendAccess::readCpsr(cpu);
-        uint32_t flags=check.cpsr;
-        check.spsrValid=CpuBackendAccess::readSpsr(cpu,check.spsr);
-        uint32_t saved=check.spsr;
+            initial.r[r]=expected[r]=CpuBackendAccess::readReg(cpu,r);
+        initial.cpsr=CpuBackendAccess::readCpsr(cpu);
+        uint32_t flags=initial.cpsr;
+        initial.spsrValid=CpuBackendAccess::readSpsr(cpu,initial.spsr);
+        uint32_t saved=initial.spsr;
         bool valid=true;
         unsigned expectedCycles=0;
-        for(unsigned i=0;i<plan.count;++i)
+        uint16_t expectedWrites=0;
+        for(unsigned i=0;i<plan.count && valid;++i)
         {
-            unsigned step=NativeAluTrace::referenceStep(plan,i,expected,&flags,&saved,check.spsrValid);
+            unsigned step=NativeAluTrace::referenceStep(plan,i,expected,&flags,&saved,initial.spsrValid);
             valid &= step!=0; expectedCycles+=step;
+            expectedWrites |= plan.writeMasks[i];
+            // Validate every entry length of a budgeted leaf on the target.
+            // A fixed fused leaf only has its full-length exit.
+            if (!valid || i+1<2 || (!budgeted && i+1!=plan.count)) continue;
+            ArmAluState check=initial;
+            check.cycleLimit=i+1;
+            reinterpret_cast<void (*)(ArmAluState*)>(code)(&check);
+            valid &= check.cycles==expectedCycles && check.guestExecuted==i+1 &&
+                check.nextPc==block->guestPc+(i+1)*stride && check.cpsr==flags && check.spsr==saved &&
+                (!budgeted || check.writeCount==expectedWrites) &&
+                !std::memcmp(check.r,expected,sizeof(expected));
         }
-        reinterpret_cast<void (*)(ArmAluState*)>(code)(&check);
-        valid &= check.cycles==expectedCycles && check.guestExecuted==count &&
-            check.nextPc==block->guestPc+count*stride && check.cpsr==flags && check.spsr==saved &&
-            !std::memcmp(check.r,expected,sizeof(expected));
         if (!valid)
         {
             *variant=R5900NativeVariant();
-            variant->successor=successor; variant->count=count; variant->rejected=true;
+            variant->successor=successor; variant->count=compiledCount; variant->rejected=true;
             DYNAREC_PROFILE(profile.activeVerifyFallbacks++);
             return 0;
         }
@@ -11937,11 +11947,13 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         variant->inputs=plan.inputs; variant->writes=plan.writes;
         variant->usesFlags=plan.readsCpsr;
         variant->usesSpsr=plan.usesSpsr;
-        variant->count=count;
-        variant->maxCycles=NativeAluTrace::maxCycles(plan.extraCycles,count);
+        variant->count=compiledCount;
+        variant->maxCycles=NativeAluTrace::maxCycles(plan.extraCycles,compiledCount);
         DYNAREC_PROFILE(profile.activeNativeVariants++);
     }
-    if (variant->maxCycles>budget) return 0;
+    const unsigned maxCycles = budgeted ?
+        NativeAluTrace::maxCycles(block->nativeExtraCycles,count) : variant->maxCycles;
+    if (maxCycles>budget) return 0;
     ArmAluState state;
     uint32_t liveCpsr=CpuBackendAccess::readCpsr(cpu);
     uint16_t inputs=variant->inputs;
@@ -11955,13 +11967,16 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
     if (variant->usesSpsr) state.spsrValid=CpuBackendAccess::readSpsr(cpu,state.spsr);
     const uint32_t saved=state.spsr;
     state.cycles=state.guestExecuted=0;
+    state.cycleLimit=count;
+    state.writeCount=0;
     state.nextPc=0;
     reinterpret_cast<void (*)(ArmAluState*)>(variant->code)(&state);
-    if (state.cycles<count || state.cycles>variant->maxCycles || state.guestExecuted!=count ||
+    if (state.cycles<count || state.cycles>maxCycles || state.guestExecuted!=count ||
         state.nextPc!=block->guestPc+count*stride ||
-        ((state.cpsr ^ liveCpsr) & 0xFFu)) return 0;
+        ((state.cpsr ^ liveCpsr) & 0xFFu) ||
+        (budgeted && (state.writeCount & ~static_cast<uint32_t>(variant->writes)))) return 0;
     uint8_t regs[15], n=0;
-    uint16_t writes=variant->writes;
+    uint16_t writes=budgeted ? static_cast<uint16_t>(state.writeCount) : variant->writes;
     while(writes)
     {
         unsigned reg=__builtin_ctz(static_cast<unsigned>(writes));
@@ -12276,7 +12291,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     if (!block->activeReady && !entryMatches(block)) return 0;
 
     if (block->activeReady && block->nativePrefixLength >= 2 &&
-        (block->nativeAlu || cycleBudget < (block->minCycles ? block->minCycles : block->guestInstructions)))
+        (block->nativeAlu || cycleBudget < block->cycles))
     {
         int native = runNativeAluVariant(cpu, block, cycleBudget, guestInstructions);
         if (native > 0) return native;
@@ -12331,10 +12346,11 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         }
 
         block->activeReady = true;
-        if (block->nativePrefixLength >= 2 && minimumCycles > cycleBudget)
+        if (block->nativePrefixLength >= 2 && cycleBudget < block->cycles)
         {
             int native=runNativeAluVariant(cpu,block,cycleBudget,guestInstructions);
-            return native>0?native:-2;
+            if (native>0) return native;
+            if (minimumCycles > cycleBudget) return -2;
         }
     }
 
@@ -13244,7 +13260,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // value from the negative return and avoids subsequent backend calls in
     // equally short slots.
     if (block->activeReady && block->nativePrefixLength >= 2 &&
-        (block->nativeAlu || cycleBudget < (block->minCycles ? block->minCycles : block->guestInstructions)))
+        (block->nativeAlu || cycleBudget < block->cycles))
     {
         int native = runNativeAluVariant(cpu, block, cycleBudget, guestInstructions);
         if (native > 0) return native;
@@ -13301,10 +13317,11 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         }
 
         block->activeReady = true;
-        if (block->nativePrefixLength >= 2 && minimumCycles > cycleBudget)
+        if (block->nativePrefixLength >= 2 && cycleBudget < block->cycles)
         {
             int native=runNativeAluVariant(cpu,block,cycleBudget,guestInstructions);
-            return native>0?native:-2;
+            if (native>0) return native;
+            if (minimumCycles > cycleBudget) return -2;
         }
     }
 

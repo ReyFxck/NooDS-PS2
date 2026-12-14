@@ -286,7 +286,9 @@ namespace
                 auto &target=core->interpreter[processor];
                 const unsigned stride=thumb?2:4;
                 NativeAluTrace::Plan plan;
-                for (unsigned attempt=0;attempt<200 && plan.count<12;++attempt)
+                const bool budgeted=trial%4<2;
+                const unsigned limit=budgeted?NativeAluTrace::MAX_OPS:12;
+                for (unsigned attempt=0;attempt<400 && plan.count<limit;++attempt)
                 {
                     if (thumb)
                     {
@@ -320,44 +322,65 @@ namespace
                     }
                 }
                 assert(plan.count>=2);
-                uint32_t state[95]={}, original[16]={};
+                uint32_t original[16]={};
                 uint32_t cpsr=(rnd()&0xF8000000u)|(trial&1?0xDFu:0xD3u)|(thumb?0x20u:0u);
-                // Exercise both system (no SPSR) and supervisor (banked SPSR).
-                CpuBackendAccess::writeCpsr(target,cpsr);
                 for(unsigned r=0;r<15;++r)
                 {
                     const uint32_t edges[]={0,1,0xFFFFFFFFu,0x80000000u,0x7FFFFFFFu,31,32,33,63,64,255,256};
-                    const uint32_t v=trial%4==0?edges[rnd()%12]:rnd();
-                    CpuBackendAccess::writeReg(target,r,v);
-                    original[r]=v;
-                    state[r]=(plan.writes&(1u<<r)) && !(plan.inputs&(1u<<r))?0xDEADBEEFu:v;
+                    original[r]=trial%4==0?edges[rnd()%12]:rnd();
                 }
-                CpuBackendAccess::branchTo(target,pc,thumb!=0);
-                state[16]=CpuBackendAccess::readCpsr(target);
-                CpuBackendAccess::writeSpsr(target,rnd());
-                state[94]=CpuBackendAccess::readSpsr(target,state[93]);
-                uint32_t code[NativeAluTrace::MAX_WORDS];
-                unsigned words=NativeAluTrace::emit(plan,pc,stride,code);
-                assert(words && words<=NativeAluTrace::reserveWords(plan.count));
-                executeNativeLeaf(code,words,state);
-                unsigned cycles=0;
-                for(unsigned i=0;i<plan.count;++i) cycles+=target.runOpcode();
-                assert(cycles==state[21] && state[25]==plan.count);
-                assert(state[16]==CpuBackendAccess::readCpsr(target));
-                uint32_t actualSpsr=0;
-                bool validSpsr=CpuBackendAccess::readSpsr(target,actualSpsr);
-                assert(state[94]==validSpsr && state[93]==actualSpsr);
-                assert(state[17]==CpuBackendAccess::nextInstructionAddress(target));
-                for(unsigned r=0;r<15;++r)
+                const uint32_t initialSpsr=rnd();
+                uint32_t code[NativeAluTrace::MAX_PREFIX_WORDS];
+                unsigned words=NativeAluTrace::emit(plan,pc,stride,code,budgeted);
+                assert(words && words<=(budgeted?NativeAluTrace::reservePrefixWords(plan.count):
+                    NativeAluTrace::reserveWords(plan.count)));
+                // Both CPU interpreters check EVERY exit of the same
+                // budgeted leaf, with exactly the sparse live-in contract
+                // used by the real dispatcher (invalid/unread GPRs poisoned).
+                for (unsigned count=budgeted?2:plan.count;count<=plan.count;++count)
                 {
-                    if(state[r]!=CpuBackendAccess::readReg(target,r))
+                    uint32_t state[95]={};
+                    CpuBackendAccess::writeCpsr(target,cpsr);
+                    for(unsigned r=0;r<15;++r)
                     {
-                        std::fprintf(stderr,"TRACE mismatch cpu=%u thumb=%u trial=%u reg=%u native=%08X interp=%08X cpsr=%08X\n",processor,thumb,trial,r,state[r],CpuBackendAccess::readReg(target,r),cpsr);
-                        for(unsigned q=0;q<plan.count;++q) std::fprintf(stderr," %08X",plan.encoded[q]);
-                        std::fprintf(stderr,"\n");
-                        for(unsigned q=0;q<15;++q) std::fprintf(stderr,"r%u=%08X ",q,original[q]);
-                        std::fprintf(stderr,"\n");
-                        assert(false);
+                        CpuBackendAccess::writeReg(target,r,original[r]);
+                        state[r]=(plan.inputs&(1u<<r))?original[r]:0xDEADBEEFu;
+                    }
+                    CpuBackendAccess::branchTo(target,pc,thumb!=0);
+                    state[16]=CpuBackendAccess::readCpsr(target);
+                    CpuBackendAccess::writeSpsr(target,initialSpsr);
+                    state[94]=CpuBackendAccess::readSpsr(target,state[93]);
+                    state[24]=count;
+                    executeNativeLeaf(code,words,state);
+                    unsigned cycles=0;
+                    uint16_t writes=0;
+                    for(unsigned i=0;i<count;++i)
+                    {
+                        cycles+=target.runOpcode();
+                        writes|=plan.writeMasks[i];
+                    }
+                    assert(cycles==state[21] && state[25]==count);
+                    assert(!budgeted || (state[20]==writes &&
+                        cycles<=NativeAluTrace::maxCycles(plan.extraCycles,count)));
+                    assert(state[16]==CpuBackendAccess::readCpsr(target));
+                    uint32_t actualSpsr=0;
+                    bool validSpsr=CpuBackendAccess::readSpsr(target,actualSpsr);
+                    assert(state[94]==validSpsr && state[93]==actualSpsr);
+                    assert(state[17]==CpuBackendAccess::nextInstructionAddress(target));
+                    for(unsigned r=0;r<15;++r)
+                    {
+                        const uint32_t value=(writes&(1u<<r))?state[r]:original[r];
+                        if(value!=CpuBackendAccess::readReg(target,r))
+                        {
+                            std::fprintf(stderr,"TRACE mismatch cpu=%u thumb=%u trial=%u count=%u reg=%u native=%08X interp=%08X cpsr=%08X\n",processor,thumb,trial,count,r,value,CpuBackendAccess::readReg(target,r),cpsr);
+                            for(unsigned q=0;q<count;++q) std::fprintf(stderr," %08X",plan.encoded[q]);
+                            std::fprintf(stderr,"\n");
+                            for(unsigned q=0;q<15;++q) std::fprintf(stderr,"r%u=%08X ",q,original[q]);
+                            std::fprintf(stderr,"\n");
+                            assert(false);
+                        }
+                        if (!(writes&(1u<<r)))
+                            assert(state[r]==((plan.inputs&(1u<<r))?original[r]:0xDEADBEEFu));
                     }
                 }
             }

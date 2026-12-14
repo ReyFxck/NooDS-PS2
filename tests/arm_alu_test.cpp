@@ -104,6 +104,48 @@ void expectResult(uint32_t opcode, uint8_t rd, uint32_t expected,
 
 #include "r5900_leaf_sim.h"
 
+// The same emitted leaf must take every possible deadline exit correctly,
+// not just the length requested when it was compiled. Repeat in descending
+// budget order to exercise both short and long exits from identical code.
+static void checkBudgetedLeaf(const NativeAluTrace::Plan &p, uint32_t pc,
+    unsigned stride, const uint32_t *initial)
+{
+    uint32_t code[NativeAluTrace::MAX_PREFIX_WORDS];
+    const unsigned n=NativeAluTrace::emit(p,pc,stride,code,true);
+    assert(n && n<=NativeAluTrace::reservePrefixWords(p.count));
+    unsigned costs[NativeAluTrace::MAX_OPS+1]={};
+    unsigned writes[NativeAluTrace::MAX_OPS+1]={};
+    uint32_t expected[NativeAluTrace::MAX_OPS+1][95];
+    std::memcpy(expected[0],initial,sizeof(expected[0]));
+    unsigned worst[NativeAluTrace::MAX_OPS+1]={};
+    for (unsigned i=0;i<p.count;++i)
+    {
+        std::memcpy(expected[i+1],expected[i],sizeof(expected[0]));
+        auto &st=expected[i+1];
+        unsigned step=NativeAluTrace::referenceStep(p,i,st,&st[16],&st[93],st[94]);
+        assert(step);
+        costs[i+1]=costs[i]+step;
+        writes[i+1]=writes[i]|p.writeMasks[i];
+        worst[i+1]=worst[i]+1+((p.extraCycles>>i)&1);
+    }
+    for (int budget=worst[p.count]+1; budget>=0; --budget)
+    {
+        unsigned count=NativeAluTrace::fitPrefix(p.extraCycles,p.count,budget);
+        assert(count<=p.count && worst[count]<=static_cast<unsigned>(budget));
+        assert(count==p.count || worst[count+1]>static_cast<unsigned>(budget));
+        if (count<2) continue;
+        uint32_t st[95];
+        std::memcpy(st,initial,sizeof(st));
+        st[24]=count;
+        st[20]=0xDEADu; st[21]=0xBEEFu; st[25]=0;
+        executeNativeLeaf(code,n,st);
+        assert(!std::memcmp(st,expected[count],17*sizeof(uint32_t)));
+        assert(st[17]==pc+count*stride && st[20]==writes[count] &&
+            st[21]==costs[count] && st[21]<=static_cast<unsigned>(budget) &&
+            st[25]==count && st[93]==expected[count][93] && st[94]==initial[94]);
+    }
+}
+
 int main()
 {
     // Compare fast loop execution against instruction-by-instruction ARM
@@ -188,6 +230,13 @@ int main()
             }
             state[16]=flags;
             uint32_t saved=nextRandom(); state[93]=saved; state[94]=mode;
+            if (trial<1200)
+            {
+                uint32_t initial[95];
+                std::memcpy(initial,state,sizeof(initial));
+                std::memcpy(initial,expected,sizeof(expected));
+                checkBudgetedLeaf(p,0x02000102,mode?2:4,initial);
+            }
             unsigned cycles=0;
             for(unsigned j=0;j<count;++j) { unsigned step=NativeAluTrace::referenceStep(p,j,expected,&flags,&saved,mode); assert(step); cycles+=step; }
             assert(cycles<=NativeAluTrace::maxCycles(p.extraCycles,count));
@@ -210,6 +259,7 @@ int main()
         uint32_t state[95]={},ref[16],flags=nextRandom();
         for(unsigned i=0;i<16;++i) state[i]=ref[i]=nextRandom();
         state[16]=flags;
+        if (trial<600) checkBudgetedLeaf(p,0x02000000,2,state);
         for(unsigned i=0;i<p.count;++i) assert(Ps2ArmAlu::execute(p.encoded[i],ref,&flags));
         uint32_t code[NativeAluTrace::MAX_WORDS];
         const unsigned n=NativeAluTrace::emit(p,0x02000000,2,code);

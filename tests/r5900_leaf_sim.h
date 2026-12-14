@@ -4,7 +4,7 @@
 #include <cstdint>
 
 // Execute the emitted R5900 leaf in a portable 64-bit GPR architectural
-// simulator. Its final JR delay slot is included in the word stream.
+// simulator. Each JR delay slot is included in the word stream, including early exits.
 static void executeNativeLeaf(const uint32_t *code, unsigned words, uint32_t *state)
 {
     uint64_t r[32]={};
@@ -27,7 +27,17 @@ static void executeNativeLeaf(const uint32_t *code, unsigned words, uint32_t *st
                     case 6: r[rd]=word(static_cast<uint32_t>(r[rt])>>(r[rs]&31));break;
                     case 7: r[rd]=word(static_cast<int32_t>(r[rt])>>(r[rs]&31));break;
                     case 0x0B: if (r[rt]) r[rd]=r[rs];break;
-                    case 8: assert(i+2==words && rs==31);break;
+                    case 8:
+                    {
+                        assert(i+1<words && rs==31);
+                        const uint32_t delay=code[i+1];
+                        // Generated leaves return with SW guestExecuted in
+                        // the JR delay slot. Execute it even on early exits.
+                        assert((delay>>26)==0x2B && ((delay>>21)&31)==4 &&
+                            (delay&0xFFFF)==100);
+                        state[25]=static_cast<uint32_t>(r[(delay>>16)&31]);
+                        return;
+                    }
                     case 0x21:r[rd]=word(r[rs]+r[rt]);break;
                     case 0x23:r[rd]=word(r[rs]-r[rt]);break;
                     case 0x24:r[rd]=r[rs]&r[rt];break;
@@ -53,6 +63,7 @@ static void executeNativeLeaf(const uint32_t *code, unsigned words, uint32_t *st
         }
         r[0]=0;
     }
+    assert(false && "native leaf did not return");
 }
 
 #endif

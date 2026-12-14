@@ -13,6 +13,10 @@ constexpr unsigned MAX_OPS = 32;
 constexpr unsigned WORDS_PER_OP = 96;
 constexpr unsigned reserveWords(unsigned count) { return count * WORDS_PER_OP + 48; }
 constexpr unsigned MAX_WORDS = reserveWords(MAX_OPS);
+// One budgeted leaf covers every prefix of a trace. Each exit adds at most
+// fifteen register stores, a few state stores and a four-word guard.
+constexpr unsigned reservePrefixWords(unsigned count) { return count * (WORDS_PER_OP + 32) + 48; }
+constexpr unsigned MAX_PREFIX_WORDS = reservePrefixWords(MAX_OPS);
 enum Kind : uint8_t { ALU, PSR, SAVED_PSR, CACHE_NOP };
 struct Plan
 {
@@ -472,14 +476,14 @@ inline unsigned emitCondition(unsigned cond, uint32_t *out)
 // keep all guest registers resident. Larger traces spill only dirty values
 // to the existing ArmAluState array; conditional destinations always import
 // their old value. The allocation is compile-time, never a runtime lookup.
-inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out)
+inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out, bool budgeted=false)
 {
     using namespace R5900;
-    if (!p.count || (stride != 2 && stride != 4)) return 0;
+    if (!p.count || (budgeted && p.count < 2) || (stride != 2 && stride != 4)) return 0;
     const int physical[] = {R_T0,R_T1,R_T2,R_T3,R_T4,R_T5,R_T6,R_T7,R_T8,R_T9};
     int regs[15] = {};
     unsigned stamp[15] = {};
-    uint16_t dirty=0;
+    uint16_t dirty=0, prefixWrites=0;
     unsigned n=0, allocated=0;
     const bool spill=__builtin_popcount(static_cast<unsigned>(p.used))>10;
     if (!spill)
@@ -501,9 +505,43 @@ inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out)
     const unsigned baseCycles=maxCycles(p.extraCycles&~p.conditionalExtraCycles,p.count);
     if (p.conditionalExtraCycles)
     {
-        out[n++]=addiu(R_V0,R_ZERO,baseCycles);
+        out[n++]=addiu(R_V0,R_ZERO,budgeted ? 0 : baseCycles);
         out[n++]=sw(R_V0,84,R_A0);
     }
+    // In budgeted mode cycleLimit (offset 96) is the desired guest
+    // instruction count, prequalified against worst-case cycles by the
+    // dispatcher. writeCount (offset 80) returns the exact prefix write
+    // mask, NOT a memory-journal count; this leaf never writes guest memory.
+    // All exits use the register allocation at that particular checkpoint.
+    auto emitExit = [&](unsigned count, uint16_t flush)
+    {
+        for (unsigned r=0;r<15;++r)
+            if (flush&(1u<<r)) out[n++]=sw(regs[r],r*4,R_A0);
+        if (p.writesFlags) out[n++]=sw(R_A2,64,R_A0);
+        n+=loadConstant(out+n,R_V0,pc+count*stride);
+        out[n++]=sw(R_V0,68,R_A0);
+        const unsigned base=maxCycles(p.extraCycles&~p.conditionalExtraCycles,count);
+        if (p.conditionalExtraCycles && budgeted)
+        {
+            out[n++]=lw(R_V0,84,R_A0);
+            out[n++]=addiu(R_V0,R_V0,base);
+            out[n++]=sw(R_V0,84,R_A0);
+        }
+        else if (!p.conditionalExtraCycles)
+        {
+            out[n++]=addiu(R_V0,R_ZERO,base);
+            out[n++]=sw(R_V0,84,R_A0);
+        }
+        if (budgeted)
+        {
+            out[n++]=ori(R_V0,R_ZERO,prefixWrites);
+            out[n++]=sw(R_V0,80,R_A0);
+        }
+        if (budgeted || p.conditionalExtraCycles || base!=count)
+            out[n++]=addiu(R_V0,R_ZERO,count);
+        out[n++]=jr(R_RA);
+        out[n++]=sw(R_V0,100,R_A0);
+    };
     for (unsigned i=0;i<p.count;++i)
     {
         const auto &d=p.ops[i];
@@ -578,22 +616,18 @@ inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out)
         if (d.condition != 14)
             out[skip]=(d.condition&1)?bne(R_A1,R_ZERO,n-skip-1):
                 beq(R_A1,R_ZERO,n-skip-1);
+        prefixWrites|=p.writeMasks[i];
+        if (budgeted && i+1>=2 && i+1<p.count)
+        {
+            out[n++]=lw(R_V0,96,R_A0);
+            out[n++]=addiu(R_V1,R_ZERO,i+1);
+            const unsigned advance=n++;
+            out[n++]=nop();
+            emitExit(i+1,spill?dirty:prefixWrites);
+            out[advance]=bne(R_V0,R_V1,n-advance-1);
+        }
     }
-    const uint16_t flush=spill?dirty:p.writes;
-    for(unsigned r=0;r<15;++r)
-        if(flush & (1u<<r)) out[n++]=sw(regs[r],r*4,R_A0);
-    if (p.writesFlags) out[n++]=sw(R_A2,64,R_A0);
-    n+=loadConstant(out+n,R_V0,pc+p.count*stride);
-    out[n++]=sw(R_V0,68,R_A0);
-    if (!p.conditionalExtraCycles)
-    {
-        out[n++]=addiu(R_V0,R_ZERO,baseCycles);
-        out[n++]=sw(R_V0,84,R_A0);
-    }
-    if (p.conditionalExtraCycles || baseCycles!=p.count)
-        out[n++]=addiu(R_V0,R_ZERO,p.count);
-    out[n++]=jr(R_RA);
-    out[n++]=sw(R_V0,100,R_A0); // return delay slot: exact guest count
+    emitExit(p.count,spill?dirty:p.writes);
     return n;
 }
 }

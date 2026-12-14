@@ -207,7 +207,7 @@ struct R5900CompiledBlock
     bool nativeUsesFlags = false;
     uint8_t nativePrefixLength = 0;
     uint32_t nativeExtraCycles = 0;
-    R5900NativeVariant nativePrefixes[6];
+    R5900NativeVariant nativePrefix; // one budgeted leaf, every eligible prefix
     R5900NativeVariant nativeTrace;
 
     uint32_t *hostCode = nullptr;
