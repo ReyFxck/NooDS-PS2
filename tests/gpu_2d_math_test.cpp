@@ -420,6 +420,16 @@ static bool testScanlineCaches()
         bool hit=false;
         if(cache.blend(pair[0],pair[1],a,b,hit)!=gpu2dBlendAlpha5(pair[0],pair[1],a,b)) return false;
     }
+    // Changing blend factors invalidates previous pairs, even when the
+    // source colors and palette memory are identical.
+    for (unsigned factor=0;factor<=16;++factor)
+    {
+        for (unsigned i=0;i<64;++i) {a[i]=i*factor/16;b[i]=i*(16-factor)/16;}
+        cache.prepare(a[32] | (unsigned(b[32])<<8));
+        bool hit=false;
+        if(cache.blend(0x7FFF,0x1234,a,b,hit)!=gpu2dBlendAlpha5(0x7FFF,0x1234,a,b) || hit) return false;
+        if(cache.blend(0x7FFF,0x1234,a,b,hit)!=gpu2dBlendAlpha5(0x7FFF,0x1234,a,b) || !hit) return false;
+    }
     return true;
 }
 
@@ -428,6 +438,7 @@ bool testSparseTiles()
 {
     uint8_t palette[512];
     for (auto &byte : palette) byte=nextRandom();
+    Gpu2DSparseTextCache<Bits,Packed> cache;
     for (unsigned trial=0;trial<10000;++trial)
     for (bool flip : {false,true})
     {
@@ -453,9 +464,17 @@ bool testSparseTiles()
             expectedIds[x]=2;
             ++count;
         }
-        if (gpu2dWriteSparseTextTile<Bits>(output,ids,palette,indices,flip,2)!=count ||
-            std::memcmp(output,expected,sizeof(output)) || std::memcmp(ids,expectedIds,sizeof(ids)))
-            return false;
+        for (unsigned repeat=0;repeat<3;++repeat)
+        {
+            bool hit=false;
+            if (cache.write(output,ids,palette,indices,flip,2,repeat!=2,hit)!=count ||
+                (repeat==1 && !hit) || (repeat==2 && hit) ||
+                std::memcmp(output,expected,sizeof(output)) || std::memcmp(ids,expectedIds,sizeof(ids)))
+                return false;
+            // Refill the visible destinations to prove a hit actually writes.
+            for (unsigned x=0;x<8;++x)
+                if (expectedIds[x]==2) { output[x]=0; ids[x]=5; }
+        }
     }
     return true;
 }

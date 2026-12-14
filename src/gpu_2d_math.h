@@ -230,12 +230,18 @@ inline uint32_t gpu2dBlendAlpha5(uint32_t top, uint32_t lower,
     return r | (g << 6) | (blue << 12);
 }
 
-// Cache only within a single scanline with fixed blend coefficients.
+// Cache pure RGB5 blend results. Reuse across synchronous scanlines only
+// with the same coefficient context.
 struct Gpu2DAlpha5Cache
 {
     uint32_t keys[16];
     uint32_t values[16];
     uint32_t valid = 0;
+    unsigned coefficientKey = ~0u;
+    void prepare(unsigned key)
+    {
+        if (coefficientKey != key) { coefficientKey=key; valid=0; }
+    }
     inline uint32_t blend(uint32_t top, uint32_t lower,
         const uint8_t *a, const uint8_t *b, bool &hit)
     {
@@ -464,6 +470,55 @@ inline unsigned gpu2dWriteSparseTextTile(uint32_t *out, int8_t *ids,
     }
     return writes;
 }
+
+// Decoded sparse rows may repeat across tile-map entries. Cache the
+// actual nontransparent destinations, not the already composited layers.
+// No reads from the palette on a hit; uncovered pixels remain untouched.
+template<unsigned Bits, typename Packed>
+struct Gpu2DSparseTextCache
+{
+    struct Entry
+    {
+        const uint8_t *palette = nullptr;
+        Packed indices = 0;
+        uint32_t colors[8];
+        unsigned mask = 0, count = 0;
+        bool flip = false;
+    };
+    Entry entries[4];
+    unsigned write(uint32_t *out, int8_t *ids, const uint8_t *palette,
+        Packed indices, bool flip, unsigned bg, bool enabled, bool &hit)
+    {
+        hit = false;
+        if (!enabled) return gpu2dWriteSparseTextTile<Bits>(out,ids,palette,indices,flip,bg);
+        const uint64_t key=static_cast<uint64_t>(indices);
+        const unsigned slot=(key ^ (key>>13) ^ (key>>32) ^
+            (reinterpret_cast<uintptr_t>(palette)>>5) ^ unsigned(flip))&3u;
+        Entry &e=entries[slot];
+        hit=e.palette==palette && e.indices==indices && e.flip==flip;
+        if (hit)
+        {
+            unsigned mask=e.mask;
+            for (unsigned x=0;mask;++x,mask>>=1)
+                if (mask&1u) { out[x]=e.colors[x]; ids[x]=bg; }
+            return e.count;
+        }
+        e.palette=palette; e.indices=indices; e.flip=flip;
+        e.mask=e.count=0;
+        constexpr unsigned indexMask=(1u<<Bits)-1;
+        for (unsigned j=0;j<8 && indices;++j,indices>>=Bits)
+        {
+            const unsigned index=indices&indexMask;
+            if (!index) continue;
+            const unsigned x=flip?7-j:j;
+            const uint32_t color=0x8000u|gpu2dLoad16(palette,index*2u);
+            e.colors[x]=out[x]=color;
+            ids[x]=bg;
+            e.mask|=1u<<x; ++e.count;
+        }
+        return e.count;
+    }
+};
 
 // Small per-BG, per-scanline caches. Callers disable reuse if the GPU is
 // threaded: neither VRAM nor the palette may be assumed immutable then.

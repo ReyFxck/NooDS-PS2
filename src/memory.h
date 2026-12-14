@@ -142,7 +142,7 @@ class MemoryPageCache
     public:
         FORCE_INLINE bool lookup(uint32_t address, uint8_t *&page) const
         {
-            const Entry &entry = entries[(address >> 12) & 31u];
+            const Entry &entry = entries[slot(address)];
             if (entry.tag != (address >> 12) + 1u)
                 return false;
             page = entry.page;
@@ -151,7 +151,7 @@ class MemoryPageCache
 
         FORCE_INLINE void store(uint32_t address, uint8_t *page)
         {
-            Entry &entry = entries[(address >> 12) & 31u];
+            Entry &entry = entries[slot(address)];
             entry.tag = (address >> 12) + 1u;
             entry.page = page;
         }
@@ -163,6 +163,14 @@ class MemoryPageCache
         }
 
     private:
+        static FORCE_INLINE unsigned slot(uint32_t address)
+        {
+            // Fold address-region and bank bits into the page index. ARM9
+            // RAM/TCM and ARM7 shared/private WRAM often use equal low
+            // offsets; the old low-five-bit hash evicted them repeatedly.
+            const uint32_t page = address >> 12;
+            return (page ^ (page >> 5) ^ (page >> 10)) & 31u;
+        }
         struct Entry
         {
             uint32_t tag = 0;

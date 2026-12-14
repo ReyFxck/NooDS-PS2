@@ -2806,7 +2806,7 @@ int main(int argc, char **argv)
 #if NOODS_PROFILE_LEVEL >= 2
                         const auto &t = g.textDetail;
                         const auto &c = g.composeDetail;
-                        appendReport("GPU2D_%c textSamples=%llu mode4=%llu mode8=%llu tiles=%llu culled=%llu directLower=%llu transparent=%llu writes=%llu rejected=%llu indexFallback=%llu rowCacheHits=%llu uniformRows=%llu opaqueRowHits=%llu\n",
+                        appendReport("GPU2D_%c textSamples=%llu mode4=%llu mode8=%llu tiles=%llu culled=%llu directLower=%llu transparent=%llu writes=%llu rejected=%llu indexFallback=%llu rowCacheHits=%llu uniformRows=%llu opaqueRowHits=%llu sparseRowHits=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.textDetailSamples,
                             (unsigned long long)t.mode4, (unsigned long long)t.mode8,
                             (unsigned long long)t.tiles, (unsigned long long)t.culledTiles,
@@ -2814,7 +2814,7 @@ int main(int argc, char **argv)
                             (unsigned long long)t.writes, (unsigned long long)t.rejected,
                             (unsigned long long)t.indexFallbackReads,
                             (unsigned long long)t.rowCacheHits, (unsigned long long)t.uniformRows,
-                            (unsigned long long)t.opaqueRowHits);
+                            (unsigned long long)t.opaqueRowHits, (unsigned long long)t.sparseRowHits);
                         appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu alpha5=%llu alphaPairHits=%llu alpha3dPairHits=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.composeDetailSamples,
                             (unsigned long long)c.inactiveBlendCalls, (unsigned long long)c.alphaBlend, (unsigned long long)c.special3DAlpha,

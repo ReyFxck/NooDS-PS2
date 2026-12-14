@@ -36,27 +36,62 @@ inline Decoded decode(const uint32_t ops[4])
     d.valid = true;
     return d;
 }
+inline void compare(uint32_t value, uint32_t limit, uint32_t &cpsr)
+{
+    const uint32_t sub = value - limit;
+    cpsr = (cpsr & 0x0FFFFFFFu) | (sub & 0x80000000u) |
+        (!sub ? 0x40000000u : 0u) | (value >= limit ? 0x20000000u : 0u) |
+        (((value ^ limit) & (value ^ sub) & 0x80000000u) >> 3);
+}
 inline unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     uint32_t pc, uint32_t &nextPc, uint32_t &cycles, uint32_t budget)
 {
-    if (!d.valid || budget < 3) return 0;
-    unsigned guest = 0;
+    if (!d.valid || !budget) return 0;
     cycles = 0;
+    unsigned guest = 0;
     const uint32_t limit = r[d.limit];
-    for (unsigned i = 0; i < 256 && budget - cycles >= 3; ++i)
+    // For BLT, offsetting by INT32_MIN gives unsigned signed-order keys.
+    // Until the next signed wrap, every step increases that key by 32.
+    // The number of consecutive taken branches is therefore an exact
+    // bounded arithmetic distance; no per-iteration host loop is needed.
+    const uint32_t first = r[d.counter] + 32u;
+    const uint32_t firstKey = first ^ 0x80000000u;
+    const uint32_t limitKey = limit ^ 0x80000000u;
+    if (budget >= 6 && firstKey < limitKey)
     {
-        const uint32_t value = (r[d.counter] += 32u);
-        const uint32_t sub = value - limit;
-        const uint32_t overflow = ((value ^ limit) & (value ^ sub) & 0x80000000u) >> 3;
-        cpsr = (cpsr & 0x0FFFFFFFu) | (sub & 0x80000000u) |
-            (!sub ? 0x40000000u : 0u) | (value >= limit ? 0x20000000u : 0u) | overflow;
-        const bool taken = ((value ^ 0x80000000u) < (limit ^ 0x80000000u));
-        cycles += 3; guest += 3; nextPc = pc + 12;
+        const uint32_t distance = limitKey - firstKey;
+        const unsigned untilFalse = (distance >> 5) + ((distance & 31u) != 0);
+        unsigned count = budget / 6u;
+        if (count > 256) count = 256;
+        if (count > untilFalse) count = untilFalse;
+        // All counted comparisons are strictly below the signed limit;
+        // the next addition may wrap, but the counted additions cannot.
+        r[d.counter] += count * 32u;
+        compare(r[d.counter], limit, cpsr);
+        cycles = count * 6u;
+        guest = count * 4u;
+        nextPc = pc;
+        if (count == 256 || cycles == budget) return guest;
+        // At a signed wrap the next comparison may be taken again.
+        // Re-evaluate the actual wrapped value in the suffix below.
+    }
+    // Exact MCR, ADD and CMP prefixes, including the one-cycle tail.
+    if (cycles < budget)
+    {
+        ++cycles; ++guest; nextPc = pc + 4u;
+        if (cycles == budget) return guest;
+        r[d.counter] += 32u;
+        ++cycles; ++guest; nextPc = pc + 8u;
+        if (cycles == budget) return guest;
+        compare(r[d.counter], limit, cpsr);
+        ++cycles; ++guest; nextPc = pc + 12u;
+        const bool taken = ((cpsr >> 31) ^ (cpsr >> 28)) & 1u;
         const unsigned branchCycles = taken ? 3u : 1u;
-        if (budget - cycles < branchCycles) break;
-        cycles += branchCycles; ++guest;
-        nextPc = taken ? pc : pc + 16;
-        if (!taken) break;
+        if (budget - cycles >= branchCycles)
+        {
+            cycles += branchCycles; ++guest;
+            nextPc = taken ? pc : pc + 16u;
+        }
     }
     return guest;
 }
@@ -77,10 +112,7 @@ inline unsigned runFrom(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     }
     if (entry == 2 && cycles < budget)
     {
-        const uint32_t value = r[d.counter], limit = r[d.limit], sub = value-limit;
-        const uint32_t overflow = ((value ^ limit) & (value ^ sub) & 0x80000000u) >> 3;
-        cpsr = (cpsr & 0x0FFFFFFFu) | (sub & 0x80000000u) |
-            (!sub ? 0x40000000u : 0u) | (value >= limit ? 0x20000000u : 0u) | overflow;
+        compare(r[d.counter], r[d.limit], cpsr);
         ++cycles; ++guest; nextPc += 4u; ++entry;
     }
     if (entry != 3) return guest;
@@ -88,7 +120,7 @@ inline unsigned runFrom(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     const unsigned branchCost = taken ? 3u : 1u;
     if (budget - cycles < branchCost) return guest;
     ++guest; cycles += branchCost; nextPc = taken ? pc : pc + 16u;
-    if (taken && budget - cycles >= 3u)
+    if (taken && budget - cycles >= 1u)
     {
         uint32_t extra = 0, next = pc;
         const unsigned n = run(d,r,cpsr,pc,next,extra,budget-cycles);

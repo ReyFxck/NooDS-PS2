@@ -707,7 +707,12 @@ void Gpu2D::drawScanline(int line)
                 // no window rejection and no brightness mode. Only two
                 // actions are possible. RGB5 values index the term tables
                 // directly and repeated tile colors reuse the last result.
-                Gpu2DAlpha5Cache alphaCache;
+                Gpu2DAlpha5Cache localAlphaCache;
+                Gpu2DAlpha5Cache &alphaCache = Settings::getThreaded2D() ?
+                    localAlphaCache : persistentAlphaCache;
+                // The channel-32 terms uniquely identify the clamped
+                // coefficients. Palette edits don't change this pure math.
+                alphaCache.prepare(alphaMulA[32] | (unsigned(alphaMulB[32])<<8));
                 uint32_t last3D = 0, last3DLower = 0, last3DBlend = 0;
                 bool alpha3DPairValid = false;
                 auto blend5Cached = [&](uint32_t top, uint32_t lower) -> uint32_t
@@ -1617,6 +1622,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
         GPU2D_DETAIL_INC(textDetail, mode8, 1);
         Gpu2DTextRowCache<uint64_t> rowCache;
         Gpu2DOpaqueTextCache<8, uint64_t> opaqueCache;
+        Gpu2DSparseTextCache<8, uint64_t> sparseCache;
         for (int tileIndex = 0; tileIndex < tileCount; tileIndex++)
         {
             GPU2D_DETAIL_INC(textDetail, tiles, 1);
@@ -1731,14 +1737,16 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             {
                 const int left = i - fineX;
                 const unsigned slot = freeLowerTile ? 1 : 0;
-                const unsigned writes = gpu2dWriteSparseTextTile<8>(
+                bool hit;
+                const unsigned writes = sparseCache.write(
                     layers[slot] + left, blendBits[slot] + left,
-                    pal, indices, xStep < 0, bg);
+                    pal, indices, xStep < 0, bg, cacheRows, hit);
                 if (TopOnly || freeLowerTile) textCoveredPixels += writes;
                 GPU2D_DETAIL_INC(textDetail, pixelsVisited, 8);
                 GPU2D_DETAIL_INC(textDetail, writes, writes);
                 GPU2D_DETAIL_INC(textDetail, transparent, 8 - writes);
-                GPU2D_DETAIL_INC(textDetail, paletteReads, writes);
+                GPU2D_DETAIL_INC(textDetail, paletteReads, hit ? 0 : writes);
+                GPU2D_DETAIL_INC(textDetail, sparseRowHits, hit);
                 (void)writes;
                 continue;
             }
@@ -1786,6 +1794,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
         GPU2D_DETAIL_INC(textDetail, mode4, 1);
         Gpu2DTextRowCache<uint32_t> rowCache;
         Gpu2DOpaqueTextCache<4, uint32_t> opaqueCache;
+        Gpu2DSparseTextCache<4, uint32_t> sparseCache;
         for (int tileIndex = 0; tileIndex < tileCount; tileIndex++)
         {
             GPU2D_DETAIL_INC(textDetail, tiles, 1);
@@ -1896,14 +1905,16 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             {
                 const int left = i - fineX;
                 const unsigned slot = freeLowerTile ? 1 : 0;
-                const unsigned writes = gpu2dWriteSparseTextTile<4>(
+                bool hit;
+                const unsigned writes = sparseCache.write(
                     layers[slot] + left, blendBits[slot] + left,
-                    pal, indices, xStep < 0, bg);
+                    pal, indices, xStep < 0, bg, cacheRows, hit);
                 if (TopOnly || freeLowerTile) textCoveredPixels += writes;
                 GPU2D_DETAIL_INC(textDetail, pixelsVisited, 8);
                 GPU2D_DETAIL_INC(textDetail, writes, writes);
                 GPU2D_DETAIL_INC(textDetail, transparent, 8 - writes);
-                GPU2D_DETAIL_INC(textDetail, paletteReads, writes);
+                GPU2D_DETAIL_INC(textDetail, paletteReads, hit ? 0 : writes);
+                GPU2D_DETAIL_INC(textDetail, sparseRowHits, hit);
                 (void)writes;
                 continue;
             }

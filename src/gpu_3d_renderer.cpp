@@ -407,14 +407,14 @@ void Gpu3DRenderer::finishScanline(int line)
     // Perform edge marking if enabled
     if (!skipEmptyEffects && (disp3DCnt & BIT(5)))
     {
+        const uint32_t clearId = (clearColor >> 24) & 0x3F;
+        const int32_t clearZ = clearDepth == 0x7FFF ? 0xFFFFFF : clearDepth << 9;
         for (int i = line * 256; i < (line + 1) * 256; i++)
         {
             if (attribBuffer[0][i] & BIT(14)) // Edge bit
             {
                 const uint32_t id = attribBuffer[0][i] & 0x3F;
                 const int32_t depth = depthBuffer[0][i];
-                const uint32_t clearId = (clearColor >> 24) & 0x3F;
-                const int32_t clearZ = clearDepth == 0x7FFF ? 0xFFFFFF : clearDepth << 9;
                 auto edge = [&](int neighbour, bool inside)
                 {
                     return inside
@@ -1390,15 +1390,21 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
     uint32_t lastTexel = 0;
     if (reuseTexel && basePalette)
         paletteCache.begin(polygon->paletteAddr, polygon->textureFmt);
-    // Hoist VRAM slot selection for 8-bit textures entirely within one bank.
-    // Cross-bank, unmapped, threaded and reference draws stay generic.
-    const uint32_t textureBytes = uint32_t(polygon->sizeS) * polygon->sizeT;
-    const uint8_t *indexedTexture = reuseTexel && polygon->textureFmt == 4 &&
-        basePalette && polygon->sizeS >= 8 && polygon->sizeT >= 8 &&
-        polygon->sizeS <= 1024 && polygon->sizeT <= 1024 &&
-        (1u << textureSizeShiftS) == polygon->sizeS &&
-        !(polygon->sizeT & (polygon->sizeT - 1u)) &&
-        textureBytes <= 0x20000u - (polygon->textureAddr & 0x1FFFFu)
+    // Resolve the VRAM bank once for uncompressed textures that fit
+    // entirely inside it. Compressed formats and cross-bank textures
+    // retain the original per-access mapping and palette fallback.
+    const unsigned textureFormat=polygon->textureFmt;
+    const unsigned texels=uint32_t(polygon->sizeS)*polygon->sizeT;
+    const unsigned textureBytes=textureFormat==2 ? texels/4u :
+        textureFormat==3 ? texels/2u : textureFormat==7 ? texels*2u : texels;
+    const bool directColor=textureFormat==7;
+    const uint8_t *directTexture = reuseTexel && textureFormat && textureFormat<=7 &&
+        textureFormat!=5 && (directColor ? !(polygon->textureAddr&1u) : basePalette!=nullptr) &&
+        polygon->sizeS>=8 && polygon->sizeT>=8 &&
+        polygon->sizeS<=1024 && polygon->sizeT<=1024 &&
+        (1u<<textureSizeShiftS)==polygon->sizeS &&
+        !(polygon->sizeT&(polygon->sizeT-1u)) &&
+        textureBytes<=0x20000u-(polygon->textureAddr&0x1FFFFu)
         ? getTexture(polygon->textureAddr) : nullptr;
     auto sampleTexture = [&](int s, int t)
     {
@@ -1410,21 +1416,45 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
             return lastTexel;
         }
         uint32_t value;
-        if (indexedTexture)
+        if (directTexture)
         {
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
             if (profileSampled)
             {
                 detailProfile.textureSamples++;
-                detailProfile.textureFormat[4]++;
+                detailProfile.textureFormat[textureFormat]++;
             }
 #endif
-            const unsigned us = gpu3dTextureCoord(s, polygon->sizeS, polygon->repeatS, polygon->flipS);
-            const unsigned ut = gpu3dTextureCoord(t, polygon->sizeT, polygon->repeatT, polygon->flipT);
-            const unsigned index = indexedTexture[(ut << textureSizeShiftS) + us];
-            value = !index && polygon->transparent0 ? 0 :
-                readPaletteColor(polygon, basePalette, index, index, 31, false,
-                    profileSampled, &paletteCache);
+            const unsigned us=gpu3dTextureCoord(s,polygon->sizeS,polygon->repeatS,polygon->flipS);
+            const unsigned ut=gpu3dTextureCoord(t,polygon->sizeT,polygon->repeatT,polygon->flipT);
+            const unsigned offset=(ut<<textureSizeShiftS)+us;
+            if (textureFormat==4)
+            {
+                // Keep the hottest 8bpp path free of unpacking work.
+                const unsigned index=directTexture[offset];
+                value=!index && polygon->transparent0 ? 0 :
+                    readPaletteColor(polygon,basePalette,index,index,31,false,profileSampled,&paletteCache);
+            }
+            else if (textureFormat==7)
+            {
+                const uint16_t raw=gpu3dLoad16(directTexture,offset*2u);
+                value=rgba5ToRgba6(((raw&BIT(15)?31u:0u)<<15)|raw);
+            }
+            else if (textureFormat==1 || textureFormat==6)
+            {
+                const unsigned index=directTexture[offset];
+                const unsigned alpha=textureFormat==1 ? ((index>>5)*4u+(index>>5)/2u) : index>>3;
+                const unsigned colorIndex=index&(textureFormat==1?31u:7u);
+                value=readPaletteColor(polygon,basePalette,index,colorIndex,alpha,true,profileSampled,&paletteCache);
+            }
+            else
+            {
+                const unsigned index=textureFormat==2 ?
+                    (directTexture[offset>>2]>>((us&3u)*2u))&3u :
+                    (directTexture[offset>>1]>>((us&1u)*4u))&15u;
+                value=!index && polygon->transparent0 ? 0 :
+                    readPaletteColor(polygon,basePalette,index,index,31,false,profileSampled,&paletteCache);
+            }
         }
         else
             value = readTexture(polygon, s, t, basePalette,
@@ -1637,8 +1667,10 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
                     static_cast<uint32_t>(t2 + 0xFFFF))) - 0xFFFF;
             texel = sampleTexture(s >> 4, t >> 4);
 #endif
-            const unsigned shadeSlot = (texel ^ (texel >> 6) ^ (texel >> 12) ^ (texel >> 18)) & 15u;
-            if (reuseShade && shadeValid && lastShadeTexel == texel)
+            const bool lastShadeHit=reuseShade && shadeValid && lastShadeTexel==texel;
+            const unsigned shadeSlot= reuseShade && !lastShadeHit ?
+                (texel ^ (texel >> 6) ^ (texel >> 12) ^ (texel >> 18)) & 15u : 0;
+            if (lastShadeHit)
             {
                 color = lastShade;
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2

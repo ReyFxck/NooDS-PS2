@@ -360,6 +360,8 @@ class DynarecR5900
         bool writeOverlapsCompiledCode(uint32_t address, uint8_t size);
         bool writeRangeOverlapsCode(uint32_t address, uint32_t size, const uint8_t *page);
         void retireWrittenCode(uint32_t address, uint8_t size);
+        int runDirectCounterLoop(Interpreter &cpu, uint32_t guestPc, bool thumb,
+            uint32_t op0, uint32_t op1, uint32_t budget, uint32_t *guestInstructions);
         int runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *block,
             uint32_t budget, uint32_t *guestInstructions);
         bool emitArmAluBlock(uint32_t opcode, uint32_t **entry, uint8_t *rd);

@@ -20,6 +20,8 @@
 #ifndef GPU_2D_H
 #define GPU_2D_H
 
+#include "gpu_2d_math.h"
+
 #ifdef NOODS_PS2
 #include "gpu_2d_obj_order.h"
 #endif
@@ -83,7 +85,7 @@ struct Gpu2DTextDetailCounters
     uint64_t tilePageMaps = 0;
     uint64_t tileFallbackReads = 0;
     uint64_t rowCacheHits = 0;
-    uint64_t uniformRows = 0, opaqueRowHits = 0;
+    uint64_t uniformRows = 0, opaqueRowHits = 0, sparseRowHits = 0;
     uint64_t indexPageHits = 0;
     uint64_t indexPageMaps = 0;
     uint64_t indexFallbackReads = 0;
@@ -318,6 +320,7 @@ class Gpu2D
         // every composed pixel.
         uint16_t blendActionKey = 0xFFFF;
         uint8_t blendActions[128] = {};
+        Gpu2DAlpha5Cache persistentAlphaCache;
         uint8_t alphaMulA[64] = {};
         uint8_t alphaMulB[64] = {};
         uint8_t blendBrightUp[64] = {};

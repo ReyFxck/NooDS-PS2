@@ -29,9 +29,17 @@ int main()
         assert(page == pages[i]);
     }
 
-    cache.store(0x03020000u, pages[32]);
-    assert(cache.lookup(0x03020020u, page) && page == pages[32]);
+    cache.store(0x03021000u, pages[32]);
+    assert(cache.lookup(0x03021020u, page) && page == pages[32]);
     assert(!cache.lookup(0x03000020u, page));
     assert(cache.lookup(0x03001020u, page) && page == pages[1]);
+    // Equal low page indices in separate DS RAM regions must not thrash.
+    cache.invalidate();
+    cache.store(0x02000000u,pages[0]);
+    cache.store(0x03000000u,pages[1]);
+    cache.store(0x03800000u,pages[2]);
+    assert(cache.lookup(0x02000FFCu,page) && page==pages[0]);
+    assert(cache.lookup(0x03000080u,page) && page==pages[1]);
+    assert(cache.lookup(0x03800008u,page) && page==pages[2]);
     return 0;
 }

@@ -11998,6 +11998,62 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
     return static_cast<int>(state.cycles);
 }
 
+// Read-only register spins never need an executable-cache allocation,
+// write journal or speculative JIT gate. Validate both live pipeline words
+// and every instruction of the loop before committing the exact CPU state.
+int DynarecR5900::runDirectCounterLoop(Interpreter &cpu, uint32_t guestPc,
+    bool thumb, uint32_t op0, uint32_t op1, uint32_t budget, uint32_t *guestInstructions)
+{
+    if ((guestPc >> 24) != 2 && (guestPc >> 24) != 3) return 0;
+    const unsigned entry = CounterLoop::isBackBranch(op0,thumb) ? 1u : 0u;
+    if (!entry && !CounterLoop::isBackBranch(op1,thumb)) return 0;
+    Core *core = CpuBackendAccess::getCore(cpu);
+    if (!core || core->isGbaMode() || core->getSyncQuantum()) return 0;
+    const unsigned stride = thumb ? 2u : 4u;
+    const uint32_t base = guestPc-entry*stride;
+    const unsigned offset = base & 4095u;
+    if ((base >> 12) != (guestPc >> 12) || offset > 4096u-4*stride) return 0;
+    const uint8_t *page=memory->getDirectReadPageCached(targetCpuId!=0,base);
+    if (!page) return 0;
+
+    uint32_t ops[4];
+    CounterLoop::Decoded d;
+    if (thumb)
+    {
+        uint16_t words[4];
+        std::memcpy(words,page+offset,sizeof(words));
+        for (unsigned i=0;i<4;++i) ops[i]=words[i];
+        d=CounterLoop::decode(words,2,base);
+    }
+    else
+    {
+        std::memcpy(ops,page+offset,sizeof(ops));
+        d=CounterLoop::decode(ops,2,base);
+    }
+    if (!d.valid || ops[entry]!=op0 || ops[entry+1]!=op1) return 0;
+    uint32_t regs[16];
+    // Counted loops mutate one register; comparisons need only the decoded
+    // sources (register shifts and PC operands are excluded by the decoder).
+    Ps2ArmAlu::Decoded alu;
+    if (!Ps2ArmAlu::decode(d.opcode,&alu)) return 0;
+    regs[alu.rn]=CpuBackendAccess::readReg(cpu,alu.rn);
+    if (!alu.immediate) regs[alu.rm]=CpuBackendAccess::readReg(cpu,alu.rm);
+    uint32_t flags=CpuBackendAccess::readCpsr(cpu),next=guestPc,cycles=0;
+    const unsigned n=CounterLoop::runFrom(d,regs,flags,base,entry,next,cycles,budget);
+    if (!n) return 0;
+    const unsigned index=(next-base)/stride;
+    if (index>2 || !CpuBackendAccess::commitBlockStateSparseKnownPipeline(
+        cpu,regs,&d.reg,d.counted?1:0,flags,next,ops[index],ops[index+1])) return 0;
+    if (guestInstructions) *guestInstructions=n;
+    DYNAREC_PROFILE(profile.activeExecutions++; profile.activeGuestInstructions+=n;
+        profile.activeCycles+=cycles; profile.activeCounterLoops++;
+        profile.activeCounterGuest+=n; if (thumb) {
+            profile.activeThumbExecutions++; profile.activeThumbGuestInstructions+=n;
+            profile.activeThumbCycles+=cycles;
+        });
+    return static_cast<int>(cycles);
+}
+
 int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     uint32_t cycleBudget, uint32_t *guestInstructions)
 {
@@ -12018,12 +12074,17 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         DYNAREC_PROFILE(profile.activeBudgetFallbacks++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
         return -2;
     }
+    const uint32_t fastOp0 = CpuBackendAccess::pipelineOpcode(cpu,0);
+    const uint32_t fastOp1 = CpuBackendAccess::pipelineOpcode(cpu,1);
+    if (CounterLoop::isBackBranch(fastOp0,thumb) || CounterLoop::isBackBranch(fastOp1,thumb))
+        if (const int direct = runDirectCounterLoop(cpu,guestPc,thumb,fastOp0,fastOp1,cycleBudget,guestInstructions))
+            return direct;
+
     // The hot SDK IRQ-mask prefix is register-only. Keep the final MSR
     // and all banked-register/IRQ transitions in the interpreter.
     if (!thumb)
     {
-        const uint32_t op0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
-        const uint32_t op1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
+        const uint32_t op0 = fastOp0, op1 = fastOp1;
         const int entry = Arm7IrqPrefix::entryIndex(op0, op1);
         if (entry >= 0)
         {
@@ -12064,8 +12125,6 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     // allocating/validating a generic JIT block or creating a write journal.
     // Match the live pipeline and direct code page; only mapped RAM reads
     // qualify and the usual scheduler deadline still bounds every iteration.
-    const uint32_t fastOp0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
-    const uint32_t fastOp1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
     // The exact ANDS/BNE suffix signatures are narrow; the complete loop
     // and both live pipeline words still have to match the same RAM page.
     if (!thumb && ((guestPc >> 24) == 2 || (guestPc >> 24) == 3) &&
@@ -12739,6 +12798,9 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // the three-instruction loop, even when only CMP+STR fit this slot.
     const uint32_t fillOp0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
     const uint32_t fillOp1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
+    if (CounterLoop::isBackBranch(fillOp0,thumb) || CounterLoop::isBackBranch(fillOp1,thumb))
+        if (const int direct = runDirectCounterLoop(cpu,guestPc,thumb,fillOp0,fillOp1,cycleBudget,guestInstructions))
+            return direct;
     const int fillEntry = !thumb && (guestPc >> 24) == 2
         ? Arm9FillLoop::entryIndex(fillOp0, fillOp1) : -1;
     if (fillEntry >= 0)
@@ -12802,8 +12864,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // allocating/validating a generic JIT block or creating a write journal.
     // Match the live pipeline and direct code page; only main RAM reads
     // qualify and the usual scheduler deadline still bounds every iteration.
-    const uint32_t fastOp0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
-    const uint32_t fastOp1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
+    const uint32_t fastOp0 = fillOp0, fastOp1 = fillOp1;
     // The exact ANDS/BNE suffix signatures are narrow; the complete loop
     // and both live pipeline words still have to match the same RAM page.
     if (!thumb && (guestPc >> 24) == 2 &&

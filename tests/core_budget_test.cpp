@@ -838,30 +838,38 @@ namespace
 
         for (bool arm7 : {false,true})
         for (bool thumb : {false,true})
-        for (bool add : {false,true})
+        for (unsigned kind=0;kind<3;kind++)
+        for (unsigned entry=0;entry<2;entry++)
         for (unsigned trial=0;trial<300;++trial)
         {
             auto &targetCpu=core->interpreter[arm7];
-            uint32_t ops[]={add?0xE2900001u:0xE2500001u,0x1AFFFFFDu};
-            uint16_t top[]={static_cast<uint16_t>(add?0x3001:0x3801),0xD1FD};
+            const unsigned condition=kind==2 ? trial%14 : 1;
+            uint32_t ops[]={kind==0?0xE2900001u:kind==1?0xE2500001u:0xE1500001u,
+                0x0AFFFFFDu|(condition<<28)};
+            uint16_t top[]={static_cast<uint16_t>(kind==0?0x3001:kind==1?0x3801:0x4288),
+                static_cast<uint16_t>(0xD0FDu|(condition<<8))};
             auto loop=thumb?CounterLoop::decode(top,2,pc):CounterLoop::decode(ops,2,pc);
-            assert(loop.valid);
+            assert(loop.valid && loop.counted==(kind!=2));
+            assert(CounterLoop::isBackBranch(thumb?top[1]:ops[1],thumb));
             if(thumb)
                 for(unsigned i=0;i<2;++i) core->memory.write<uint16_t>(arm7,pc+i*2,top[i]);
             else
                 for(unsigned i=0;i<2;++i) core->memory.write<uint32_t>(arm7,pc+i*4,ops[i]);
             uint32_t regs[16]={}, flags=(rnd()&0xF8000000u)|0x1Fu|(thumb?0x20:0);
             regs[0]=trial%3==0?trial%17:trial%3==1?0u-(trial%17):rnd();
+            regs[1]=trial%4==0?regs[0]:rnd();
             CpuBackendAccess::writeCpsr(targetCpu,flags);
             CpuBackendAccess::writeReg(targetCpu,0,regs[0]);
-            CpuBackendAccess::branchTo(targetCpu,pc,thumb);
-            uint32_t next=pc,cycles=0,budget=2+trial%257;
-            unsigned guest=CounterLoop::run(loop,regs,flags,pc,next,cycles,budget);
+            CpuBackendAccess::writeReg(targetCpu,1,regs[1]);
+            uint32_t next=pc+entry*(thumb?2u:4u),cycles=0,budget=trial%257;
+            CpuBackendAccess::branchTo(targetCpu,next,thumb);
+            unsigned guest=CounterLoop::runFrom(loop,regs,flags,pc,entry,next,cycles,budget);
             unsigned actual=0;
             for(unsigned i=0;i<guest;++i) actual+=targetCpu.runOpcode();
             assert(cycles==actual && cycles<=budget);
             assert(flags==CpuBackendAccess::readCpsr(targetCpu));
             assert(regs[0]==CpuBackendAccess::readReg(targetCpu,0));
+            assert(regs[1]==CpuBackendAccess::readReg(targetCpu,1));
             assert(next==CpuBackendAccess::nextInstructionAddress(targetCpu));
         }
         std::puts("ARM9/ARM7 ARM/Thumb counted loop differential: OK");

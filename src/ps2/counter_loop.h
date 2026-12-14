@@ -59,7 +59,7 @@ inline Decoded decode(const uint16_t *ops, unsigned count, uint32_t pc)
 inline unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     uint32_t pc, uint32_t &nextPc, uint32_t &cycles, uint32_t budget)
 {
-    if (!d.valid || budget < 2) return 0;
+    if (!d.valid || !budget) return 0;
     unsigned taken = 0;
     bool exit = false, prefix = false;
     if (d.counted)
@@ -85,11 +85,35 @@ inline unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
             taken = std::min<uint32_t>(budget/4u,256u);
             prefix = taken < 256 && budget-taken*4 >= 1;
         }
-        else exit = true;
+        else { exit = budget >= 2; prefix = !exit; }
     }
     cycles = taken*4 + (exit ? 2 : prefix ? 1 : 0);
     nextPc = pc + (exit ? 2*d.stride : prefix ? d.stride : 0);
     return taken*2 + (exit ? 2 : prefix ? 1 : 0);
 }
+// A stopped branch uses the live flags, not a replay of the preceding ALU.
+inline unsigned runFrom(const Decoded &d, uint32_t *r, uint32_t &cpsr,
+    uint32_t pc, unsigned entry, uint32_t &nextPc, uint32_t &cycles, uint32_t budget)
+{
+    if (!entry) return run(d,r,cpsr,pc,nextPc,cycles,budget);
+    if (!d.valid || entry != 1 || !budget) return 0;
+    const bool taken = Ps2ArmAlu::conditionPassed(d.condition,cpsr);
+    const unsigned cost = taken ? 3u : 1u;
+    if (budget < cost) return 0;
+    cycles = cost;
+    nextPc = taken ? pc : pc + 2*d.stride;
+    if (!taken || budget == cost) return 1;
+    uint32_t extra=0, next=pc;
+    const unsigned n=run(d,r,cpsr,pc,next,extra,budget-cost);
+    if (n) { cycles+=extra; nextPc=next; }
+    return 1+n;
+}
+
+inline bool isBackBranch(uint32_t op, bool thumb)
+{
+    if (thumb) return (op & 0xF0FFu) == 0xD0FDu && ((op >> 8)&15u) < 14u;
+    return (op & 0x0FFFFFFFu) == 0x0AFFFFFDu && (op >> 28) < 14u;
+}
+
 }
 #endif
