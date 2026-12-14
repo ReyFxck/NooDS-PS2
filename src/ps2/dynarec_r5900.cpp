@@ -12614,7 +12614,9 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                                         DYNAREC_PROFILE(profile.activeRomCopyMemoryRejects++);
                                         return 0u;
                                     }
-                                    count = std::min(count, (4096u - (address & 4095u)) / 4u);
+                                    // EE libc uses unsigned long for uint32_t; constrain the
+                                    // bounded page word count to the same type as count.
+                                    count = std::min<unsigned>(count, (4096u - (address & 4095u)) / 4u);
                                     uint8_t *to = memory->getDirectWritePageCached(0, address);
                                     // Never overwrite the live code page, including physical aliases.
                                     if (!to || to == page || !count)
