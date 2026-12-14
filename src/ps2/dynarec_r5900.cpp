@@ -12526,7 +12526,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // Cache maintenance is modeled as a no-op. Recognize the precise
     // cache-line walk before the generic block/JIT verification overhead.
     if (!thumb && cycleBudget >= 3u && (guestPc & 0xFFFu) <= 0xFE8u &&
-        (CpuBackendAccess::pipelineOpcode(cpu, 0) & 0xFFFF0FFFu) == 0xEE070F35u)
+        Arm9CacheLoop::isCandidate(CpuBackendAccess::pipelineOpcode(cpu, 0)))
     {
         Core *core = CpuBackendAccess::getCore(cpu);
         const uint8_t *page = memory->getDirectReadPageCached(0, guestPc);
@@ -12567,101 +12567,111 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // event-free copy body can consume ROMDATAIN here; all other reads retain
     // their normal DMA/interrupt behavior.
     if (!thumb &&
-        Arm9RomPoll::isCandidate(CpuBackendAccess::pipelineOpcode(cpu, 0),
-            CpuBackendAccess::pipelineOpcode(cpu, 1)))
+        (Arm9RomPoll::isCandidate(CpuBackendAccess::pipelineOpcode(cpu, 0),
+            CpuBackendAccess::pipelineOpcode(cpu, 1)) ||
+         Arm9RomPoll::isCopyBody(CpuBackendAccess::pipelineOpcode(cpu, 0),
+            CpuBackendAccess::pipelineOpcode(cpu, 1))))
     {
         Core *core = CpuBackendAccess::getCore(cpu);
         if (core && !core->isGbaMode() && !core->getSyncQuantum())
         {
             const uint32_t op0 = CpuBackendAccess::pipelineOpcode(cpu, 0);
             const uint32_t op1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
+            const bool body = Arm9RomPoll::isCopyBody(op0, op1);
+            const uint32_t loopPc = guestPc - (body ? 12u : 0u);
             const uint8_t *page = memory->getDirectReadPageCached(0, guestPc);
-            // Both pipeline words and all examined branch instructions must
-            // still match direct executable memory (including DMA aliases).
-            if (page && (guestPc & 0xFFFu) <= 0xFC0u)
+            if (page && (loopPc >> 12) == (guestPc >> 12) && (loopPc & 0xFFFu) <= 0xFC0u)
             {
                 auto fetch = [&](uint32_t addr, uint32_t &op) {
                     if ((addr >> 12) != (guestPc >> 12)) return false;
                     std::memcpy(&op, page + (addr & 0xFFFu), 4);
                     return true;
                 };
-                uint32_t a, b;
-                if (fetch(guestPc, a) && fetch(guestPc + 4u, b) && a == op0 && b == op1)
+                uint32_t a, b, loopOp0, loopOp1;
+                if (fetch(guestPc, a) && fetch(guestPc + 4u, b) && a == op0 && b == op1 &&
+                    fetch(loopPc, loopOp0) && fetch(loopPc + 4u, loopOp1))
                 {
-                    auto d = Arm9RomPoll::decode(guestPc, op0, op1, fetch);
-                    if (d.valid && Arm9RomPoll::address(d,
-                            CpuBackendAccess::readReg(cpu, d.base)) == Arm9RomPoll::ROMCTRL)
+                    uint32_t limit = 512u;
+                    uint32_t regs[16];
+                    uint32_t flags = CpuBackendAccess::readCpsr(cpu), cycles = 0;
+                    const uint32_t status = core->cartridgeNds.readRomCtrl(0);
+                    if (cycleBudget >= (body ? 8u : 11u) && (status & 0x80800000u) == 0x80800000u &&
+                        Arm9RomPoll::isCopyLoop(loopPc, fetch, &limit))
                     {
-                        uint32_t regs[16];
-                        regs[d.status] = CpuBackendAccess::readReg(cpu, d.status);
-                        regs[d.ready] = CpuBackendAccess::readReg(cpu, d.ready);
-                        regs[d.busy] = CpuBackendAccess::readReg(cpu, d.busy);
-                        uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
-                        const uint32_t status = core->cartridgeNds.readRomCtrl(0);
-                        if (cycleBudget >= 11u && (status & 0x80800000u) == 0x80800000u &&
-                            Arm9RomPoll::isCopyLoop(guestPc, fetch))
+                        regs[2] = CpuBackendAccess::readReg(cpu, 2);
+                        regs[0] = CpuBackendAccess::readReg(cpu, 0);
+                        regs[5] = CpuBackendAccess::readReg(cpu, 5);
+                        regs[6] = CpuBackendAccess::readReg(cpu, 6);
+                        regs[8] = CpuBackendAccess::readReg(cpu, 8);
+                        DYNAREC_PROFILE(profile.activeRomCopyCandidates++);
+                        const unsigned copied = Arm9RomPoll::runCopy(status, regs, flags, cycles,
+                            cycleBudget, [&](bool store, uint32_t address, unsigned count) {
+                                if (!store) return core->cartridgeNds.copyDataWordsNoEvents(0, nullptr, count);
+                                if ((address >> 24) != 2 || (address & 3u))
+                                {
+                                    DYNAREC_PROFILE(profile.activeRomCopyMemoryRejects++);
+                                    return 0u;
+                                }
+                                // EE libc uses unsigned long for uint32_t; constrain the
+                                // bounded page word count to the same type as count.
+                                count = std::min<unsigned>(count, (4096u - (address & 4095u)) / 4u);
+                                uint8_t *to = memory->getDirectWritePageCached(0, address);
+                                // Never overwrite the live code page, including physical aliases.
+                                if (!to || to == page || !count)
+                                {
+                                    DYNAREC_PROFILE(profile.activeRomCopyMemoryRejects++);
+                                    return 0u;
+                                }
+                                synchronizeMemoryMap();
+                                if (writeRangeOverlapsCode(address, count * 4u, to))
+                                {
+                                    DYNAREC_PROFILE(profile.activeRomCopyMemoryRejects++);
+                                    return 0u;
+                                }
+                                return core->cartridgeNds.copyDataWordsNoEvents(0,
+                                    to + (address & 4095u), count);
+                            }, limit, body);
+                        if (copied)
                         {
-                            regs[0] = CpuBackendAccess::readReg(cpu, 0);
-                            regs[5] = CpuBackendAccess::readReg(cpu, 5);
-                            regs[6] = CpuBackendAccess::readReg(cpu, 6);
-                            regs[8] = CpuBackendAccess::readReg(cpu, 8);
-                            DYNAREC_PROFILE(profile.activeRomCopyCandidates++);
-                            const unsigned copied = Arm9RomPoll::runCopy(status, regs, flags, cycles,
-                                cycleBudget, [&](bool store, uint32_t address, unsigned count) {
-                                    if (!store) return core->cartridgeNds.copyDataWordsNoEvents(0, nullptr, count);
-                                    if ((address >> 24) != 2 || (address & 3u))
-                                    {
-                                        DYNAREC_PROFILE(profile.activeRomCopyMemoryRejects++);
-                                        return 0u;
-                                    }
-                                    // EE libc uses unsigned long for uint32_t; constrain the
-                                    // bounded page word count to the same type as count.
-                                    count = std::min<unsigned>(count, (4096u - (address & 4095u)) / 4u);
-                                    uint8_t *to = memory->getDirectWritePageCached(0, address);
-                                    // Never overwrite the live code page, including physical aliases.
-                                    if (!to || to == page || !count)
-                                    {
-                                        DYNAREC_PROFILE(profile.activeRomCopyMemoryRejects++);
-                                        return 0u;
-                                    }
-                                    synchronizeMemoryMap();
-                                    if (writeRangeOverlapsCode(address, count * 4u, to))
-                                    {
-                                        DYNAREC_PROFILE(profile.activeRomCopyMemoryRejects++);
-                                        return 0u;
-                                    }
-                                    return core->cartridgeNds.copyDataWordsNoEvents(0,
-                                        to + (address & 4095u), count);
-                                });
-                            if (copied)
-                            {
-                                const uint8_t writes[] = {0, 1, 2};
-                                // All register indices and the CPSR mode are known; this
-                                // commit cannot fail after the irreversible card read.
+                            const uint8_t writes[] = {0, 1, 2};
+                            // All register indices and the CPSR mode are known; this
+                            // commit cannot fail after the irreversible card read.
+                            CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
+                                regs, writes, 3, flags, loopPc, loopOp0, loopOp1);
+                            if (guestInstructions) *guestInstructions = copied;
+                            DYNAREC_PROFILE(profile.activeExecutions++;
+                                profile.activeGuestInstructions += copied; profile.activeCycles += cycles;
+                                profile.activeRomCopyBlocks++; profile.activeRomCopyWords += (copied + (body ? 3u : 0u)) / 9u;
+                                if (body) profile.activeRomCopyBodyBlocks++);
+                            return static_cast<int>(cycles);
+                        }
+                    }
+                    if (!body)
+                    {
+                        auto d = Arm9RomPoll::decode(guestPc, op0, op1, fetch);
+                        if (d.valid && Arm9RomPoll::address(d,
+                                CpuBackendAccess::readReg(cpu, d.base)) == Arm9RomPoll::ROMCTRL)
+                        {
+                            regs[d.status] = CpuBackendAccess::readReg(cpu, d.status);
+                            regs[d.ready] = CpuBackendAccess::readReg(cpu, d.ready);
+                            regs[d.busy] = CpuBackendAccess::readReg(cpu, d.busy);
+                            uint32_t nextPc = guestPc;
+                            const unsigned n = Arm9RomPoll::run(d, status,
+                                regs, flags, guestPc, nextPc, cycles, cycleBudget);
+                            const uint8_t writes[] = {d.status, d.ready, d.busy};
+                            // This path performs no writes to guest memory.
+                            // Reuse the validated direct page for pipeline refill.
+                            uint32_t p0, p1;
+                            if (n && fetch(nextPc, p0) && fetch(nextPc + 4u, p1) &&
                                 CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
-                                    regs, writes, 3, flags, guestPc, op0, op1);
-                                if (guestInstructions) *guestInstructions = copied;
+                                    regs, writes, 3, flags, nextPc, p0, p1))
+                            {
+                                if (guestInstructions) *guestInstructions = n;
                                 DYNAREC_PROFILE(profile.activeExecutions++;
-                                    profile.activeGuestInstructions += copied; profile.activeCycles += cycles;
-                                    profile.activeRomCopyBlocks++; profile.activeRomCopyWords += copied / 9u);
+                                    profile.activeGuestInstructions += n; profile.activeCycles += cycles;
+                                    profile.activeRomPolls++; profile.activeRomPollGuest += n);
                                 return static_cast<int>(cycles);
                             }
-                        }
-                        const unsigned n = Arm9RomPoll::run(d, status,
-                            regs, flags, guestPc, nextPc, cycles, cycleBudget);
-                        const uint8_t writes[] = {d.status, d.ready, d.busy};
-                        // This path performs no writes to guest memory.
-                        // Reuse the validated direct page for pipeline refill.
-                        uint32_t p0, p1;
-                        if (n && fetch(nextPc, p0) && fetch(nextPc + 4u, p1) &&
-                            CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
-                                regs, writes, 3, flags, nextPc, p0, p1))
-                        {
-                            if (guestInstructions) *guestInstructions = n;
-                            DYNAREC_PROFILE(profile.activeExecutions++;
-                                profile.activeGuestInstructions += n; profile.activeCycles += cycles;
-                                profile.activeRomPolls++; profile.activeRomPollGuest += n);
-                            return static_cast<int>(cycles);
                         }
                     }
                 }

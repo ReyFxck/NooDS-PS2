@@ -1,10 +1,11 @@
 CXX ?= g++
 
-TARGETS := cartridge_io_test arm_alu_test scheduler_queue_test gpu_2d_math_test \
+TARGETS := cartridge_io_test cartridge_io_ps2_test arm_alu_test scheduler_queue_test gpu_2d_math_test \
 	gpu_3d_math_test thumb_alu_math_test thumb_dynarec_test gpu_color_test memory_page_cache_test r5900_carry_flags_test gpu_2d_capture_test cart_dma_test cart_dma_ps2_test gpu_3d_alpha_test spu_state_test core_budget_test spu_batch_test gpu_color_convert_test gpu_obj_order_test gpu_geometry_test gpu_geometry_ps2_test gpu_2d_text_test gpu_3d_render_test
 
+PROFILE_LEVEL ?= 2
 CXXFLAGS := -O2 -Wall -Wextra -std=gnu++11 -fno-rtti \
-	-DNOODS_PS2_PORTABLE_TEST -DNOODS_PROFILE -ffunction-sections -fdata-sections -I../src
+	-DNOODS_PS2_PORTABLE_TEST -DNOODS_PROFILE -DNOODS_PROFILE_LEVEL=$(PROFILE_LEVEL) -ffunction-sections -fdata-sections -I../src
 # PS2-specific tests that need NOODS_PS2 define it individually
 LDFLAGS := -Wl,--gc-sections
 
@@ -12,77 +13,84 @@ LDFLAGS := -Wl,--gc-sections
 
 all: $(TARGETS)
 
+# Changes to header-only dynarec and rendering helpers must rebuild tests.
+$(TARGETS): $(wildcard ../src/*.h ../src/ps2/*.h)
+
 cartridge_io_test: cartridge_io_test.cpp ../src/cartridge.cpp
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
+
+cartridge_io_ps2_test: cartridge_io_test.cpp ../src/cartridge.cpp
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 arm_alu_test: arm_alu_test.cpp ../src/ps2/arm_alu.cpp
-	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 r5900_carry_flags_test: r5900_carry_flags_test.cpp ../src/ps2/arm_alu.cpp
-	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 scheduler_queue_test: scheduler_queue_test.cpp
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 gpu_2d_capture_test: gpu_2d_capture_test.cpp $(wildcard ../src/*.cpp)
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 cart_dma_test: cart_dma_test.cpp $(wildcard ../src/*.cpp)
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 cart_dma_ps2_test: cart_dma_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/arm_alu.cpp
-	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 gpu_2d_math_test: gpu_2d_math_test.cpp
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 gpu_3d_alpha_test: gpu_3d_alpha_test.cpp $(wildcard ../src/*.cpp)
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 gpu_3d_math_test: gpu_3d_math_test.cpp
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 thumb_alu_math_test: thumb_alu_math_test.cpp
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 thumb_dynarec_test: thumb_dynarec_test.cpp ../src/ps2/arm_alu.cpp
-	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 gpu_color_test: gpu_color_test.cpp
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 memory_page_cache_test: memory_page_cache_test.cpp
-	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 spu_state_test: spu_state_test.cpp $(wildcard ../src/*.cpp)
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 core_budget_test: core_budget_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/arm_alu.cpp
-	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 spu_batch_test: spu_batch_test.cpp $(wildcard ../src/*.cpp)
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 gpu_color_convert_test: gpu_color_convert_test.cpp ../src/gpu_color.h
-	$(CXX) $(CXXFLAGS) $< $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 gpu_obj_order_test: gpu_obj_order_test.cpp ../src/gpu_2d_obj_order.h
-	$(CXX) $(CXXFLAGS) $< $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
 gpu_geometry_test: gpu_geometry_test.cpp $(wildcard ../src/*.cpp)
-	$(CXX) $(CXXFLAGS) $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 gpu_geometry_ps2_test: gpu_geometry_test.cpp $(wildcard ../src/*.cpp)
-	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 gpu_2d_text_test: gpu_2d_text_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/arm_alu.cpp
-	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 gpu_3d_render_test: gpu_3d_render_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/arm_alu.cpp
-	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $^ $(LDFLAGS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 test: $(TARGETS)
 	./cartridge_io_test
+	./cartridge_io_ps2_test
 	./arm_alu_test
 	./r5900_carry_flags_test
 	./scheduler_queue_test

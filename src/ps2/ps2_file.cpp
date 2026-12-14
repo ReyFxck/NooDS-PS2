@@ -150,6 +150,18 @@ int openWrite(const char *path)
         FIO_O_WRONLY | FIO_O_CREAT | FIO_O_TRUNC, 0666);
 }
 
+int openAppend(const char *path)
+{
+    // Do not rely on O_APPEND support in Android SAF HostFS drivers.
+    int fd = openWithSafRetry(path, FIO_O_WRONLY | FIO_O_CREAT, 0666);
+    if (fd >= 0 && seek(fd, 0, SEEK_END) < 0)
+    {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 int close(int fd)
 {
     if (fd < 0)

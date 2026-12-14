@@ -2078,6 +2078,9 @@ int main(int argc, char **argv)
         int profFrames = 0;
         uint64_t sessionRomPolls = 0, sessionRomPollGuest = 0;
         uint64_t sessionRomCopyBlocks = 0, sessionRomCopyWords = 0;
+#if NOODS_PROFILE_LEVEL >= 2
+        unsigned profileHistoryRecords = 0;
+#endif
         uint64_t sessionDirectPolls = 0, sessionDirectPollGuest = 0;
         uint32_t profLastRomHits = core->cartridgeNds.getRomCacheHits();
         uint32_t profLastRomMisses = core->cartridgeNds.getRomCacheMisses();
@@ -2688,13 +2691,14 @@ int main(int argc, char **argv)
 #if NOODS_PROFILE_LEVEL >= 2
                         const auto &t = g.textDetail;
                         const auto &c = g.composeDetail;
-                        appendReport("GPU2D_%c textSamples=%llu mode4=%llu mode8=%llu tiles=%llu culled=%llu directLower=%llu transparent=%llu writes=%llu rejected=%llu indexFallback=%llu\n",
+                        appendReport("GPU2D_%c textSamples=%llu mode4=%llu mode8=%llu tiles=%llu culled=%llu directLower=%llu transparent=%llu writes=%llu rejected=%llu indexFallback=%llu rowCacheHits=%llu uniformRows=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.textDetailSamples,
                             (unsigned long long)t.mode4, (unsigned long long)t.mode8,
                             (unsigned long long)t.tiles, (unsigned long long)t.culledTiles,
                             (unsigned long long)t.directLowerTiles, (unsigned long long)t.transparent,
                             (unsigned long long)t.writes, (unsigned long long)t.rejected,
-                            (unsigned long long)t.indexFallbackReads);
+                            (unsigned long long)t.indexFallbackReads,
+                            (unsigned long long)t.rowCacheHits, (unsigned long long)t.uniformRows);
                         appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.composeDetailSamples,
                             (unsigned long long)c.inactiveBlendCalls, (unsigned long long)c.alphaBlend, (unsigned long long)c.special3DAlpha,
@@ -2750,7 +2754,7 @@ int main(int argc, char **argv)
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
-                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu cacheWalks=%llu cacheWalkGuest=%llu\n"
+                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu romCopyBodyBlocks=%llu cacheWalks=%llu cacheWalkGuest=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
@@ -2795,6 +2799,7 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeDirectPolls,(unsigned long long)j.activeDirectPollGuest,
                             (unsigned long long)j.activeRomCopyBlocks,(unsigned long long)j.activeRomCopyWords,
                             (unsigned long long)j.activeRomCopyCandidates,(unsigned long long)j.activeRomCopyMemoryRejects,
+                            (unsigned long long)j.activeRomCopyBodyBlocks,
                             (unsigned long long)j.activeCacheWalks,(unsigned long long)j.activeCacheWalkGuest,name,
                             ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
                             (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed,
@@ -2824,6 +2829,14 @@ int main(int argc, char **argv)
                             runProfile.arm7BlockFilterHits, runProfile.arm7BlockFilterDrops,
                             runProfile.arm7BlockBudgetSkips,
                             runProfile.arm7BlockFilterCollisions, runProfile.arm7AutoHotPromotions);
+                    // Preserve the available diagnostics if a busy window
+                    // outgrows the bounded report instead of dropping it all.
+                    if (length >= static_cast<int>(sizeof(report)))
+                    {
+                        const char marker[] = "\nreportTruncated=1\n";
+                        length = sizeof(report) - 1;
+                        std::memcpy(report + length - (sizeof(marker) - 1), marker, sizeof(marker));
+                    }
                     if (length > 0 && length < static_cast<int>(sizeof(report)))
                     {
                         int fd = Ps2File::openWrite("host:noods-ps2-profile.txt");
@@ -2837,6 +2850,31 @@ int main(int argc, char **argv)
                             fwrite(report, 1, length, file);
                             fclose(file);
                         }
+
+#if NOODS_PROFILE_LEVEL >= 2
+                        // Keep the startup snapshot and subsequent windows in
+                        // a separate bounded file, leaving the latest-report
+                        // format unchanged. At most 128 records per session.
+                        if (profileHistoryRecords < 128)
+                        {
+                            const char *path = "host:noods-ps2-profile-history.txt";
+                            int history = profileHistoryRecords ? Ps2File::openAppend(path) : Ps2File::openWrite(path);
+                            bool saved = false;
+                            if (history >= 0)
+                            {
+                                saved = Ps2File::write(history, report, length) == length;
+                                Ps2File::close(history);
+                            }
+                            else if (FILE *file = fopen(path, profileHistoryRecords ? "ab" : "wb"))
+                            {
+                                saved = fwrite(report, 1, length, file) == static_cast<size_t>(length);
+                                saved = fclose(file) == 0 && saved;
+                            }
+                            // After the first successful write, bound subsequent
+                            // attempts even if the host driver becomes unreliable.
+                            if (saved || profileHistoryRecords) ++profileHistoryRecords;
+                        }
+#endif
                     }
                 }
 

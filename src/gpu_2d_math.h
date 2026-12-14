@@ -390,13 +390,20 @@ inline __attribute__((always_inline)) void gpu2dWriteOpaqueTextTileOrder(
 }
 
 template<unsigned Bits, typename Packed>
-inline void gpu2dWriteOpaqueTextTile(uint32_t *out, const uint8_t *palette,
+inline unsigned gpu2dWriteOpaqueTextTile(uint32_t *out, const uint8_t *palette,
     Packed indices, bool flip)
 {
+    // A uniform row needs just one palette read and four paired stores.
+    if (indices == static_cast<Packed>((indices >> Bits) | (indices << (Bits * 7))))
+    {
+        gpu2dFill32(out, 8, 0x8000u | gpu2dLoad16(palette, (indices & ((1u << Bits) - 1)) * 2));
+        return 1;
+    }
     if (flip)
         gpu2dWriteOpaqueTextTileOrder<Bits, true>(out, palette, indices);
     else
         gpu2dWriteOpaqueTextTileOrder<Bits, false>(out, palette, indices);
+    return 8;
 }
 
 // Resolve clipping once per eight-pixel text tile. The tile still runs in

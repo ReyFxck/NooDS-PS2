@@ -62,12 +62,17 @@ inline void testBit(uint32_t bit, uint32_t status, uint32_t &dest, uint32_t &cps
     cpsr = (cpsr & 0x1FFFFFFFu) | (dest & 0x80000000u) |
         (!dest ? 0x40000000u : 0u) | (bit == 0x80000000u ? 0x20000000u : 0u);
 }
-// Exact nine-instruction card-to-RAM loop with a 512-word destination
+// Exact nine-instruction card-to-RAM loop with an immediate destination
 // limit. The body is checked in full, independent of game or guest PC.
 // The callback must consume only event-free card words, stopping before
 // the final word, and must validate/limit the destination before writing.
+inline bool isCopyBody(uint32_t load, uint32_t cmp)
+{
+    return load == 0xE5951000u && (cmp & 0xFFFFF000u) == 0xE3500000u;
+}
+
 template<class Fetch>
-bool isCopyLoop(uint32_t pc, Fetch fetch)
+bool isCopyLoop(uint32_t pc, Fetch fetch, uint32_t *limit = nullptr)
 {
     constexpr uint32_t ops[] = {0xE5962000u, 0xE2121502u, 0x0A000003u,
         0xE5951000u, 0xE3500C02u, 0x37881100u, 0x32800001u,
@@ -75,21 +80,31 @@ bool isCopyLoop(uint32_t pc, Fetch fetch)
     for (unsigned i = 0; i < 9; ++i)
     {
         uint32_t op;
-        if (!fetch(pc + i * 4u, op) || op != ops[i]) return false;
+        if (!fetch(pc + i * 4u, op)) return false;
+        if (i == 4)
+        {
+            if (!isCopyBody(ops[3], op)) return false;
+            unsigned shift = ((op >> 8) & 15u) * 2u;
+            uint32_t imm = op & 255u;
+            if (limit) *limit = shift ? (imm >> shift) | (imm << (32u - shift)) : imm;
+        }
+        else if (op != ops[i]) return false;
     }
     return true;
 }
 
 template<class Copy>
 unsigned runCopy(uint32_t status, uint32_t *r, uint32_t &cpsr,
-    uint32_t &cycles, uint32_t budget, Copy copy)
+    uint32_t &cycles, uint32_t budget, Copy copy,
+    uint32_t limit = 512u, bool body = false)
 {
-    if (budget < 11u || r[6] != ROMCTRL || r[5] != 0x04100010u ||
+    const unsigned prefix = body ? 3u : 0u;
+    if (budget < 11u - prefix || (body && r[2] != status) || r[6] != ROMCTRL || r[5] != 0x04100010u ||
         (status & 0x80800000u) != 0x80800000u) return 0;
-    unsigned count = budget / 11u;
+    unsigned count = 1u + (budget - (11u - prefix)) / 11u;
     if (count > 32u) count = 32u;
-    const bool store = r[0] < 512u;
-    if (store && count > 512u - r[0]) count = 512u - r[0];
+    const bool store = r[0] < limit;
+    if (store && count > limit - r[0]) count = limit - r[0];
     // If full, the guest still consumes card words, but discards the
     // values. CMP's overflow flag is preserved by the final ANDS.
     const uint32_t index = r[0];
@@ -99,11 +114,11 @@ unsigned runCopy(uint32_t status, uint32_t *r, uint32_t &cpsr,
     r[2] = status;
     r[1] = 0x80000000u;
     const uint32_t cmp = (store ? r[0] - 1u : index);
-    const uint32_t sub = cmp - 512u;
-    const uint32_t overflow = ((cmp ^ 512u) & (cmp ^ sub) & 0x80000000u) >> 3;
+    const uint32_t sub = cmp - limit;
+    const uint32_t overflow = ((cmp ^ limit) & (cmp ^ sub) & 0x80000000u) >> 3;
     cpsr = (cpsr & 0x0FFFFFFFu) | 0xA0000000u | overflow;
-    cycles = n * 11u;
-    return n * 9u;
+    cycles = n * 11u - prefix;
+    return n * 9u - prefix;
 }
 
 inline unsigned run(const Decoded &d, uint32_t status, uint32_t *r,

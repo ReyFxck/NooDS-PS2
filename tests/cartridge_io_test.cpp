@@ -121,6 +121,41 @@ int main()
         }
     }
 
+    // Large sparse ROMs exercise real file offsets without allocating
+    // hundreds of megabytes of host/PS2 RAM or requiring a copyrighted ROM.
+    for (uint32_t size : {200u * 1024u * 1024u, 512u * 1024u * 1024u})
+    {
+        FILE *large = fopen(path, "wb");
+        assert(large);
+        const uint32_t offsets[] = {0u, 0x02000000u, 0x08003FF0u, size-32u};
+        uint8_t marker[32];
+        for (unsigned i=0;i<sizeof(marker);i++) marker[i]=static_cast<uint8_t>(i*13u+7u);
+        for (uint32_t offset : offsets)
+        {
+            assert(fseek(large,offset,SEEK_SET)==0);
+            assert(fwrite(marker,1,sizeof(marker),large)==sizeof(marker));
+        }
+        fclose(large);
+        TestCartridge cartridge;
+        cartridge.loadRom(path);
+        assert(static_cast<uint32_t>(cartridge.getRomSize())==size);
+        cartridge.configure(2u*1024u*1024u);
+        assert(cartridge.getRomCacheBytes()<=2u*1024u*1024u);
+        cartridge.resetRomIoProfile();
+        for (uint32_t offset : offsets)
+        {
+            cartridge.read(offset,sizeof(marker));
+            assert(std::memcmp(cartridge.data(),marker,sizeof(marker))==0);
+        }
+        assert(cartridge.getRomIoProfile().shortReads==0);
+        assert(cartridge.getRomIoProfile().readBytes<=5*pageSize);
+        // The final marker and prior cross-page marker survive a reread.
+        const auto misses=cartridge.getRomCacheMisses();
+        cartridge.read(size-32,sizeof(marker));
+        assert(std::memcmp(cartridge.data(),marker,sizeof(marker))==0);
+        assert(cartridge.getRomCacheMisses()==misses);
+    }
+
     std::remove(path);
     std::remove("cartridge_io_test.sav");
     return 0;

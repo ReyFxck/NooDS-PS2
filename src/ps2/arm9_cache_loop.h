@@ -12,11 +12,18 @@ struct Decoded
     bool valid = false;
     uint8_t counter = 0, limit = 0;
 };
+inline bool isCandidate(uint32_t op)
+{
+    op &= 0xFFFF0FFFu;
+    // Cache invalidate/clean by MVA or index; never include WFI.
+    return op == 0xEE070F35u || op == 0xEE070F3Eu ||
+        op == 0xEE070F3Au || op == 0xEE070F3Du || op == 0xEE070F36u;
+}
 inline Decoded decode(const uint32_t ops[4])
 {
     Decoded d;
-    // Only the exact no-op CP15 instruction observed in the profile.
-    if ((ops[0] & 0xFFFF0FFFu) != 0xEE070F35u ||
+    // Only explicitly whitelisted cache-maintenance operations.
+    if (!isCandidate(ops[0]) ||
         (ops[1] & 0xFFF00FFFu) != 0xE2800020u ||
         (ops[2] & 0xFFF0FFF0u) != 0xE1500000u ||
         ops[3] != 0xBAFFFFFBu) return d;

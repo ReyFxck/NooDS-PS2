@@ -1221,6 +1221,12 @@ template <typename T> T Memory::ioRead9(uint32_t address)
 
 template <typename T> T Memory::ioRead7(uint32_t address)
 {
+    // SOUNDxCNT is often polled bytewise. Bypass the large MMIO switch
+    // only for reads wholly contained in a single register. Keep catchUp().
+    if (address >= 0x04000400u && address < 0x04000500u &&
+        (address & 15u) + sizeof(T) <= 4u)
+        return static_cast<T>(core->spu.readSoundCnt((address >> 4) & 15u) >> ((address & 3u) * 8u));
+
     // Mirror the WiFi regions
     if (address >= 0x04808000 && address < 0x04810000)
         address &= ~0x00008000;

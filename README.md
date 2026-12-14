@@ -391,6 +391,13 @@ A regra é manter `src/ps2/` como backend/aceleração. O core NDS continua inde
 - O perfil grava a janela mais recente em `host:noods-ps2-profile.txt`
   (se o sistema de arquivos permitir escrita), com FPS interno, tempos
   por subsistema, cobertura JIT e estado/calibração da VU1.
+  No nível 2, o arquivo separado `host:noods-ps2-profile-history.txt` conserva a
+  primeira janela (60 frames) e as seguintes (a cada 300 frames), limitado
+  a 128 registros por sessão, sem aumentar a frequência de coleta.
+  `romCopyBodyBlocks` mede entradas no meio do loop de cópia do cartucho;
+  `rowCacheHits` e `uniformRows` medem o reuso de linhas de tiles e
+  preenchimentos uniformes sem repetir leituras de paleta.
+  O arquivo compacto mais recente continua sendo sobrescrito normalmente.
 - Testes de regressão: `make -C tests test` (ordem OBJ, geometria, pixels
   renderizados, transparência e brilho, também com NOODS_PS2 no host).
 

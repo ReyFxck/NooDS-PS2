@@ -125,9 +125,14 @@ int main()
         core->memory.write<uint32_t>(0,pc+20,0xE1A00000u);
         assert(!Arm9RomPoll::isCopyLoop(pc,fetch));
         core->memory.write<uint32_t>(0,pc+20,ops[5]);
-        for (uint32_t index : {0u, 497u, 511u, 512u, 0x80000000u, 0xFFFFFFFFu})
-        for (unsigned budget : {10u, 11u, 21u, 22u, 44u, 352u, 1000u})
+        for (bool body : {false,true})
+        for (uint32_t cmp : {0xE3500C02u, 0xE3500040u, 0xE3500000u})
+        for (uint32_t index : {0u, 63u, 64u, 497u, 511u, 512u, 0x80000000u, 0xFFFFFFFFu})
+        for (unsigned budget : {7u, 8u, 10u, 11u, 19u, 21u, 22u, 44u, 352u, 1000u})
         {
+            core->memory.write<uint32_t>(0,pc+16,cmp);
+            uint32_t limit;
+            assert(Arm9RomPoll::isCopyLoop(pc,fetch,&limit));
             start();
             uint32_t r[16] = {};
             r[0]=index; r[1]=0x55555555u; r[2]=0xA5A5A5A5u;
@@ -139,12 +144,18 @@ int main()
             auto *page=core->memory.getDirectWritePageCached(0,dest);
             assert(page);
             for (unsigned i=0;i<512;i++) core->memory.write<uint32_t>(0,dest+i*4,0xDEADBEEFu);
+            if (body)
+            {
+                for (int i=0;i<3;i++) cpu.runOpcode();
+                for (unsigned i=0;i<15;i++) r[i]=CpuBackendAccess::readReg(cpu,i);
+                flags=CpuBackendAccess::readCpsr(cpu);
+            }
             const uint64_t before=core->getRunProfile().scheduleCalls;
             const unsigned count=Arm9RomPoll::runCopy(cart.readRomCtrl(0),r,flags,cycles,budget,
                 [&](bool store,uint32_t address,unsigned words) {
                     return cart.copyDataWordsNoEvents(0,store ? page+(address-dest) : nullptr,words);
-                });
-            assert((budget < 11) == (count == 0));
+                },limit,body);
+            assert((budget < (body ? 8u : 11u)) == (count == 0));
             assert(core->getRunProfile().scheduleCalls==before);
             uint32_t fast[512];
             for (unsigned i=0;i<512;i++) fast[i]=core->memory.read<uint32_t>(0,dest+i*4);
@@ -154,7 +165,7 @@ int main()
             unsigned actual=0;
             for (unsigned i=0;i<count;i++) actual+=cpu.runOpcode();
             assert(cycles==actual && cycles<=budget);
-            assert(CpuBackendAccess::nextInstructionAddress(cpu)==pc);
+            assert(CpuBackendAccess::nextInstructionAddress(cpu)==pc+(body && !count ? 12u : 0u));
             assert(CpuBackendAccess::readCpsr(cpu)==flags);
             for (unsigned i=0;i<15;i++) assert(CpuBackendAccess::readReg(cpu,i)==r[i]);
             for (unsigned i=0;i<512;i++) assert(fast[i]==core->memory.read<uint32_t>(0,dest+i*4));

@@ -146,6 +146,20 @@ namespace
         Settings::setBios9Path(b9); Settings::setBios7Path(b7); Settings::setFirmwarePath(fw);
         Settings::setThreaded2D(0); Settings::setThreaded3D(0);
         std::unique_ptr<Core> core(new Core());
+        // ARM7 channel control register reads must retain the same value at
+        // each byte/halfword/word offset for all sixteen channels.
+        for (unsigned ch=0;ch<16;ch++)
+        {
+            uint32_t addr=0x04000400u+ch*16u;
+            core->spu.writeSoundCnt(ch,~0u,0x4055007Fu ^ (ch*0x00010101u));
+            uint32_t v=core->spu.readSoundCnt(ch);
+            assert(core->memory.read<uint32_t>(1,addr)==v);
+            for (unsigned b=0;b<4;b++)
+                assert(core->memory.read<uint8_t>(1,addr+b)==static_cast<uint8_t>(v>>(b*8u)));
+            for (unsigned b=0;b<4;b+=2)
+                assert(core->memory.read<uint16_t>(1,addr+b)==static_cast<uint16_t>(v>>(b*8u)));
+            core->spu.writeSoundCnt(ch,~0u,0);
+        }
         unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
         // Video bank changes invalidate cached data pointers but not code
         // mapped outside VRAM. WRAM changes still invalidate all JIT code.
@@ -473,7 +487,10 @@ namespace
         // Cache maintenance loop uses the interpreter as an oracle, including
         // partial branches and signed wraparound at the comparison.
         {
-            const uint32_t ops[] = {0xEE070F35u,0xE2800020u,0xE1500001u,0xBAFFFFFBu};
+            assert(!Arm9CacheLoop::isCandidate(0xEE070F90u)); // WFI must stay in interpreter
+            for (uint32_t mcr : {0xEE070F35u, 0xEE070F3Eu, 0xEE070F3Au, 0xEE070F3Du, 0xEE070F36u})
+            {
+            const uint32_t ops[] = {mcr,0xE2800020u,0xE1500001u,0xBAFFFFFBu};
             auto d=Arm9CacheLoop::decode(ops);
             assert(d.valid);
             for (unsigned i=0;i<4;i++) core->memory.write<uint32_t>(0,pc+i*4,ops[i]);
@@ -495,6 +512,7 @@ namespace
                 assert(next==CpuBackendAccess::nextInstructionAddress(cpu));
                 assert(flags==CpuBackendAccess::readCpsr(cpu));
                 for (unsigned i=0;i<15;i++) assert(r[i]==CpuBackendAccess::readReg(cpu,i));
+            }
             }
             std::puts("ARM9 cache-line walk differential: OK");
         }

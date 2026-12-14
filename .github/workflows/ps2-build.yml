@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Test portable core and dynarec helpers
-        run: make -C tests -j2 test
+        run: make -C tests -j2 PROFILE_LEVEL=2 test
 
   build-ps2:
     needs: test-core

@@ -22,9 +22,7 @@
 #include "gpu_2d.h"
 #include "gpu_2d_math.h"
 #include "core.h"
-#ifdef NOODS_PS2
 #include "settings.h"
-#endif
 
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
 #define GPU2D_DETAIL_INC(ptr, field, amount) \
@@ -1532,6 +1530,9 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
     };
     Gpu2DDirectPageCache tilePageCache;
     Gpu2DDirectPageCache indexPageCache;
+    // Only reuse row contents during synchronous rendering. Threaded mode
+    // retains live memory reads, and no cache persists across scanlines.
+    const bool cacheRows = !Settings::getThreaded2D();
 
     // H-offset fine scroll is constant across the whole scanline. Iterate 32
     // tiles when aligned and fetch the 33rd only when a partial tile is
@@ -1555,6 +1556,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
     if (bgCnt[bg] & BIT(7)) // 8-bit
     {
         GPU2D_DETAIL_INC(textDetail, mode8, 1);
+        uint32_t lastRowAddress = 0xFFFFFFFFu;
+        uint64_t lastRow = 0;
         for (int tileIndex = 0; tileIndex < tileCount; tileIndex++)
         {
             GPU2D_DETAIL_INC(textDetail, tiles, 1);
@@ -1605,7 +1608,12 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             uint32_t indexAddr = indexBase + (tile & 0x3FF) * 64 + ((tile & BIT(11)) ? (7 - (yOffset & 7)) : (yOffset & 7)) * 8;
             uint64_t indices;
             page = nullptr;
-            if (indexPageCache.lookup(indexAddr, page))
+            if (cacheRows && indexAddr == lastRowAddress)
+            {
+                indices = lastRow;
+                GPU2D_DETAIL_INC(textDetail, rowCacheHits, 1);
+            }
+            else if (indexPageCache.lookup(indexAddr, page))
             {
                 GPU2D_DETAIL_INC(textDetail, indexPageHits, 1);
                 indices = gpu2dLoad32(page, indexAddr & 0xFFFu) |
@@ -1625,9 +1633,13 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                     (static_cast<uint64_t>(core->memory.read<uint32_t>(gba, indexAddr + 4)) << 32);
             }
 
+            lastRowAddress = indexAddr; lastRow = indices;
             // A zero row is entirely transparent regardless of flip/scroll.
             if (!indices)
+            {
+                GPU2D_DETAIL_INC(textDetail, transparent, 8);
                 continue;
+            }
 
             // Draw the current line of the tile, flipped horizontally if enabled
             const int xStep = (tile & BIT(10)) ? -1 : 1;
@@ -1641,7 +1653,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             {
                 const int left = i - fineX;
                 const unsigned slot = freeLowerTile ? 1 : 0;
-                gpu2dWriteOpaqueTextTile<8>(
+                const unsigned paletteReads = gpu2dWriteOpaqueTextTile<8>(
                     layers[slot] + left, pal, indices, xStep < 0);
                 const uint64_t ids = 0x0101010101010101ull * bg;
                 std::memcpy(blendBits[slot] + left, &ids, sizeof(ids));
@@ -1649,7 +1661,9 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                     textCoveredPixels += 8;
                 GPU2D_DETAIL_INC(textDetail, pixelsVisited, 8);
                 GPU2D_DETAIL_INC(textDetail, writes, 8);
-                GPU2D_DETAIL_INC(textDetail, paletteReads, 8);
+                GPU2D_DETAIL_INC(textDetail, paletteReads, paletteReads);
+                GPU2D_DETAIL_INC(textDetail, uniformRows, paletteReads == 1);
+                (void)paletteReads;
                 continue;
             }
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
@@ -1694,6 +1708,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
     else // 4-bit
     {
         GPU2D_DETAIL_INC(textDetail, mode4, 1);
+        uint32_t lastRowAddress = 0xFFFFFFFFu;
+        uint32_t lastRow = 0;
         for (int tileIndex = 0; tileIndex < tileCount; tileIndex++)
         {
             GPU2D_DETAIL_INC(textDetail, tiles, 1);
@@ -1742,7 +1758,12 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             uint32_t indexAddr = indexBase + (tile & 0x3FF) * 32 + ((tile & BIT(11)) ? (7 - (yOffset & 7)) : (yOffset & 7)) * 4;
             uint32_t indices;
             page = nullptr;
-            if (indexPageCache.lookup(indexAddr, page))
+            if (cacheRows && indexAddr == lastRowAddress)
+            {
+                indices = lastRow;
+                GPU2D_DETAIL_INC(textDetail, rowCacheHits, 1);
+            }
+            else if (indexPageCache.lookup(indexAddr, page))
             {
                 GPU2D_DETAIL_INC(textDetail, indexPageHits, 1);
                 indices = gpu2dLoad32(page, indexAddr & 0xFFFu);
@@ -1759,6 +1780,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 indices = core->memory.read<uint32_t>(gba, indexAddr);
             }
 
+            lastRowAddress = indexAddr; lastRow = indices;
             // Fast path: a zero row is entirely transparent (8 pixels).
             // Each 4bpp tile row = 8 pixels = 32 bits. Check once and skip.
             if (!indices)
@@ -1779,7 +1801,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             {
                 const int left = i - fineX;
                 const unsigned slot = freeLowerTile ? 1 : 0;
-                gpu2dWriteOpaqueTextTile<4>(
+                const unsigned paletteReads = gpu2dWriteOpaqueTextTile<4>(
                     layers[slot] + left, pal, indices, xStep < 0);
                 const uint64_t ids = 0x0101010101010101ull * bg;
                 std::memcpy(blendBits[slot] + left, &ids, sizeof(ids));
@@ -1787,7 +1809,9 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                     textCoveredPixels += 8;
                 GPU2D_DETAIL_INC(textDetail, pixelsVisited, 8);
                 GPU2D_DETAIL_INC(textDetail, writes, 8);
-                GPU2D_DETAIL_INC(textDetail, paletteReads, 8);
+                GPU2D_DETAIL_INC(textDetail, paletteReads, paletteReads);
+                GPU2D_DETAIL_INC(textDetail, uniformRows, paletteReads == 1);
+                (void)paletteReads;
                 continue;
             }
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2

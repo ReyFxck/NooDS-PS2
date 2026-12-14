@@ -21,6 +21,7 @@ namespace Ps2File
     inline bool isHostPath(const char *) { return false; }
     inline int openRead(const char *) { return -1; }
     inline int openWrite(const char *) { return -1; }
+    inline int openAppend(const char *) { return -1; }
     inline int close(int) { return -1; }
     inline int read(int, void *, size_t) { return -1; }
     inline int write(int, const void *, size_t) { return -1; }
@@ -38,6 +39,7 @@ namespace Ps2File
 
     int openRead(const char *path);
     int openWrite(const char *path);
+    int openAppend(const char *path);
     int close(int fd);
     int read(int fd, void *buffer, size_t size);
     int write(int fd, const void *buffer, size_t size);

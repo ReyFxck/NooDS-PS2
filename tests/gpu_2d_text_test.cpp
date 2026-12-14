@@ -66,6 +66,18 @@ int main()
         }
     }
 
+    // Every uniform row, including flipped and intentionally 4-byte-aligned writes.
+    for (unsigned value = 0; value < 256; ++value)
+    for (bool flip : {false, true})
+    {
+        alignas(8) uint32_t output[10] = {};
+        assert(gpu2dWriteOpaqueTextTile<8>(output + 1, colors, 0x0101010101010101ull * value, flip) == 1);
+        for (int i=1;i<=8;i++) assert(output[i] == (0x8000u | gpu2dLoad16(colors,value*2)));
+        assert(gpu2dWriteOpaqueTextTile<4>(output + 1, colors, 0x11111111u * (value & 15), flip) == 1);
+        for (int i=1;i<=8;i++) assert(output[i] == (0x8000u | gpu2dLoad16(colors,(value&15)*2)));
+        assert(output[0] == 0 && output[9] == 0);
+    }
+
     for (unsigned a = 1; a <= 64; a++)
     for (unsigned x = 0; x < 64; x++)
     for (unsigned y = 0; y < 64; y++)
