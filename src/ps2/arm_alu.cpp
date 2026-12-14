@@ -1364,7 +1364,7 @@ void Ps2ArmAlu::inspect(uint32_t opcode, uint32_t pc, InstructionInfo *info)
                 info->immediateValue = psr.immediateValue;
             }
             info->writesFlags = true;
-            info->terminatesBlock = true;
+            info->terminatesBlock = (psr.fieldMask&1u)!=0;
         }
         else
         {

@@ -30,8 +30,9 @@ inline Decoded decode(uint32_t op)
         d.list = op & 0xFFFF;
         if (!d.list || d.rn == 15) return Decoded();
         for (uint16_t m=d.list;m;m &= m-1) ++d.count;
-        // Keep already-admitted ordinary fast cases on the R5900 path.
-        if (!(d.list & (1u<<d.rn)) && !(d.list & 0x8000u) && d.count <= 14)
+        // Small ordinary cases stay on the inline R5900 path. Large
+        // lists use the page-batched helper instead of unrolled stores.
+        if (!(d.list & (1u<<d.rn)) && !(d.list & 0x8000u) && d.count < 8)
             return Decoded();
         // LDM PC without a base collision is already handled by ArmPcOps.
         if (d.load && (d.list & 0x8000u) && !(d.wb && (d.list & (1u<<d.rn))))
@@ -92,9 +93,9 @@ inline unsigned cycles(const Decoded &d, bool arm7)
     if (d.kind == BLOCK) return d.count + (arm7 ? (d.load ? 2u : 1u) : (d.count > 1 ? 0u : 1u));
     return arm7 ? (d.load ? 3u : 2u) : 1u;
 }
-template<class Read, class Write>
-unsigned execute(const Decoded &d, uint32_t pc, uint32_t *r, uint32_t &cpsr,
-    uint32_t &nextPc, bool arm7, Read read, Write write)
+template<class Read, class Write,class ReadMany,class WriteMany>
+unsigned executeBatched(const Decoded &d, uint32_t pc, uint32_t *r, uint32_t &cpsr,
+    uint32_t &nextPc, bool arm7, Read read, Write write,ReadMany readMany,WriteMany writeMany)
 {
     if (!d.kind) return 0;
     if (!Ps2ArmAlu::conditionPassed(d.cond,cpsr)) return 1;
@@ -105,23 +106,21 @@ unsigned execute(const Decoded &d, uint32_t pc, uint32_t *r, uint32_t &cpsr,
         const uint32_t bytes = d.count*4u, adjusted = d.add ? base+bytes : base-bytes;
         uint32_t address = d.add ? base+(d.pre ? 4u : 0u) : base-bytes+(d.pre ? 0u : 4u);
         const uint16_t baseBit = 1u<<d.rn;
+        address &= ~3u;
+        uint32_t values[16];
         if (d.load)
         {
-            uint32_t values[16];
-            for (unsigned i=0;i<16;++i)
-                if (d.list & (1u<<i))
-                {
-                    if (!read(address&~3u,4,&values[i])) return 0;
-                    address+=4;
-                }
-            for (unsigned i=0;i<15;++i) if (d.list & (1u<<i)) r[i]=values[i];
+            if (!readMany(address,d.count,values)) return 0;
+            unsigned pos=0;
+            for (unsigned i=0;i<15;++i) if (d.list&(1u<<i)) r[i]=values[pos++];
             if (d.wb && (!(d.list&baseBit) ||
                 (!arm7 && (d.list==baseBit || (d.list & ~((uint32_t(baseBit)<<1)-1))))))
                 r[d.rn]=adjusted;
-            if (d.terminal) target=values[15];
+            if (d.terminal) target=values[pos];
         }
         else
         {
+            unsigned pos=0;
             for (unsigned i=0;i<16;++i)
                 if (d.list & (1u<<i))
                 {
@@ -130,9 +129,9 @@ unsigned execute(const Decoded &d, uint32_t pc, uint32_t *r, uint32_t &cpsr,
                     uint32_t value=i==15 ? pc+8 : r[i];
                     if (arm7 && d.wb && i==d.rn && (d.list&(baseBit-1)))
                         value=adjusted;
-                    if (!write(address&~3u,4,value)) return 0;
-                    address+=4;
+                    values[pos++]=value;
                 }
+            if (!writeMany(address,d.count,values)) return 0;
             if (d.wb) r[d.rn]=adjusted;
         }
     }
@@ -176,6 +175,19 @@ unsigned execute(const Decoded &d, uint32_t pc, uint32_t *r, uint32_t &cpsr,
         nextPc=target & ((cpsr&32u) ? ~1u : ~3u);
     }
     return cycles(d,arm7);
+}
+template<class Read,class Write>
+unsigned execute(const Decoded &d,uint32_t pc,uint32_t *r,uint32_t &cpsr,
+    uint32_t &nextPc,bool arm7,Read read,Write write)
+{
+    return executeBatched(d,pc,r,cpsr,nextPc,arm7,read,write,
+        [&](uint32_t addr,unsigned count,uint32_t *values) {
+            for(unsigned i=0;i<count;++i) if(!read(addr+i*4,4,&values[i])) return false;
+            return true;
+        }, [&](uint32_t addr,unsigned count,const uint32_t *values) {
+            for(unsigned i=0;i<count;++i) if(!write(addr+i*4,4,values[i])) return false;
+            return true;
+        });
 }
 }
 #endif

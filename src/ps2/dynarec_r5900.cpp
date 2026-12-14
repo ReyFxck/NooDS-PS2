@@ -11,6 +11,7 @@
 #include "arm7_irq_prefix.h"
 #include "arm_pc_ops.h"
 #include "arm_extra_mem.h"
+#include "arm_word_batch.h"
 #include "arm_system_ops.h"
 #include "dynarec_r5900.h"
 #include "r5900_emitter.h"
@@ -711,7 +712,7 @@ struct ArmAluState
     uint32_t cpuId;
     // Appended after the native payload; existing assembly offsets unchanged.
     uint32_t spsr = 0;
-    bool spsrValid = false;
+    uint32_t spsrValid = 0;
     Cp15 *cp15 = nullptr;
 };
 static_assert(offsetof(ArmAluState, cpsr) == 64,
@@ -736,6 +737,8 @@ static_assert(offsetof(ArmAluState, writes) == 112,
     "R5900 ARM-state write-journal ABI offset");
 static_assert(offsetof(ArmAluState, cpuId) == 368,
     "R5900 ARM-state CPU-ID ABI offset");
+static_assert(offsetof(ArmAluState, spsr) == 372 && offsetof(ArmAluState,spsrValid) == 376,
+    "R5900 saved status ABI offsets");
 static_assert(sizeof(ArmMemoryWrite) == 16,
     "R5900 ARM write-journal entry ABI size");
 
@@ -1374,6 +1377,23 @@ bool writeDirectArm9Word(void *context, uint32_t address, uint32_t value)
     write.after = value;
     write.size = 4;
     std::memcpy(data, &value, sizeof(value));
+    return true;
+}
+
+bool readDirectWordBatch(ArmAluState *state,uint32_t addr,unsigned count,uint32_t *values)
+{
+    if (ArmWordBatch::read(addr,count,values,[&](uint32_t a) {
+        return getArm9CachedReadPage(state,a);
+    })) return true;
+    for(unsigned i=0;i<count;++i) if(!readDirectArm9Word(state,addr+i*4,&values[i])) return false;
+    return true;
+}
+bool writeDirectWordBatch(ArmAluState *state,uint32_t addr,unsigned count,const uint32_t *values)
+{
+    if (state->writeCount>16 || count>16-state->writeCount) return false;
+    if (ArmWordBatch::write(addr,count,values,state->writes,state->writeCount,16,
+        [&](uint32_t a) { return getArm9CachedWritePage(state,a); })) return true;
+    for(unsigned i=0;i<count;++i) if(!writeDirectArm9Word(state,addr+i*4,values[i])) return false;
     return true;
 }
 
@@ -4754,9 +4774,14 @@ bool applyArm9Dsp(ArmAluState *state, uint32_t opcode)
 bool applyArm9MemoryOp(ArmAluState *state, uint32_t opcode)
 {
     if (!state) return false;
-    unsigned cycles = Arm9MemoryOps::execute(Arm9MemoryOps::decode(opcode, state->cpuId != 0),
+    unsigned cycles = Arm9MemoryOps::executeBatched(Arm9MemoryOps::decode(opcode, state->cpuId != 0),
         state->r, state->cpsr, state, readDirectArm9Word,
-        writeDirectArm9Word, readDirectArm9Byte, writeDirectArm9Byte, state->cpuId != 0);
+        writeDirectArm9Word, readDirectArm9Byte, writeDirectArm9Byte, state->cpuId != 0,
+        [&](uint32_t addr,unsigned count,uint32_t *values) {
+            return readDirectWordBatch(state,addr,count,values);
+        }, [&](uint32_t addr,unsigned count,const uint32_t *values) {
+            return writeDirectWordBatch(state,addr,count,values);
+        });
     state->cycles += cycles;
     if (!cycles) state->memoryFault = 1;
     return cycles != 0;
@@ -4774,7 +4799,7 @@ bool applyArmPcOp(ArmAluState *state, uint32_t opcode, uint32_t pc)
 
 bool applyArmExtraMem(ArmAluState *state, uint32_t opcode, uint32_t pc)
 {
-    unsigned cycles = ArmExtraMem::execute(ArmExtraMem::decode(opcode), pc,
+    unsigned cycles = ArmExtraMem::executeBatched(ArmExtraMem::decode(opcode), pc,
         state->r, state->cpsr, state->nextPc, state->cpuId != 0,
         [&](uint32_t addr, unsigned width, uint32_t *value) {
             if (width == 4) return readDirectArm9Word(state, addr, value);
@@ -4784,6 +4809,10 @@ bool applyArmExtraMem(ArmAluState *state, uint32_t opcode, uint32_t pc)
             if (width == 4) return writeDirectArm9Word(state,addr,value);
             if (width == 2) return writeDirectArm9Halfword(state,addr,static_cast<uint16_t>(value));
             return writeDirectArm9Byte(state,addr,static_cast<uint8_t>(value));
+        }, [&](uint32_t addr,unsigned count,uint32_t *values) {
+            return readDirectWordBatch(state,addr,count,values);
+        }, [&](uint32_t addr,unsigned count,const uint32_t *values) {
+            return writeDirectWordBatch(state,addr,count,values);
         });
     state->cycles += cycles;
     if (!cycles) state->memoryFault = 1;
@@ -4896,7 +4925,10 @@ size_t emitArmInstruction(uint32_t opcode, uint32_t pc, uint32_t *code,
     bool suppressResultStore = false, uint8_t forwardedCondition = 0xEu,
     bool reuseCondition = false, uint8_t targetCpuId = 0)
 {
-    if (ArmSystemOps::decode(opcode,targetCpuId != 0).kind)
+    const auto system=ArmSystemOps::decode(opcode,targetCpuId != 0);
+    if (system.kind==ArmSystemOps::CACHE_NOOP)
+        return emitArmCycleAdd(1,code,registerCycles);
+    if (system.kind)
         return emitArmStateHelper(opcode,code,registerCycles,registerCpsr,&applyArmSystemOp);
     if (ArmExtraMem::decode(opcode).kind)
         return emitArmStateHelper(opcode, code, registerCycles, registerCpsr,
@@ -5415,7 +5447,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     // commitWords still advances by the exact generated size.
     NativeAluTrace::Plan nativePlan;
     for (size_t i = 0; nativeTraceEnabled && i < count; ++i)
-        if (!NativeAluTrace::append(nativePlan, opcodes[i])) break;
+        if (!NativeAluTrace::append(nativePlan, opcodes[i],targetCpuId != 0)) break;
     const bool nativeAlu = count >= 2 && nativePlan.count == count;
     const size_t maxWords = nativeAlu ? NativeAluTrace::reserveWords(count) : count * 384 + (internalSelfLoop ? 128 : 16);
     uint32_t *code = cache.reserveWords(maxWords);
@@ -5724,6 +5756,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     R5900CompiledBlock block = {};
     block.nativeAlu = nativeAlu;
     block.nativePrefixLength = static_cast<uint8_t>(nativePlan.count);
+    block.nativeExtraCycles = nativePlan.extraCycles;
     block.nativeUsesFlags = nativePlan.readsCpsr;
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 4);
@@ -5974,7 +6007,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
             block.readsFlags = true;
             if (psrTransfer.write)
             {
-                if (i + 1 != count)
+                if ((psrTransfer.fieldMask&1u) && i + 1 != count)
                     return false;
                 if (!psrTransfer.immediate)
                     block.readMask |= static_cast<uint16_t>(
@@ -6544,6 +6577,7 @@ bool DynarecR5900::emitThumbSequence(const uint16_t *opcodes,
     R5900CompiledBlock block = {};
     block.nativeAlu = nativeAlu;
     block.nativePrefixLength = static_cast<uint8_t>(nativePlan.count);
+    block.nativeExtraCycles = nativePlan.extraCycles;
     block.nativeUsesFlags = nativePlan.readsCpsr;
     block.guestPc = guestPc;
     block.guestEndPc = guestPc + static_cast<uint32_t>(count * 2);
@@ -6659,7 +6693,7 @@ bool DynarecR5900::runNativeAluTraceSelfTest()
     {
         // EOR r,r,r+1: deliberately touch more than ten guest registers.
         uint32_t op=0xE0200000u | (r<<16) | (r<<12) | ((r+1)%15);
-        if (!NativeAluTrace::append(plan,op)) return false;
+        if (!NativeAluTrace::append(plan,op,targetCpuId != 0)) return false;
     }
     const uint32_t tail[]={
         0xE2B77001u, // ADCS r7,r7,#1
@@ -6669,10 +6703,19 @@ bool DynarecR5900::runNativeAluTraceSelfTest()
         0x12933001u, // ADDSNE r3,r3,#1
         0xE0D44065u, // SBCS r4,r4,r5,RRX
         0xE1B0C066u, // MOVS r12,r6,RRX
-        0xE1140002u  // TST r4,r2
+        0xE1140002u, // TST r4,r2
+        0xE1B08211u, // MOVS r8,r1,LSL r2
+        0x11B09331u, // MOVSNE r9,r1,LSR r3
+        0xE1B0A451u, // MOVS r10,r1,ASR r4
+        0xE1B0B571u, // MOVS r11,r1,ROR r5
+        0xE10F6000u, // MRS r6,CPSR
+        0xE128F006u, // MSR CPSR_f,r6
+        0x010F5000u, // MRSEQ r5,CPSR
+        0xE16FF006u, // MSR SPSR_fsxc,r6
+        0xE14F5000u  // MRS r5,SPSR
     };
     for (uint32_t op:tail)
-        if (!NativeAluTrace::append(plan,op)) return false;
+        if (!NativeAluTrace::append(plan,op,targetCpuId != 0)) return false;
     uint32_t *code=cache.reserveWords(NativeAluTrace::reserveWords(plan.count));
     if (!code) return false;
     const uint32_t pc=0x02000100u;
@@ -6689,12 +6732,19 @@ bool DynarecR5900::runNativeAluTraceSelfTest()
         state.cpsr=cpsr;
         for (unsigned r=0;r<16;++r)
             state.r[r]=expected[r]=edges[(trial*3+r)%6];
+        state.spsr=0xA00000D3u; state.spsrValid=trial&1;
+        uint32_t saved=state.spsr;
+        unsigned cycles=0;
         for (unsigned i=0;i<plan.count;++i)
-            if (!Ps2ArmAlu::execute(plan.encoded[i],expected,&cpsr)) return false;
+        {
+            unsigned step=NativeAluTrace::referenceStep(plan,i,expected,&cpsr,&saved,state.spsrValid);
+            if (!step) return false;
+            cycles+=step;
+        }
         reinterpret_cast<void (*)(ArmAluState*)>(code)(&state);
         if (std::memcmp(state.r,expected,sizeof(expected)) || state.cpsr!=cpsr ||
-            state.nextPc!=pc+plan.count*4 || state.cycles!=plan.count ||
-            state.guestExecuted!=plan.count) return false;
+            state.nextPc!=pc+plan.count*4 || state.cycles!=cycles ||
+            state.guestExecuted!=plan.count || state.spsr!=saved) return false;
     }
     nativeTraceEnabled=true;
     return true;
@@ -10470,7 +10520,7 @@ int DynarecR5900::runArm9BlockShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodePsrTransfer(opcode, &psrTransfer))
         {
             opcodes[count++] = opcode;
-            if (psrTransfer.write)
+            if (psrTransfer.write && (psrTransfer.fieldMask&1u))
                 break;
             continue;
         }
@@ -10884,7 +10934,7 @@ int DynarecR5900::runArm7AluBranchShadowSelfTest(const Interpreter &cpu,
         if (Ps2ArmAlu::decodePsrTransfer(opcode, &psrTransfer))
         {
             opcodes[count++] = opcode;
-            if (psrTransfer.write)
+            if (psrTransfer.write && (psrTransfer.fieldMask&1u))
                 break;
             continue;
         }
@@ -11779,13 +11829,14 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
     R5900CompiledBlock *next = nullptr;
     unsigned count = block->guestInstructions;
     unsigned firstCount = count;
-    if (budget < count || !block->nativeAlu)
+    const unsigned firstCycles=NativeAluTrace::maxCycles(block->nativeExtraCycles,count);
+    if (budget < firstCycles || !block->nativeAlu)
     {
         // Also salvage a pure ALU prefix of a mixed block when its full
         // instruction/cycle count cannot fit. It is separately differential
         // checked below, so no suffix memory/branch side effect is skipped.
-        const unsigned fit = std::min<unsigned>(budget, block->nativePrefixLength);
-        if (fit < 2 || count <= 2) return 0;
+        const unsigned fit = NativeAluTrace::fitPrefix(block->nativeExtraCycles,block->nativePrefixLength,budget);
+        if (fit < 2 || (fit == count && block->nativeAlu)) return 0;
         // Use the actual native prefix, not half of the mixed block
         // unconditionally. The extra four-op tier avoids falling back
         // to three operations when the slot fits more work.
@@ -11798,12 +11849,12 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
     }
     else
     {
-        if (!block->nativeAlu || budget - count < 2) return 0;
+        if (!block->nativeAlu || budget - firstCycles < 2) return 0;
         next = findMutableBlock(block->guestEndPc, block->thumb);
         if (!next || !next->activeReady || !next->nativeAlu ||
             (targetCpuId && !next->arm7TimingSafe) ||
             !compileThrottle.canRetry(next->guestPc | (next->thumb ? 1u : 0u)) ||
-            next->guestInstructions > budget - count ||
+            NativeAluTrace::maxCycles(next->nativeExtraCycles,next->guestInstructions) > budget - firstCycles ||
             count + next->guestInstructions > NativeAluTrace::MAX_OPS ||
             !blockCodeMatches(next)) return 0;
         count += next->guestInstructions;
@@ -11835,7 +11886,7 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
                 {
                     uint32_t op;
                     std::memcpy(&op,candidate->codeOpcodes+i*4,4);
-                    if(!NativeAluTrace::append(plan,op)) return false;
+                    if(!NativeAluTrace::append(plan,op,targetCpuId != 0)) return false;
                 }
             }
             return true;
@@ -11860,12 +11911,18 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
             check.r[r]=expected[r]=CpuBackendAccess::readReg(cpu,r);
         check.cpsr=CpuBackendAccess::readCpsr(cpu);
         uint32_t flags=check.cpsr;
+        check.spsrValid=CpuBackendAccess::readSpsr(cpu,check.spsr);
+        uint32_t saved=check.spsr;
         bool valid=true;
+        unsigned expectedCycles=0;
         for(unsigned i=0;i<plan.count;++i)
-            valid &= Ps2ArmAlu::execute(plan.encoded[i],expected,&flags);
+        {
+            unsigned step=NativeAluTrace::referenceStep(plan,i,expected,&flags,&saved,check.spsrValid);
+            valid &= step!=0; expectedCycles+=step;
+        }
         reinterpret_cast<void (*)(ArmAluState*)>(code)(&check);
-        valid &= check.cycles==count && check.guestExecuted==count &&
-            check.nextPc==block->guestPc+count*stride && check.cpsr==flags &&
+        valid &= check.cycles==expectedCycles && check.guestExecuted==count &&
+            check.nextPc==block->guestPc+count*stride && check.cpsr==flags && check.spsr==saved &&
             !std::memcmp(check.r,expected,sizeof(expected));
         if (!valid)
         {
@@ -11878,9 +11935,12 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         variant->code=code; variant->successor=successor;
         variant->inputs=plan.inputs; variant->writes=plan.writes;
         variant->usesFlags=plan.readsCpsr;
+        variant->usesSpsr=plan.usesSpsr;
         variant->count=count;
+        variant->maxCycles=NativeAluTrace::maxCycles(plan.extraCycles,count);
         DYNAREC_PROFILE(profile.activeNativeVariants++);
     }
+    if (variant->maxCycles>budget) return 0;
     ArmAluState state;
     uint32_t liveCpsr=CpuBackendAccess::readCpsr(cpu);
     uint16_t inputs=variant->inputs;
@@ -11891,12 +11951,14 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         inputs &= inputs-1;
     }
     state.cpsr=liveCpsr;
+    if (variant->usesSpsr) state.spsrValid=CpuBackendAccess::readSpsr(cpu,state.spsr);
+    const uint32_t saved=state.spsr;
     state.cycles=state.guestExecuted=0;
     state.nextPc=0;
     reinterpret_cast<void (*)(ArmAluState*)>(variant->code)(&state);
-    if (state.cycles!=count || state.guestExecuted!=count ||
+    if (state.cycles<count || state.cycles>variant->maxCycles || state.guestExecuted!=count ||
         state.nextPc!=block->guestPc+count*stride ||
-        ((state.cpsr ^ liveCpsr) & 0x0FFFFFFFu)) return 0;
+        ((state.cpsr ^ liveCpsr) & 0xFFu)) return 0;
     uint8_t regs[15], n=0;
     uint16_t writes=variant->writes;
     while(writes)
@@ -11920,17 +11982,19 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
     else committed=CpuBackendAccess::commitBlockStateSparse(cpu,
         state.r,regs,n,state.cpsr,state.nextPc);
     if (!committed) return 0;
+    if (variant->usesSpsr && state.spsrValid && state.spsr!=saved)
+        CpuBackendAccess::writeSpsr(cpu,state.spsr);
     DYNAREC_PROFILE(if (knownPipeline) profile.activePipelineReuses++);
     if(guestInstructions) *guestInstructions=count;
     DYNAREC_PROFILE(profile.activeExecutions += next ? 2 : 1;
         profile.activeGuestInstructions += count;
-        profile.activeCycles += count;
+        profile.activeCycles += state.cycles;
         if (next) { profile.activeNativeTraces++; profile.activeInternalChainBlocks++; }
         else profile.activeNativePrefixes++;
         if (variant->usesFlags) profile.activeFlaggedNativeExecutions++;
         if (block->thumb) { profile.activeThumbExecutions += next ? 2 : 1;
-            profile.activeThumbGuestInstructions += count; profile.activeThumbCycles += count; });
-    return static_cast<int>(count);
+            profile.activeThumbGuestInstructions += count; profile.activeThumbCycles += state.cycles; });
+    return static_cast<int>(state.cycles);
 }
 
 int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,

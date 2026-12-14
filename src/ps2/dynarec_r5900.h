@@ -159,8 +159,10 @@ struct R5900NativeVariant
     uint32_t *successor = nullptr;
     uint16_t inputs = 0, writes = 0;
     uint8_t count = 0;
+    uint8_t maxCycles = 0;
     bool rejected = false;
     bool usesFlags = false;
+    bool usesSpsr = false;
 };
 
 struct R5900CompiledBlock
@@ -203,6 +205,7 @@ struct R5900CompiledBlock
     bool nativeAlu = false;
     bool nativeUsesFlags = false;
     uint8_t nativePrefixLength = 0;
+    uint32_t nativeExtraCycles = 0;
     R5900NativeVariant nativePrefixes[4];
     R5900NativeVariant nativeTrace;
 

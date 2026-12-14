@@ -1,62 +1,132 @@
 #ifndef NOODS_NATIVE_ALU_TRACE_H
 #define NOODS_NATIVE_ALU_TRACE_H
 #include "arm_alu.h"
+#include "arm_system_ops.h"
 #include "r5900_emitter.h"
 #include "thumb_alu.h"
 
 namespace NativeAluTrace
 {
-// One-cycle ALU operations with live NZCV and conditional execution.
+// ALU and side-effect-free system operations with live NZCV and conditional execution.
 // No memory, PC, mode switches, exceptions, or helper calls in a trace.
 constexpr unsigned MAX_OPS = 32;
-constexpr unsigned WORDS_PER_OP = 64;
+constexpr unsigned WORDS_PER_OP = 96;
 constexpr unsigned reserveWords(unsigned count) { return count * WORDS_PER_OP + 48; }
 constexpr unsigned MAX_WORDS = reserveWords(MAX_OPS);
+enum Kind : uint8_t { ALU, PSR, SAVED_PSR, CACHE_NOP };
 struct Plan
 {
     Ps2ArmAlu::Decoded ops[MAX_OPS];
+    Ps2ArmAlu::DecodedPsrTransfer psr[MAX_OPS];
+    Kind kinds[MAX_OPS];
     uint32_t encoded[MAX_OPS];
+    uint16_t readMasks[MAX_OPS], writeMasks[MAX_OPS];
     unsigned count = 0;
-    bool readsCarry = false, readsCpsr = false, writesFlags = false;
+    uint32_t extraCycles = 0, conditionalExtraCycles = 0;
+    bool readsCarry = false, readsCpsr = false, writesFlags = false, usesSpsr = false;
     uint16_t inputs = 0, writes = 0, used = 0;
 };
-inline bool append(Plan &p, uint32_t op)
+inline unsigned maxCycles(uint32_t mask, unsigned count)
 {
-    Ps2ArmAlu::Decoded d;
-    if (p.count == MAX_OPS || !Ps2ArmAlu::decode(op, &d) ||
-        d.condition >= 15 || d.registerShift || d.rd >= 15)
-        return false;
-    uint16_t reads = 0;
-    if (d.operation != 13 && d.operation != 15)
+    return count + __builtin_popcount(mask & (count >= 32 ? 0xFFFFFFFFu : ((1u << count)-1)));
+}
+inline unsigned fitPrefix(uint32_t mask, unsigned count, unsigned budget)
+{
+    while (count && maxCycles(mask,count)>budget) --count;
+    return count;
+}
+inline bool append(Plan &p, uint32_t op, bool arm7=false, bool thumb=false)
+{
+    if (p.count == MAX_OPS || op>>28 == 15) return false;
+    Ps2ArmAlu::Decoded d={};
+    Ps2ArmAlu::DecodedPsrTransfer psr;
+    Kind kind=ALU;
+    uint16_t reads=0, writes=0;
+    bool extra=false, readsCarry=false, readsCpsr=false, writesFlags=false;
+    if (!thumb && Ps2ArmAlu::decodePsrTransfer(op,&psr))
     {
-        if (d.rn >= 15) return false;
-        reads |= 1u << d.rn;
+        // Keep mode/IRQ/T changes in the transactional system path.
+        if (psr.write && (psr.fieldMask&1)) return false;
+        kind=PSR; d.condition=psr.condition;
+        if (!psr.write) { writes=1u<<psr.rd; extra=!arm7; }
+        else if (!psr.immediate) reads=1u<<psr.rm;
+        readsCpsr=true; writesFlags=psr.write;
     }
-    if (!d.immediate)
+    else if (!thumb && ArmSystemOps::decode(op,arm7).kind==ArmSystemOps::CACHE_NOOP)
     {
-        if (d.rm >= 15) return false;
-        reads |= 1u << d.rm;
+        kind=CACHE_NOP; d.condition=14; // no state change, one cycle even if skipped
     }
-    const uint16_t writes = d.writesResult ? (1u << d.rd) : 0;
-    // A skipped conditional instruction preserves its old destination.
-    if (d.condition != 14) reads |= writes;
-    const uint16_t used = p.used | reads | writes;
-    p.readsCarry |= (d.operation >= 5 && d.operation <= 7) ||
-        (!d.immediate && d.shiftType == 3 && !d.shiftAmount);
-    p.readsCpsr |= d.condition != 14 || d.setFlags;
-    p.writesFlags |= d.setFlags;
-    p.inputs |= reads & ~p.writes;
-    p.writes |= writes;
-    p.used = used;
-    p.encoded[p.count]=op;
-    p.ops[p.count++] = d;
+    else if (!thumb && (ArmSystemOps::decode(op,arm7).kind==ArmSystemOps::MRS_SPSR ||
+        ArmSystemOps::decode(op,arm7).kind==ArmSystemOps::MSR_SPSR))
+    {
+        const auto sys=ArmSystemOps::decode(op,arm7);
+        kind=SAVED_PSR; d.condition=sys.cond;
+        psr.condition=sys.cond; psr.write=sys.kind==ArmSystemOps::MSR_SPSR;
+        psr.rd=sys.rd; psr.rm=sys.rm; psr.fieldMask=sys.fields;
+        psr.immediate=sys.immediate; psr.immediateValue=sys.value;
+        reads=sys.reads; writes=sys.writes;
+        extra=!arm7 && !psr.write;
+        p.usesSpsr=true;
+    }
+    else
+    {
+        if (!Ps2ArmAlu::decode(op,&d) || d.rd>=15) return false;
+        if (d.operation!=13 && d.operation!=15)
+        {
+            if (d.rn>=15) return false;
+            reads|=1u<<d.rn;
+        }
+        if (!d.immediate)
+        {
+            if (d.rm>=15) return false;
+            reads|=1u<<d.rm;
+            if (d.registerShift)
+            {
+                if (d.rs>=15) return false;
+                reads|=1u<<d.rs; extra=!thumb;
+            }
+        }
+        writes=d.writesResult?(1u<<d.rd):0;
+        readsCarry=(d.operation>=5 && d.operation<=7) ||
+            (!d.immediate && !d.registerShift && d.shiftType==3 && !d.shiftAmount);
+        readsCpsr=d.setFlags; writesFlags=d.setFlags;
+    }
+    if (d.condition!=14) reads|=writes;
+    p.readsCarry|=readsCarry;
+    p.readsCpsr|=readsCpsr || d.condition!=14;
+    p.writesFlags|=writesFlags;
+    if (extra)
+    {
+        p.extraCycles|=1u<<p.count;
+        if (d.condition!=14) p.conditionalExtraCycles|=1u<<p.count;
+    }
+    p.inputs|=reads&~p.writes; p.writes|=writes; p.used|=reads|writes;
+    p.readMasks[p.count]=reads; p.writeMasks[p.count]=writes;
+    p.encoded[p.count]=op; p.kinds[p.count]=kind; p.psr[p.count]=psr;
+    p.ops[p.count++]=d;
     return true;
 }
 inline bool appendThumb(Plan &p, uint16_t op, uint32_t pc)
 {
     Ps2Thumb::Decoded d;
     return Ps2Thumb::decode(op, pc, &d) && d.kind == Ps2Thumb::ARM_ALU &&
-        !d.terminal && append(p, d.armOpcode);
+        !d.terminal && append(p, d.armOpcode,false,true);
+}
+inline unsigned referenceStep(const Plan &p,unsigned i,uint32_t *r,uint32_t *flags,uint32_t *spsr=nullptr,bool spsrValid=false)
+{
+    const bool taken=Ps2ArmAlu::conditionPassed(p.ops[i].condition,*flags);
+    bool valid=true;
+    if (p.kinds[i]==SAVED_PSR)
+    {
+        if (!spsr) return 0;
+        const auto sys=ArmSystemOps::decode(p.encoded[i],false);
+        valid=ArmSystemOps::execute(sys,r,*flags,*spsr,spsrValid,false,
+            [](int,int,int,uint32_t*) { return false; })!=0;
+    }
+    else valid=p.kinds[i]==CACHE_NOP ||
+        (p.kinds[i]==PSR ? Ps2ArmAlu::executePsrTransfer(p.encoded[i],r,flags) :
+            Ps2ArmAlu::execute(p.encoded[i],r,flags));
+    return valid ? 1u+(taken && ((p.extraCycles>>i)&1)) : 0u;
 }
 inline unsigned loadConstant(uint32_t *out, int r, uint32_t value)
 {
@@ -68,6 +138,103 @@ inline unsigned loadConstant(uint32_t *out, int r, uint32_t value)
     out[0] = lui(r, static_cast<uint16_t>(value >> 16));
     if (!(value & 0xFFFFu)) return 1;
     out[1] = ori(r, r, static_cast<uint16_t>(value)); return 2;
+}
+// ARM shifts by Rs use its low byte, unlike the EE's modulo-32 shifts.
+// Explicitly distinguish zero, 1..31, 32 and >32 before using host shifts.
+inline unsigned emitRegisterShift(const Ps2ArmAlu::Decoded &d,const int *regs,
+    bool carry,uint32_t *out)
+{
+    using namespace R5900;
+    const int rm=regs[d.rm];
+    unsigned n=0;
+    out[n++]=andi(R_V1,regs[d.rs],255);
+    out[n++]=or_(R_V0,rm,R_ZERO);
+    if (carry) out[n++]=or_(R_AT,R_A1,R_ZERO);
+    const unsigned zero=n++; out[n++]=nop();
+    if (d.shiftType==3)
+    {
+        out[n++]=subu(R_A3,R_ZERO,R_V1);
+        out[n++]=srlv(R_V0,rm,R_V1);
+        out[n++]=sllv(R_A3,rm,R_A3);
+        out[n++]=or_(R_V0,R_V0,R_A3);
+        if (carry) out[n++]=srl(R_AT,R_V0,31);
+    }
+    else
+    {
+        out[n++]=sltiu(R_A3,R_V1,32);
+        const unsigned normal=n++; out[n++]=nop();
+        if (d.shiftType==2)
+        {
+            out[n++]=sra(R_V0,rm,31);
+            if (carry) out[n++]=srl(R_AT,rm,31);
+        }
+        else
+        {
+            out[n++]=or_(R_V0,R_ZERO,R_ZERO);
+            if (carry)
+            {
+                out[n++]=addiu(R_A3,R_V1,-32);
+                out[n++]=d.shiftType==0?andi(R_AT,rm,1):srl(R_AT,rm,31);
+                out[n++]=movn(R_AT,R_ZERO,R_A3);
+            }
+        }
+        const unsigned done=n++; out[n++]=nop();
+        out[normal]=bne(R_A3,R_ZERO,n-normal-1);
+        out[n++]=d.shiftType==0?sllv(R_V0,rm,R_V1):
+            (d.shiftType==1?srlv(R_V0,rm,R_V1):srav(R_V0,rm,R_V1));
+        if (carry)
+        {
+            out[n++]=d.shiftType==0?subu(R_A3,R_ZERO,R_V1):addiu(R_A3,R_V1,-1);
+            out[n++]=srlv(R_AT,rm,R_A3);
+            out[n++]=andi(R_AT,R_AT,1);
+        }
+        out[done]=beq(R_ZERO,R_ZERO,n-done-1);
+    }
+    out[zero]=beq(R_V1,R_ZERO,n-zero-1);
+    return n;
+}
+inline unsigned emitPsr(const Ps2ArmAlu::DecodedPsrTransfer &d,const int *regs,uint32_t *out)
+{
+    using namespace R5900;
+    if (!d.write) { out[0]=or_(regs[d.rd],R_A2,R_ZERO); return 1; }
+    uint32_t mask=0;
+    for(unsigned b=1;b<4;++b) if(d.fieldMask&(1u<<b)) mask|=0xFFu<<(8*b);
+    unsigned n=loadConstant(out,R_V0,~mask);
+    out[n++]=and_(R_A2,R_A2,R_V0);
+    if(d.immediate) n+=loadConstant(out+n,R_V1,d.immediateValue&mask);
+    else
+    {
+        n+=loadConstant(out+n,R_V0,mask);
+        out[n++]=and_(R_V1,regs[d.rm],R_V0);
+    }
+    out[n++]=or_(R_A2,R_A2,R_V1);
+    return n;
+}
+inline unsigned emitSavedPsr(const Ps2ArmAlu::DecodedPsrTransfer &d,const int *regs,uint32_t *out)
+{
+    using namespace R5900;
+    unsigned n=0;
+    out[n++]=lw(R_V0,376,R_A0);
+    const unsigned skip=n++; out[n++]=nop();
+    if (!d.write) out[n++]=lw(regs[d.rd],372,R_A0);
+    else
+    {
+        uint32_t mask=0;
+        for(unsigned b=0;b<4;++b) if(d.fieldMask&(1u<<b)) mask|=0xFFu<<(8*b);
+        out[n++]=lw(R_A3,372,R_A0);
+        n+=loadConstant(out+n,R_V0,~mask);
+        out[n++]=and_(R_A3,R_A3,R_V0);
+        if(d.immediate) n+=loadConstant(out+n,R_V1,d.immediateValue&mask);
+        else
+        {
+            n+=loadConstant(out+n,R_V0,mask);
+            out[n++]=and_(R_V1,regs[d.rm],R_V0);
+        }
+        out[n++]=or_(R_A3,R_A3,R_V1);
+        out[n++]=sw(R_A3,372,R_A0);
+    }
+    out[skip]=beq(R_V0,R_ZERO,n-skip-1);
+    return n;
 }
 // Flag-preserving operations retain the compact original fast encodings.
 inline unsigned emitPlain(const Ps2ArmAlu::Decoded &d, const int *regs, uint32_t *out)
@@ -95,6 +262,7 @@ inline unsigned emitPlain(const Ps2ArmAlu::Decoded &d, const int *regs, uint32_t
         }
         n+=loadConstant(out+n,right,v);
     }
+    else if (d.registerShift) n+=emitRegisterShift(d,regs,false,out+n);
     else
     {
         const int rm=regs[d.rm]; const unsigned shift=d.shiftAmount;
@@ -161,6 +329,7 @@ inline unsigned emitFlagged(const Ps2ArmAlu::Decoded &d, const int *regs, uint32
             else out[n++]=or_(R_AT,R_A1,R_ZERO);
         }
     }
+    else if (d.registerShift) n+=emitRegisterShift(d,regs,!arithmetic,out+n);
     else
     {
         const int rm=regs[d.rm];
@@ -329,16 +498,18 @@ inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out)
         out[n++]=srl(R_A1,R_A1,29);
         out[n++]=andi(R_A1,R_A1,1);
     }
+    const unsigned baseCycles=maxCycles(p.extraCycles&~p.conditionalExtraCycles,p.count);
+    if (p.conditionalExtraCycles)
+    {
+        out[n++]=addiu(R_V0,R_ZERO,baseCycles);
+        out[n++]=sw(R_V0,84,R_A0);
+    }
     for (unsigned i=0;i<p.count;++i)
     {
         const auto &d=p.ops[i];
         if (spill)
         {
-            uint16_t reads=0;
-            if (d.operation!=13 && d.operation!=15) reads|=1u<<d.rn;
-            if (!d.immediate) reads|=1u<<d.rm;
-            const uint16_t writes=d.writesResult?(1u<<d.rd):0;
-            if (d.condition!=14) reads|=writes;
+            const uint16_t reads=p.readMasks[i], writes=p.writeMasks[i];
             const uint16_t need=reads|writes;
             for (unsigned r=0;r<15;++r)
             {
@@ -381,13 +552,22 @@ inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out)
             skip=n++;
             out[n++]=nop();
         }
-        if (d.setFlags) n+=emitFlagged(d,regs,out+n);
+        if (p.conditionalExtraCycles&(1u<<i))
+        {
+            out[n++]=lw(R_V0,84,R_A0);
+            out[n++]=addiu(R_V0,R_V0,1);
+            out[n++]=sw(R_V0,84,R_A0);
+        }
+        if (p.kinds[i]==CACHE_NOP) {}
+        else if (p.kinds[i]==PSR) n+=emitPsr(p.psr[i],regs,out+n);
+        else if (p.kinds[i]==SAVED_PSR) n+=emitSavedPsr(p.psr[i],regs,out+n);
+        else if (d.setFlags) n+=emitFlagged(d,regs,out+n);
         else
         {
             // Carry can be changed by an earlier flag-setting instruction
             // or clobbered by the preceding predicate calculation.
             const bool carry = (d.operation>=5 && d.operation<=7) ||
-                (!d.immediate && d.shiftType==3 && !d.shiftAmount);
+                (!d.immediate && !d.registerShift && d.shiftType==3 && !d.shiftAmount);
             if (carry && p.readsCpsr)
             {
                 out[n++]=srl(R_A1,R_A2,29);
@@ -405,8 +585,13 @@ inline unsigned emit(const Plan &p, uint32_t pc, unsigned stride, uint32_t *out)
     if (p.writesFlags) out[n++]=sw(R_A2,64,R_A0);
     n+=loadConstant(out+n,R_V0,pc+p.count*stride);
     out[n++]=sw(R_V0,68,R_A0);
-    out[n++]=addiu(R_V0,R_ZERO,p.count);
-    out[n++]=sw(R_V0,84,R_A0);
+    if (!p.conditionalExtraCycles)
+    {
+        out[n++]=addiu(R_V0,R_ZERO,baseCycles);
+        out[n++]=sw(R_V0,84,R_A0);
+    }
+    if (p.conditionalExtraCycles || baseCycles!=p.count)
+        out[n++]=addiu(R_V0,R_ZERO,p.count);
     out[n++]=jr(R_RA);
     out[n++]=sw(R_V0,100,R_A0); // return delay slot: exact guest count
     return n;

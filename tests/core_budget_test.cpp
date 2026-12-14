@@ -37,6 +37,7 @@
 #include "../src/ps2/arm9_fill_loop.h"
 #include "../src/ps2/arm7_irq_prefix.h"
 #include "../src/ps2/native_alu_trace.h"
+#include "../src/ps2/arm_word_batch.h"
 #include "r5900_leaf_sim.h"
 #include "../src/ps2/counter_loop.h"
 #include "../src/ps2/arm_pc_ops.h"
@@ -302,27 +303,38 @@ namespace
                         uint32_t op=((trial%2?14:rnd()%15)<<28)|(operation<<21)|(rn<<16)|(rd<<12);
                         if(test || (rnd()&1)) op|=1u<<20;
                         if(rnd()&1) op|=0x02000000u|(rnd()&0xfffu);
-                        else op|=(rnd()%15)|((rnd()%4)<<5)|((rnd()%32)<<7);
+                        else {
+                            op|=(rnd()%15)|((rnd()%4)<<5);
+                            if(rnd()&1) op|=16u|((rnd()%15)<<8);
+                            else op|=(rnd()%32)<<7;
+                        }
+                        if ((rnd()&15)==0) op=(op&0xF0000000u)|0x010F0000u|(rd<<12);
+                        else if ((rnd()&15)==0) op=(op&0xF0000000u)|0x0120F000u|((2u+2u*(rnd()%7))<<16)|(rnd()%15);
+                        else if ((rnd()&15)==0) op=(op&0xF0000000u)|0x014F0000u|(rd<<12);
+                        else if ((rnd()&15)==0) op=(op&0xF0000000u)|0x0160F000u|((1u+rnd()%15)<<16)|(rnd()%15);
+                        else if ((rnd()&31)==0 && !processor) op=(op&0xF0000000u)|0x0E070F35u;
                         unsigned i=plan.count;
-                        if (NativeAluTrace::append(plan,op))
+                        if (NativeAluTrace::append(plan,op,processor!=0))
                             core->memory.write<uint32_t>(processor,pc+i*4,op);
                     }
                 }
                 assert(plan.count>=2);
-                uint32_t state[26]={}, original[16]={};
-                uint32_t cpsr=(rnd()&0xF8000000u)|0xDFu|(thumb?0x20u:0u);
-                // 0xDF denotes system mode with IRQ/FIQ disabled.
+                uint32_t state[95]={}, original[16]={};
+                uint32_t cpsr=(rnd()&0xF8000000u)|(trial&1?0xDFu:0xD3u)|(thumb?0x20u:0u);
+                // Exercise both system (no SPSR) and supervisor (banked SPSR).
                 CpuBackendAccess::writeCpsr(target,cpsr);
                 for(unsigned r=0;r<15;++r)
                 {
-                    const uint32_t edges[]={0,1,0xFFFFFFFFu,0x80000000u,0x7FFFFFFFu};
-                    const uint32_t v=trial%4==0?edges[rnd()%5]:rnd();
+                    const uint32_t edges[]={0,1,0xFFFFFFFFu,0x80000000u,0x7FFFFFFFu,31,32,33,63,64,255,256};
+                    const uint32_t v=trial%4==0?edges[rnd()%12]:rnd();
                     CpuBackendAccess::writeReg(target,r,v);
                     original[r]=v;
                     state[r]=(plan.writes&(1u<<r)) && !(plan.inputs&(1u<<r))?0xDEADBEEFu:v;
                 }
                 CpuBackendAccess::branchTo(target,pc,thumb!=0);
                 state[16]=CpuBackendAccess::readCpsr(target);
+                CpuBackendAccess::writeSpsr(target,rnd());
+                state[94]=CpuBackendAccess::readSpsr(target,state[93]);
                 uint32_t code[NativeAluTrace::MAX_WORDS];
                 unsigned words=NativeAluTrace::emit(plan,pc,stride,code);
                 assert(words && words<=NativeAluTrace::reserveWords(plan.count));
@@ -331,6 +343,9 @@ namespace
                 for(unsigned i=0;i<plan.count;++i) cycles+=target.runOpcode();
                 assert(cycles==state[21] && state[25]==plan.count);
                 assert(state[16]==CpuBackendAccess::readCpsr(target));
+                uint32_t actualSpsr=0;
+                bool validSpsr=CpuBackendAccess::readSpsr(target,actualSpsr);
+                assert(state[94]==validSpsr && state[93]==actualSpsr);
                 assert(state[17]==CpuBackendAccess::nextInstructionAddress(target));
                 for(unsigned r=0;r<15;++r)
                 {
@@ -450,7 +465,7 @@ namespace
                 0xE5DF1010u,0xE1DF10B2u,0xE7941062u,0xE7841062u,
                 0xE59F1001u,0xE5D4F000u,0xE1D4F0B0u,0xE1D4F0D0u,0xE1D4F0F0u};
             for (unsigned flags=0;flags<16;++flags)
-                for (unsigned list : {0x10u,0x12u,0x50u,0x52u,0x7FFFu,0xFFFFu,0x8003u,0x8011u})
+                for (unsigned list : {0x10u,0x12u,0x50u,0x52u,0x7FFFu,0xFFFFu,0x8003u,0x8011u,0x7FEFu,0x01EFu,0xFFEFu})
                 {
                     uint32_t op=0xE8040000u | ((flags&1)<<24) | ((flags&2)<<22) |
                         ((flags&4)<<19) | ((flags&8)<<17) | list;
@@ -466,6 +481,18 @@ namespace
                 else if(w==2) core->memory.write<uint16_t>(arm7,a,v);
                 else core->memory.write<uint8_t>(arm7,a,v);
                 return true;
+            };
+            auto readMany=[&](uint32_t a,unsigned n,uint32_t *v) {
+                return ArmWordBatch::read(a,n,v,[&](uint32_t addr) {
+                    return core->memory.getDirectReadPage(arm7,addr);
+                });
+            };
+            auto writeMany=[&](uint32_t a,unsigned n,const uint32_t *v) {
+                struct Entry { uint32_t address,before,after; uint8_t size; } journal[16];
+                uint32_t used=0;
+                return ArmWordBatch::write(a,n,v,journal,used,16,[&](uint32_t addr) {
+                    return core->memory.getDirectWritePage(arm7,addr);
+                });
             };
             for (uint32_t opcode:ops)
                 for(unsigned trial=0;trial<8;++trial)
@@ -490,7 +517,7 @@ namespace
                     unsigned actual=targetCpu.runOpcode();
                     for(unsigned i=0;i<64;++i) read(ram+i*4,4,&expectedMem[i]);
                     resetMem();
-                    unsigned cycles=ArmExtraMem::execute(d,pc,regs,cpsr,nextPc,arm7,read,write);
+                    unsigned cycles=ArmExtraMem::executeBatched(d,pc,regs,cpsr,nextPc,arm7,read,write,readMany,writeMany);
                     bool ok=cycles==actual && cpsr==CpuBackendAccess::readCpsr(targetCpu) &&
                         nextPc==CpuBackendAccess::nextInstructionAddress(targetCpu);
                     for(unsigned i=0;i<15;++i) ok &= regs[i]==CpuBackendAccess::readReg(targetCpu,i);
@@ -498,7 +525,7 @@ namespace
                     if(!ok) std::fprintf(stderr,"extra mem %08X cpu %u trial %u cycles %u/%u pc %08X/%08X\n",op,arm7,trial,cycles,actual,nextPc,CpuBackendAccess::nextInstructionAddress(targetCpu));
                     assert(ok);
                 }
-            for (unsigned op : {0xCC10u,0xCC12u,0xCC50u,0xCC52u,0xC410u,0xC412u,0xC450u,0xC452u})
+            for (unsigned op : {0xCC10u,0xCC12u,0xCC50u,0xCC52u,0xC410u,0xC412u,0xC450u,0xC452u,0xB4FFu,0xB5FFu,0xBCFFu,0xCCFFu,0xC4FFu})
             {
                 Ps2Thumb::Decoded thumb;
                 assert(Ps2Thumb::decode(op,pc,&thumb));
@@ -506,7 +533,7 @@ namespace
                 assert(d.kind==ArmExtraMem::BLOCK);
                 uint32_t regs[16]={}, expectedMem[64], cpsr=0xFFu, nextPc=pc+2;
                 for(unsigned i=0;i<15;++i) regs[i]=rnd();
-                regs[4]=ram+129;
+                regs[4]=ram+129; regs[13]=ram+129;
                 auto resetMem=[&]() {for(unsigned i=0;i<64;++i) write(ram+i*4,4,pc+i*4);};
                 resetMem();
                 write(pc,2,op);
@@ -516,7 +543,7 @@ namespace
                 unsigned actual=targetCpu.runOpcode();
                 for(unsigned i=0;i<64;++i) read(ram+i*4,4,&expectedMem[i]);
                 resetMem();
-                assert(ArmExtraMem::execute(d,pc,regs,cpsr,nextPc,arm7,read,write)==actual);
+                assert(ArmExtraMem::executeBatched(d,pc,regs,cpsr,nextPc,arm7,read,write,readMany,writeMany)==actual);
                 assert(CpuBackendAccess::nextInstructionAddress(targetCpu)==nextPc);
                 for(unsigned i=0;i<15;++i) assert(regs[i]==CpuBackendAccess::readReg(targetCpu,i));
                 for(unsigned i=0;i<64;++i) {uint32_t v;read(ram+i*4,4,&v);assert(v==expectedMem[i]);}

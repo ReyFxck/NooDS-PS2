@@ -3,6 +3,7 @@
 #include <cstring>
 #include <vector>
 
+#include "ps2/arm_word_batch.h"
 #include "../src/ps2/arm_alu.h"
 #include "../src/ps2/arm9_copy_loop.h"
 #include "../src/ps2/arm9_dsp.h"
@@ -167,20 +168,29 @@ int main()
             else
             {
                 unsigned kind=nextRandom()%4, shift=nextRandom()%32;
-                op|=rm|(kind<<5)|(shift<<7);
+                op|=rm|(kind<<5);
+                if(nextRandom()&1) op|=16u|((nextRandom()%registers)<<8);
+                else op|=shift<<7;
             }
-            assert(NativeAluTrace::append(p,op));
+            if ((nextRandom()&15)==0) op=(cond<<28)|0x010F0000u|(rd<<12);
+            else if ((nextRandom()&15)==0) op=(cond<<28)|0x0120F000u|((2u+2u*(nextRandom()%7))<<16)|rm;
+            else if ((nextRandom()&15)==0) op=(cond<<28)|0x014F0000u|(rd<<12);
+            else if ((nextRandom()&15)==0) op=(cond<<28)|0x0160F000u|((1u+nextRandom()%15)<<16)|rm;
+            assert(NativeAluTrace::append(p,op,trial&1));
         }
         for(unsigned mode=0;mode<2;++mode)
         {
-            uint32_t state[26]={}, expected[16], flags=nextRandom();
+            uint32_t state[95]={}, expected[16], flags=nextRandom();
             for(unsigned r=0;r<16;++r) {
-                const uint32_t edge[]={0,1,0xffffffffu,0x7fffffffu,0x80000000u,0x80000001u};
-                state[r]=expected[r]=trial%4==0?edge[nextRandom()%6]:nextRandom();
+                const uint32_t edge[]={0,1,0xffffffffu,0x7fffffffu,0x80000000u,0x80000001u,31,32,33,63,64,255,256};
+                state[r]=expected[r]=trial%4==0?edge[nextRandom()%13]:nextRandom();
                 if(r<15 && (p.writes&(1u<<r)) && !(p.inputs&(1u<<r))) state[r]=0xDEADBEEFu;
             }
             state[16]=flags;
-            for(unsigned j=0;j<count;++j) assert(Ps2ArmAlu::execute(p.encoded[j],expected,&flags));
+            uint32_t saved=nextRandom(); state[93]=saved; state[94]=mode;
+            unsigned cycles=0;
+            for(unsigned j=0;j<count;++j) { unsigned step=NativeAluTrace::referenceStep(p,j,expected,&flags,&saved,mode); assert(step); cycles+=step; }
+            assert(cycles<=NativeAluTrace::maxCycles(p.extraCycles,count));
             uint32_t code[NativeAluTrace::MAX_WORDS];
             unsigned stride=mode?2:4;
             unsigned n=NativeAluTrace::emit(p,0x02000102,stride,code);
@@ -188,7 +198,7 @@ int main()
             executeNativeLeaf(code,n,state);
             assert(!std::memcmp(state,expected,sizeof(expected)));
             assert(state[16]==flags && state[17]==0x02000102+count*stride &&
-                state[21]==count && state[25]==count);
+                state[21]==cycles && state[25]==count && state[93]==saved);
         }
     }
     for (unsigned trial=0;trial<3000;++trial)
@@ -197,7 +207,7 @@ int main()
         for (unsigned tries=0;tries<200 && p.count<16;++tries)
             NativeAluTrace::appendThumb(p,static_cast<uint16_t>(nextRandom()),0x02000000+p.count*2);
         assert(p.count>=2);
-        uint32_t state[26]={},ref[16],flags=nextRandom();
+        uint32_t state[95]={},ref[16],flags=nextRandom();
         for(unsigned i=0;i<16;++i) state[i]=ref[i]=nextRandom();
         state[16]=flags;
         for(unsigned i=0;i<p.count;++i) assert(Ps2ArmAlu::execute(p.encoded[i],ref,&flags));
@@ -209,7 +219,62 @@ int main()
             state[17]==0x02000000+p.count*2 && state[21]==p.count && state[25]==p.count);
     }
     {
+        uint8_t pages[2][4096]={};
+        struct Entry { uint32_t address,before,after; uint8_t size; } journal[16];
+        auto lookup=[&](uint32_t a)->uint8_t* {
+            return a<8192u?pages[a>>12]:nullptr;
+        };
+        uint32_t in[16], out[16], used=0;
+        for(unsigned i=0;i<16;++i) in[i]=nextRandom();
+        assert(ArmWordBatch::write(4080,16,in,journal,used,16,lookup));
+        assert(used==16 && ArmWordBatch::read(4080,16,out,lookup));
+        assert(!std::memcmp(in,out,sizeof(in)));
+        for(unsigned i=0;i<16;++i)
+        {
+            assert(journal[i].address==4080+i*4 && journal[i].before==0 &&
+                journal[i].after==in[i] && journal[i].size==4);
+        }
+        // Missing second page and full journal must not mutate anything.
+        used=0;
+        assert(!ArmWordBatch::write(8188,2,in,journal,used,16,lookup) && !used);
+        assert(!ArmWordBatch::write(4080,16,in,journal,used,15,lookup) && !used);
+        assert(!ArmWordBatch::write(4081,2,in,journal,used,16,lookup) && !used);
+        assert(ArmWordBatch::read(4080,16,out,lookup) && !std::memcmp(in,out,sizeof(in)));
+        assert(!ArmWordBatch::read(8188,2,out,lookup));
+        for(unsigned off: {0u,4u,4032u,4084u,4092u,4096u})
+        for(unsigned n=1;n<=16;++n)
+        {
+            used=0;
+            assert(ArmWordBatch::write(off,n,in,journal,used,16,lookup));
+            assert(ArmWordBatch::read(off,n,out,lookup));
+            assert(!std::memcmp(in,out,n*4));
+            for(unsigned i=n;i>0;--i)
+                std::memcpy(lookup(journal[i-1].address)+(journal[i-1].address&4095),&journal[i-1].before,4);
+        }
+    }
+    for(unsigned type=0;type<4;++type)
+    for(unsigned amount: {0u,1u,31u,32u,33u,63u,64u,255u,256u,0xFFFFFFFFu})
+    for(unsigned pred: {0u,1u,14u})
+    for(unsigned carry=0;carry<2;++carry)
+    {
         NativeAluTrace::Plan p;
+        uint32_t op=(pred<<28)|0x01B00211u|(type<<5); // MOVS r0,r1,Rs=r2
+        assert(NativeAluTrace::append(p,op));
+        assert(NativeAluTrace::append(p,0xE10F3000u));
+        uint32_t state[95]={},ref[16]={},flags=0x1Fu|(carry<<29);
+        state[1]=ref[1]=0x80000003u; state[2]=ref[2]=amount; state[16]=flags;
+        unsigned cycles=0;
+        for(unsigned i=0;i<p.count;++i) cycles+=NativeAluTrace::referenceStep(p,i,ref,&flags);
+        uint32_t code[NativeAluTrace::MAX_WORDS];
+        unsigned n=NativeAluTrace::emit(p,0x2000000,4,code);
+        executeNativeLeaf(code,n,state);
+        assert(!std::memcmp(state,ref,sizeof(ref)) && state[16]==flags && state[21]==cycles);
+        assert(NativeAluTrace::fitPrefix(p.extraCycles,2,3)==1);
+    }
+    {
+        NativeAluTrace::Plan p;
+        assert(!NativeAluTrace::append(p,0xE129F000)); // CPSR control field
+        assert(!NativeAluTrace::append(p,0xEE070F90)); // WFI
         assert(!NativeAluTrace::append(p,0xE1A0F001)); // PC writes stay excluded
         NativeAluTrace::Plan flags;
         assert(NativeAluTrace::append(flags,0xE2900001));

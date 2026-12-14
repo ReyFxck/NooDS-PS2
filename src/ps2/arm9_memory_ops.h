@@ -51,9 +51,10 @@ inline Decoded decode(uint32_t op, bool arm7 = false)
     return d;
 }
 
-inline unsigned execute(const Decoded &d, uint32_t *r, uint32_t cpsr,
+template<class ReadMany,class WriteMany>
+inline unsigned executeBatched(const Decoded &d, uint32_t *r, uint32_t cpsr,
     void *ctx, Ps2ArmAlu::ReadWord rw, Ps2ArmAlu::WriteWord ww,
-    Ps2ArmAlu::ReadByte rb, Ps2ArmAlu::WriteByte wb, bool arm7 = false)
+    Ps2ArmAlu::ReadByte rb, Ps2ArmAlu::WriteByte wb, bool arm7,ReadMany readMany,WriteMany writeMany)
 {
     if (d.kind == NONE || (arm7 && d.kind != SWP && d.kind != SWPB)) return 0;
     if (!Ps2ArmAlu::conditionPassed(d.condition, cpsr)) return 1;
@@ -77,14 +78,28 @@ inline unsigned execute(const Decoded &d, uint32_t *r, uint32_t cpsr,
         uint32_t address = d.pre ? adjusted : base;
         if (d.kind == LDRD)
         {
-            uint32_t low, high;
-            if (!rw(ctx,address,&low) || !rw(ctx,address+4,&high)) return 0;
-            r[d.rd] = low; r[d.rd+1] = high;
+            uint32_t values[2];
+            if (!readMany(address,2,values)) return 0;
+            r[d.rd] = values[0]; r[d.rd+1] = values[1];
         }
-        else if (!ww(ctx,address,r[d.rd]) || !ww(ctx,address+4,r[d.rd+1])) return 0;
+        else { const uint32_t values[]={r[d.rd],r[d.rd+1]};
+            if (!writeMany(address,2,values)) return 0; }
         if (d.writeBack) r[d.rn] = adjusted;
     }
     return arm7 ? 4 : 2;
+}
+inline unsigned execute(const Decoded &d,uint32_t *r,uint32_t cpsr,void *ctx,
+    Ps2ArmAlu::ReadWord rw,Ps2ArmAlu::WriteWord ww,Ps2ArmAlu::ReadByte rb,
+    Ps2ArmAlu::WriteByte wb,bool arm7=false)
+{
+    return executeBatched(d,r,cpsr,ctx,rw,ww,rb,wb,arm7,
+        [&](uint32_t a,unsigned n,uint32_t *v) {
+            for(unsigned i=0;i<n;++i) if(!rw(ctx,a+i*4,&v[i])) return false;
+            return true;
+        }, [&](uint32_t a,unsigned n,const uint32_t *v) {
+            for(unsigned i=0;i<n;++i) if(!ww(ctx,a+i*4,v[i])) return false;
+            return true;
+        });
 }
 }
 #endif

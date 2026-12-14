@@ -23,6 +23,10 @@ static void executeNativeLeaf(const uint32_t *code, unsigned words, uint32_t *st
                     case 0: r[rd]=word(static_cast<uint32_t>(r[rt])<<sh);break;
                     case 2: r[rd]=word(static_cast<uint32_t>(r[rt])>>sh);break;
                     case 3: r[rd]=word(static_cast<int32_t>(r[rt])>>sh);break;
+                    case 4: r[rd]=word(static_cast<uint32_t>(r[rt])<<(r[rs]&31));break;
+                    case 6: r[rd]=word(static_cast<uint32_t>(r[rt])>>(r[rs]&31));break;
+                    case 7: r[rd]=word(static_cast<int32_t>(r[rt])>>(r[rs]&31));break;
+                    case 0x0B: if (r[rt]) r[rd]=r[rs];break;
                     case 8: assert(i+2==words && rs==31);break;
                     case 0x21:r[rd]=word(r[rs]+r[rt]);break;
                     case 0x23:r[rd]=word(r[rs]-r[rt]);break;
@@ -43,8 +47,8 @@ static void executeNativeLeaf(const uint32_t *code, unsigned words, uint32_t *st
             case 13:r[rt]=r[rs]|imm;break;
             case 14:r[rt]=r[rs]^imm;break;
             case 15:r[rt]=word(static_cast<uint32_t>(imm)<<16);break;
-            case 0x23:assert(rs==4 && si>=0 && si<=100 && !(si&3));r[rt]=word(state[si/4]);break;
-            case 0x2B:assert(rs==4 && si>=0 && si<=100 && !(si&3));state[si/4]=r[rt];break;
+            case 0x23:assert(rs==4 && si>=0 && (si<=100 || si==372 || si==376) && !(si&3));r[rt]=word(state[si/4]);break;
+            case 0x2B:assert(rs==4 && si>=0 && (si<=100 || si==372 || si==376) && !(si&3));state[si/4]=r[rt];break;
             default:assert(false);
         }
         r[0]=0;
