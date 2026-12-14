@@ -41,6 +41,27 @@ inline Decoded decode(const uint32_t *ops, unsigned count, uint32_t pc)
     return d;
 }
 
+// Fast decode of the common LDRH immediate / ANDS register / BNE
+// shape. No PC-relative access, shifting, writeback or mutable inputs.
+inline Decoded decodeSimpleAnd(uint32_t load, uint32_t alu, uint32_t branch)
+{
+    Decoded d;
+    if ((load & 0xFF7000F0u) != 0xE15000B0u ||
+        (alu & 0xFFF00FF0u) != 0xE0100000u || branch != 0x1AFFFFFCu)
+        return d;
+    d.base = (load >> 16) & 15;
+    d.result = (load >> 12) & 15;
+    const unsigned rm = alu & 15;
+    if (d.base == 15 || d.result == 15 || rm == 15 ||
+        d.base == d.result || rm == d.result ||
+        ((alu >> 16) & 15) != d.result || ((alu >> 12) & 15) != d.result)
+        return {};
+    d.valid = true; d.opcode = alu; d.condition = 1;
+    d.offset = ((load >> 4) & 0xF0u) | (load & 15u);
+    d.add = (load & 0x00800000u) != 0;
+    return d;
+}
+
 template<typename Read>
 unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     uint32_t pc, uint32_t &nextPc, uint32_t &cycles, uint32_t budget, Read read)
@@ -50,7 +71,16 @@ unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     uint16_t half;
     if (!read(address & ~1u, &half)) return 0;
     r[d.result] = half;
-    Ps2ArmAlu::execute(d.opcode, r, &cpsr);
+    if ((d.opcode & 0xFFF00FF0u) == 0xE0100000u)
+    {
+        // Unshifted ANDS retains C/V and only replaces N/Z.
+        const uint32_t result = half & r[d.opcode & 15u];
+        r[d.result] = result;
+        cpsr = (cpsr & 0x3FFFFFFFu) | (result & 0x80000000u) |
+            (!result ? 0x40000000u : 0u);
+    }
+    else
+        Ps2ArmAlu::execute(d.opcode, r, &cpsr);
     const bool taken = Ps2ArmAlu::conditionPassed(d.condition, cpsr);
     // LDRH and ANDS take one cycle each; BNE takes three when taken,
     // one otherwise. All inputs are invariant within this scheduler slot.

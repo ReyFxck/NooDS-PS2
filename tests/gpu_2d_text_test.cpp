@@ -127,6 +127,46 @@ int main()
         for (int j = 0; j < 128; j++)
             put16(oam + j * 8, 0x0200); // disabled
 
+        // Two opaque backgrounds with alpha blending exercise the
+        // direct lower-slot write, including transparent and flipped rows.
+        for (unsigned depth : {4u, 8u})
+        for (unsigned fine : {0u, 3u})
+        for (unsigned flip : {0u, 0x400u})
+        for (bool mixed : {false, true})
+        {
+            gpu.writeDispCnt(~0u, 0x10300u);
+            gpu.writeBldCnt(0xFFFF, 0x0241u); // BG0 over BG1, alpha
+            gpu.writeBldAlpha(0xFFFF, 0x0808u);
+            gpu.writeMasterBright(0xFFFF, 0);
+            gpu.writeBgCnt(0, 0xFFFF, (24u << 8) | (depth == 8 ? 0x80u : 0u));
+            gpu.writeBgCnt(1, 0xFFFF, (25u << 8) | 4u | 1u | (depth == 8 ? 0x80u : 0u));
+            for (unsigned bg = 0; bg < 2; ++bg)
+            {
+                gpu.writeBgHOfs(bg, 0xFFFF, fine);
+                gpu.writeBgVOfs(bg, 0xFFFF, 0);
+                for (unsigned x = 0; x < 32; ++x)
+                    core->memory.write<uint16_t>(0, bgBase + (24u + bg) * 0x800u + x * 2, flip);
+                uint32_t row = depth == 8
+                    ? (bg == 0 ? 0x01010101u : (mixed ? 0x00020002u : 0x02020202u))
+                    : (bg == 0 ? 0x11111111u : (mixed ? 0x02020202u : 0x22222222u));
+                core->memory.write<uint32_t>(0, bgBase + bg * 0x4000u, row);
+                core->memory.write<uint32_t>(0, bgBase + bg * 0x4000u + 4u, row);
+            }
+            put16(palette + 2, 0x001Fu);
+            put16(palette + 4, 0x7C00u);
+            uint32_t ref[256], raw[256];
+            gpu.setReferenceTextRenderer(true);
+            gpu.drawScanline(0);
+            std::copy(gpu.getFramebuffer(), gpu.getFramebuffer()+256, ref);
+            std::copy(gpu.getRawLine(), gpu.getRawLine()+256, raw);
+            gpu.setReferenceTextRenderer(false);
+            gpu.drawScanline(0);
+            assert(!std::memcmp(ref, gpu.getFramebuffer(), sizeof(ref)));
+            assert(!std::memcmp(raw, gpu.getRawLine(), sizeof(raw)));
+            if (!mixed)
+                for (auto pixel : ref) assert((pixel & 0x3FFFFu) == (31u | (31u << 12)));
+        }
+
         if (engine == 1)
         {
             // Blank engine B still renders the live palette backdrop and

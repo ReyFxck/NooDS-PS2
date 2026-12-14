@@ -2076,6 +2076,8 @@ int main(int argc, char **argv)
         clock_t profLastReportTicks = 0;
         clock_t profMaxReportTicks = 0;
         int profFrames = 0;
+        uint64_t sessionRomPolls = 0, sessionRomPollGuest = 0;
+        uint64_t sessionDirectPolls = 0, sessionDirectPollGuest = 0;
         uint32_t profLastRomHits = core->cartridgeNds.getRomCacheHits();
         uint32_t profLastRomMisses = core->cartridgeNds.getRomCacheMisses();
         uint64_t profLastRomReadBytes = core->cartridgeNds.getRomCacheReadBytes();
@@ -2499,6 +2501,10 @@ int main(int argc, char **argv)
                 InterpreterHotPc summaryHot[1] = {};
                 collectTopHotPc(arm9Profile, summaryHot, 1);
                 const R5900DynarecProfile &jitProfile = dynarec.getProfile();
+                sessionRomPolls += jitProfile.activeRomPolls;
+                sessionRomPollGuest += jitProfile.activeRomPollGuest;
+                sessionDirectPolls += jitProfile.activeDirectPolls;
+                sessionDirectPollGuest += jitProfile.activeDirectPollGuest;
                 double arm7JitCoverage = 0.0;
                 double arm7JitGuestPerExec = 0.0;
                 uint64_t arm7JitGuest = 0;
@@ -2645,6 +2651,9 @@ int main(int argc, char **argv)
                         (unsigned long)windowHits, (unsigned long)windowMisses,
                         (unsigned long)windowSeeks, (unsigned long long)windowReadBytes,
                         ticksToMs(romIo.maxReadTicks), (unsigned long long)romIo.shortReads);
+                    appendReport("ARM9 session romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu\n",
+                        (unsigned long long)sessionRomPolls, (unsigned long long)sessionRomPollGuest,
+                        (unsigned long long)sessionDirectPolls, (unsigned long long)sessionDirectPollGuest);
                     // Guest stdout is often absent on ARMSX2. Persist
                     // sampled phase estimates (ms/frame) and hot interpreted
                     // instructions so a slow scene can be attributed.
@@ -2672,6 +2681,22 @@ int main(int argc, char **argv)
                             (unsigned long long)g.objOrderInvalidations,
                             (unsigned long long)g.objOrderAvoidedRebuilds,
                             (unsigned long long)g.uniformBackdropLines);
+#if NOODS_PROFILE_LEVEL >= 2
+                        const auto &t = g.textDetail;
+                        const auto &c = g.composeDetail;
+                        appendReport("GPU2D_%c textSamples=%llu mode4=%llu mode8=%llu tiles=%llu culled=%llu directLower=%llu transparent=%llu writes=%llu rejected=%llu indexFallback=%llu\n",
+                            engine ? 'B' : 'A', (unsigned long long)g.textDetailSamples,
+                            (unsigned long long)t.mode4, (unsigned long long)t.mode8,
+                            (unsigned long long)t.tiles, (unsigned long long)t.culledTiles,
+                            (unsigned long long)t.directLowerTiles, (unsigned long long)t.transparent,
+                            (unsigned long long)t.writes, (unsigned long long)t.rejected,
+                            (unsigned long long)t.indexFallbackReads);
+                        appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu\n",
+                            engine ? 'B' : 'A', (unsigned long long)g.composeDetailSamples,
+                            (unsigned long long)c.inactiveBlendCalls, (unsigned long long)c.alphaBlend, (unsigned long long)c.special3DAlpha,
+                            (unsigned long long)c.brightUp, (unsigned long long)c.brightDown,
+                            (unsigned long long)c.windowRejects);
+#endif
                     }
 #if NOODS_PROFILE_LEVEL >= 2
                     for (unsigned cpu = 0; cpu < 2; ++cpu)
@@ -2721,7 +2746,7 @@ int main(int argc, char **argv)
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu selectiveRetired=%llu\n"
-                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu\n"
+                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
@@ -2762,7 +2787,8 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeSelectiveRetired, name,
                             (unsigned long long)j.activeCounterLoops,(unsigned long long)j.activeCounterGuest,
                             (unsigned long long)j.activePollLoops,(unsigned long long)j.activePollGuest,
-                            (unsigned long long)j.activeRomPolls,(unsigned long long)j.activeRomPollGuest,name,
+                            (unsigned long long)j.activeRomPolls,(unsigned long long)j.activeRomPollGuest,
+                            (unsigned long long)j.activeDirectPolls,(unsigned long long)j.activeDirectPollGuest,name,
                             ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
                             (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed,
                             (unsigned long long)j.activeMetadataColdEvictions,

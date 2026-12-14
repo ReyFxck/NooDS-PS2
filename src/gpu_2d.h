@@ -76,6 +76,7 @@ struct Gpu2DTextDetailCounters
     uint64_t windowed = 0;
     uint64_t tiles = 0;
     uint64_t culledTiles = 0;
+    uint64_t directLowerTiles = 0;
     uint64_t hFlipTiles = 0;
     uint64_t vFlipTiles = 0;
     uint64_t tilePageHits = 0;
@@ -119,6 +120,7 @@ struct Gpu2DComposeDetailCounters
 {
     uint64_t calls = 0;
     uint64_t noBlendCalls = 0;
+    uint64_t inactiveBlendCalls = 0;
     uint64_t blendedCalls = 0;
     uint64_t windowedCalls = 0;
     uint64_t pixels = 0;

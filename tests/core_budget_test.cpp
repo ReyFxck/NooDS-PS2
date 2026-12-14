@@ -374,8 +374,17 @@ namespace
         const uint32_t pollOps[] = {0xE1D123B6u,
             alu,
             0x0AFFFFFCu | (condition << 28)};
-        const auto poll = Arm9PollLoop::decode(pollOps, 3, pc);
-        assert(poll.valid);
+        const auto standard = Arm9PollLoop::decode(pollOps, 3, pc);
+        assert(standard.valid);
+        const auto quick = Arm9PollLoop::decodeSimpleAnd(pollOps[0], pollOps[1], pollOps[2]);
+        assert(quick.valid == (alu == 0xE0122000u && condition == 1));
+        if (quick.valid)
+        {
+            assert(quick.base == standard.base && quick.result == standard.result &&
+                quick.offset == standard.offset && quick.add == standard.add &&
+                quick.opcode == standard.opcode && quick.condition == standard.condition);
+        }
+        const auto poll = quick.valid ? quick : standard;
         for (unsigned trial = 0; trial < 240; ++trial)
         {
             uint32_t regs[16] = {};
