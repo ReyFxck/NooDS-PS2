@@ -2711,13 +2711,24 @@ void Gpu2D::drawObjects(int line, bool window)
 #else
     const bool orderedCoverage = false;
 #endif
+    // The rectangular/effectively uniform window already excludes every
+    // normal OBJ. Avoid even looking at the OAM snapshot/buckets, while
+    // leaving true OBJ-window sprites to the normal pass.
+    if (orderedCoverage && !window && windowMaskReady && !(windowAnyMask & BIT(4)))
+    {
+#if defined(NOODS_PROFILE) && defined(NOODS_PS2)
+        if (profileEnabled) runProfile.objMaskSkipLines++;
+#endif
+        return;
+    }
     Gpu2DObjCoverage coverage;
+    bool coverageWindowReady = false;
     auto putObjPixel = [&](int x, uint32_t pixel, int8_t priority)
     {
         GPU2D_DETAIL_INC(objDetail, pixelWrites, 1);
         if (orderedCoverage && (noWindows || windowMaskReady))
         {
-            if (!noWindows && !(windowAllMask & BIT(4)) &&
+            if (!coverageWindowReady && !noWindows && !(windowAllMask & BIT(4)) &&
                 !(windowMask[x] & BIT(4))) return;
             if (!coverage.claim(x)) return;
             layers[0][x]=pixel;
@@ -2748,7 +2759,7 @@ void Gpu2D::drawObjects(int line, bool window)
         return !orderedCoverage || type == 2 ||
             (!noWindows && !windowMaskReady) ||
             (coverage.canClaim(px) &&
-                (noWindows || (windowAllMask & BIT(4)) ||
+                (coverageWindowReady || noWindows || (windowAllMask & BIT(4)) ||
                     (windowMask[px] & BIT(4))));
     };
     Gpu2DDirectPageCache objectPageCache;
@@ -2972,6 +2983,22 @@ void Gpu2D::drawObjects(int line, bool window)
         {
             GPU2D_DETAIL_INC(objDetail, culledSprites, orderedCount - order);
             break;
+        }
+
+        // When many normal sprites compete on a partially masked line,
+        // make window visibility part of their shared coverage bitmap.
+        // This rejects fully masked spans before VRAM/affine work and
+        // eliminates per-texel window checks. Wait until OBJ-window has
+        // finished, because it may change the mask.
+        if (orderedCoverage && order == static_cast<int>(windowCount) &&
+            normalCount >= 16 && windowMaskReady &&
+            (windowAnyMask & BIT(4)) && !(windowAllMask & BIT(4)))
+        {
+            coverage.restrictWindow(windowMask);
+            coverageWindowReady = true;
+#if defined(NOODS_PROFILE) && defined(NOODS_PS2)
+            if (profileEnabled) runProfile.objWindowCoverageLines++;
+#endif
         }
 
         const int i = (order < windowCount)

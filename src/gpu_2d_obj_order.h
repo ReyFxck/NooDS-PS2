@@ -32,6 +32,24 @@ public:
         word&=~bit;
         return true;
     }
+    // Build the allowed OBJ bits once from the resolved window. Four
+    // byte lanes compress into one nibble using a 32-bit multiply; bits
+    // outside WIN's OBJ enable (bit 4) cannot affect the result.
+    static inline uint32_t windowNibble(uint32_t masks)
+    {
+        return ((masks & 0x10101010u) * 0x01020408u) >> 28;
+    }
+    inline void restrictWindow(const uint8_t *masks)
+    {
+        for (unsigned w=0;w<8;++w)
+        {
+            uint32_t allowed=0;
+            for (unsigned g=0;g<8;++g)
+                allowed |= windowNibble(gpu2dLoad32(masks,w*32+g*4)) << (g*4);
+            // This also preserves any pixels already claimed.
+            available[w] &= allowed;
+        }
+    }
     inline bool hasSpace(int left,int right) const
     {
         left=std::max(0,left);

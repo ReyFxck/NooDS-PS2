@@ -269,6 +269,55 @@ int main()
                 for (auto pixel : ref) assert((pixel & 0x3FFFFu) == (31u | (31u << 12)));
         }
 
+        // Dense normal OBJ, a fully hidden line, partial rectangular
+        // windows and an actual OBJ-window completed before coverage
+        // preparation. Also edit OAM while the early mask skip is active.
+        for (unsigned j=0;j<32;j+=4)
+            core->memory.write<uint32_t>(0,objBase+j,0x11111111u);
+        put16(palette,0);
+        put16(palette+0x202,0x03E0u);
+        for (unsigned i=0;i<20;++i)
+        {
+            put16(oam+i*8,0);
+            put16(oam+i*8+2,i*8);
+            put16(oam+i*8+4,0);
+        }
+        put16(oam+20*8,0x0800u); // true OBJ-window
+        put16(oam+20*8+2,32);
+        put16(oam+20*8+4,0);
+        gpu.writeBldCnt(0xFFFF,0);
+        gpu.writeMasterBright(0xFFFF,0);
+        gpu.writeMosaic(0xFFFF,0);
+        gpu.writeWinH(0,0xFFFF,0x2040);
+        gpu.writeWinV(0,0xFFFF,0x00C0);
+        for (unsigned mode=0;mode<4;++mode)
+        {
+            gpu.writeDispCnt(~0u,0x11010u|(mode==2?0x8000u:(mode<2?0x2000u:0u)));
+            gpu.writeWinIn(0xFFFF,mode==1?0x10u:0u);
+            gpu.writeWinOut(0xFFFF,mode==2?0x1000u:0u);
+            if(mode==1) put16(oam+19*8+2,40); // edits after skipped line
+            uint32_t expected[256],raw[256];
+            std::fill(gpu.getFramebuffer(),gpu.getFramebuffer()+256,0);
+            gpu.setReferenceTextRenderer(true);
+            gpu.drawScanline(0);
+            std::copy(gpu.getFramebuffer(),gpu.getFramebuffer()+256,expected);
+            std::copy(gpu.getRawLine(),gpu.getRawLine()+256,raw);
+            std::fill(gpu.getFramebuffer(),gpu.getFramebuffer()+256,0);
+            gpu.setReferenceTextRenderer(false);
+            gpu.resetProfile();
+            gpu.setProfileEnabled(true);
+            gpu.drawScanline(0);
+            assert(!std::memcmp(expected,gpu.getFramebuffer(),sizeof(expected)));
+            assert(!std::memcmp(raw,gpu.getRawLine(),sizeof(raw)));
+            const auto &p=gpu.getProfile();
+            assert(p.objMaskSkipLines==unsigned(mode==0));
+            assert(p.objWindowCoverageLines==unsigned(mode==1||mode==2));
+            if(mode==0) assert(p.objOrderHits==0);
+            gpu.setProfileEnabled(false);
+            ++cases;
+        }
+        for(unsigned i=0;i<128;++i) put16(oam+i*8,0x0200u);
+
         // Blank displays still read the live palette backdrop and apply
         // brightness. For engine A, verify the pre-brightness capture line
         // even when the LCD is disabled.

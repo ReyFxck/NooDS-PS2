@@ -67,6 +67,37 @@ int main()
             assert(coverage.claim(x)==free[x]);
         assert(!coverage.hasSpace(-100,400));
     }
+    // Check all 16 enable-bit patterns with unpredictable adjacent flags;
+    // compare packed coverage, claims and clipped spans to scalar state.
+    for (unsigned pattern=0;pattern<16;++pattern)
+    for (unsigned trial=0;trial<256;++trial)
+    {
+        uint32_t raw=rng()&~0x10101010u;
+        for (unsigned j=0;j<4;++j)
+            if (pattern&(1u<<j)) raw|=0x10u<<(8*j);
+        assert(Gpu2DObjCoverage::windowNibble(raw)==pattern);
+    }
+    for(unsigned trial=0;trial<64;++trial)
+    {
+        uint8_t mask[258]; // intentionally unaligned input
+        Gpu2DObjCoverage coverage;
+        bool free[256];
+        for(unsigned x=0;x<256;++x)
+        {
+            mask[x+1]=rng();
+            free[x]=bool(mask[x+1]&16u);
+            if((rng()&7u)==0) {coverage.claim(x);free[x]=false;}
+        }
+        coverage.restrictWindow(mask+1);
+        for(int l=-3;l<=257;++l)
+        for(int r=l;r<=257;r+=3)
+        {
+            bool any=false;
+            for(int x=std::max(0,l);x<std::min(256,r);++x) any|=free[x];
+            assert(coverage.hasSpace(l,r)==any);
+        }
+        for(unsigned x=0;x<256;++x) assert(coverage.claim(x)==free[x]);
+    }
     const int heights[4][4] = {{8,16,32,64},{8,8,16,32},{16,32,32,64},{0,0,0,0}};
     // Compare every cached list against a direct per-scanline scan, including
     // OAM y wrapping, affine double size, mosaic, and disabled/win sprites.

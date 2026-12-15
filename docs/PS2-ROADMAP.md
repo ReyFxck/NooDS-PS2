@@ -506,3 +506,26 @@ equivalente aos testes anteriores.
 Nenhum clock, sincronismo, limite de cache JIT, frameskip ou algoritmo
 3D/VU alterado. Reofertas e agrupamento têm custo de classificação;
 o ganho líquido no EE/ARMSX2 ainda não foi medido.
+
+### Lote — cobertura de OBJ em janelas
+
+- **46, 48–49:** se a janela está resolvida, nenhum OBJ normal está
+  visível e não existe OBJ-window efetiva, retornar antes do snapshot,
+  cache de buckets, classificação e leituras de VRAM. A lista permanece
+  válida ou será revalidada quando a visibilidade retornar.
+- Em linhas densas (16 ou mais sprites normais) com máscara parcial,
+  combinar a máscara da janela com os 256 bits de cobertura OBJ.
+  Compressão exata de quatro bytes de máscara para quatro bits usando
+  multiplicação de 32 bits; mantém claims prévios. Spans ocultos podem
+  ser rejeitados mais cedo e o caminho de texels não repete a leitura
+  da máscara. Não antecipar a preparação antes de concluir OBJ-window;
+  linhas esparsas, GBA e renderizador de referência mantêm seu caminho.
+- **85–92, 93–96:** contadores objMaskSkipLines e
+  objWindowCoverageLines, comparador atualizado. Testes de todos os
+  nibbles, claims e recortes contra bitmap escalar, mais renderização
+  densa nas duas engines com janela inteira, parcial e OBJ-window
+  real, incluindo edição de OAM após uma linha ocultada.
+
+A escolha do limiar 16 é conservadora e experimental; os novos
+contadores precisam de medição em hardware para ajustar o custo
+de preparar a cobertura. Sem mudanças no clock, resolução ou 3D.

@@ -33,7 +33,8 @@ METRICS = (
     for engine in ("a", "b")
     for metric in ("textMs", "objMs", "composeMs", "brightnessMs",
                    "objCacheRebuilds", "objCachePatches", "objPatchOps",
-                   "rectWindowLines", "topOnlyBrightLines", "inactiveBlend",
+                   "rectWindowLines", "objMaskSkipLines", "objWindowCoverageLines",
+                   "topOnlyBrightLines", "inactiveBlend",
                    "alpha5", "alphaPairHits", "uniformActionGroups", "uniformColorGroups")
 )
 

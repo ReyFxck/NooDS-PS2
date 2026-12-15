@@ -44,7 +44,7 @@ class ProfileComparison(unittest.TestCase):
                 "revision=a\nprofile=2 frame=60 fps=5\n"
                 f"GPU3D polygonCalls={polygons}\n"
                 f"GPU2D_A clearMs=0.2 objMs={quota} composeMs=3\n"
-                "GPU2D_A objCacheRebuilds=1 objCachePatches=20 rectWindowLines=99\n"
+                "GPU2D_A objCacheRebuilds=1 objCachePatches=20 rectWindowLines=99 objMaskSkipLines=33 objWindowCoverageLines=10\n"
                 "GPU2D_B objCacheRebuilds=7 objCachePatches=2 rectWindowLines=8\n"
                 "GPU2D_A composeSamples=20 topOnlyBrightLines=15 uniformActionGroups=95 uniformColorGroups=42\n"
                 "shortBudget ARM9=13 ARM7=7\n"
@@ -69,6 +69,8 @@ class ProfileComparison(unittest.TestCase):
         self.assertEqual(new[(2,60)]["gpu2d_b.rectWindowLines"], "8")
         self.assertEqual(new[(2,60)]["gpu2d_a.topOnlyBrightLines"], "15")
         self.assertEqual(new[(2,60)]["gpu2d_a.uniformColorGroups"], "42")
+        self.assertEqual(new[(2,60)]["gpu2d_a.objMaskSkipLines"], "33")
+        self.assertEqual(new[(2,60)]["gpu2d_a.objWindowCoverageLines"], "10")
         self.assertEqual(new[(2,60)]["arm9.shortBudgetReoffers"], "13")
         self.assertEqual(new[(2,60)]["arm7.shortBudgetReoffers"], "7")
         out = io.StringIO()

@@ -2828,7 +2828,7 @@ int main(int argc, char **argv)
                             phaseMs(GPU2D_PROFILE_BRIGHTNESS),
                             (unsigned long)core->gpu2D[engine].readDispCnt(),
                             (unsigned)core->gpu2D[engine].readBldCnt());
-                        appendReport("GPU2D_%c objCacheLines=%llu objCacheRebuilds=%llu objCacheAvoided=%llu objCachePatches=%llu objPatchOps=%llu backdropFastLines=%llu affineHiddenLines=%llu rectWindowLines=%llu\n",
+                        appendReport("GPU2D_%c objCacheLines=%llu objCacheRebuilds=%llu objCacheAvoided=%llu objCachePatches=%llu objPatchOps=%llu backdropFastLines=%llu affineHiddenLines=%llu rectWindowLines=%llu objMaskSkipLines=%llu objWindowCoverageLines=%llu\n",
                             engine ? 'B' : 'A',
                             (unsigned long long)g.objOrderHits,
                             (unsigned long long)g.objOrderInvalidations,
@@ -2837,7 +2837,8 @@ int main(int argc, char **argv)
                             (unsigned long long)g.objOrderPatchOperations,
                             (unsigned long long)g.uniformBackdropLines,
                             (unsigned long long)g.affineHiddenLines,
-                            (unsigned long long)g.rectWindowLines);
+                            (unsigned long long)g.rectWindowLines,
+                            (unsigned long long)g.objMaskSkipLines, (unsigned long long)g.objWindowCoverageLines);
 #if NOODS_PROFILE_LEVEL >= 2
                         const auto &t = g.textDetail;
                         const auto &c = g.composeDetail;

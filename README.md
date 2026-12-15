@@ -571,3 +571,14 @@ um único resultado. Grupos mistos continuam escalares; as caches de tile
 privilegiam o último acesso e permitem flip de linhas uniformes.
 `uniformActionGroups` e `uniformColorGroups` são contadores amostrados
 no nível 2. Ganhos reais devem ser verificados no próximo perfil.
+
+### Cobertura OBJ e janelas
+
+Linhas em que a janela já desabilita todos os OBJ normais dispensam
+a consulta às listas de OAM, desde que não exista OBJ-window efetiva.
+Em linhas parcialmente mascaradas com pelo menos 16 sprites normais,
+o bitmap de cobertura inclui a visibilidade da janela antes da fase
+normal de desenho. Assim, spans inteiramente ocultos são rejeitados
+antes de ler VRAM ou calcular coordenadas affine. A máscara de
+OBJ-window é concluída antes desse passo. `objMaskSkipLines` e
+`objWindowCoverageLines` permitem medir o uso das duas otimizações.

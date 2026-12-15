@@ -160,6 +160,7 @@ struct Gpu2DRunProfile
     uint64_t objOrderAvoidedRebuilds = 0;
     uint64_t objOrderPatches = 0;
     uint64_t objOrderPatchOperations = 0;
+    uint64_t objMaskSkipLines = 0, objWindowCoverageLines = 0;
     uint64_t uniformBackdropLines = 0;
 #endif
 #if NOODS_PROFILE_LEVEL >= 2
