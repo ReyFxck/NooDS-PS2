@@ -554,6 +554,11 @@ Procedimento persistente: [PS2-PCSX2-LAB.md](PS2-PCSX2-LAB.md).
   aceita ELFs históricos, sem mudar o core nem ativar LAB_V1.
 - [x] Smoke test nativo frame 60 em RELEASE, PROFILE L1 e L2:
   ambos os hashes e ciclos DS idênticos na revisão 3fe889b.
+- [x] Corrigido o boot sem Instant VU1: envio por DMA VIF1, espera
+  de DMA e MARK, autoteste VU1 aprovado e ELF normal apresentando DS.
+  Original e candidato compilados no mesmo toolchain reproduziram a
+  falha e confirmaram a correção, respectivamente.
+- [x] Preset sem Instant VU1 por padrão; `--instant-vu1` reservado
+  às builds históricas. `--require-vu1` valida autoteste e fallback.
 - [ ] Validar janelas de gameplay/menus e comparar contra o console
-  físico. Não interpretar tempos da VU1 como timing real enquanto
-  Instant VU1 for necessário.
+  físico. Tempos emulados não equivalem ao timing do PS2 físico.

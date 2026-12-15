@@ -214,8 +214,9 @@ Deixe os arquivos no mesmo diretório concedido ao NetherSX2 e mantenha **Enable
 O [manual persistente](docs/PS2-PCSX2-LAB.md) guarda o preset e o comando
 de execução **nativa**, sem `--lab`, das três variantes do CI. O launcher
 lê os logs/profiler existentes e testa builds históricas sem alteração
-do core. PCSX2 2.8.2 foi iniciado em Xvfb; Instant VU1 é a única exceção
-de compatibilidade no preset (EE nominal e cycle skip zero).
+do core. PCSX2 2.8.2 foi iniciado em Xvfb; após a correção do envio por
+DMA VIF1, Instant VU1 fica desligado por padrão (EE nominal e cycle skip
+zero). Use `--instant-vu1` apenas com ELFs antigos que exigem essa opção.
 Os dumps pessoais ficam fora do repositório. O modo LAB_V1 é opcional.
 
 ### Teste rápido no PCSX2 com hostfs

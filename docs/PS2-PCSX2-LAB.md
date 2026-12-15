@@ -217,6 +217,18 @@ iguais aos do CI com o preset antigo. Isso comprova a correção do boot
 nesse emulador, não fidelidade ao hardware físico, ganho de FPS ou
 validação de todos os lotes VU1 possíveis.
 
+Teste longo nativo sem input: CI 3fe889b (Instant VU1 ligado) versus
+candidato DMA local (Instant VU1 desligado). Ambos atingiram 1800 frames,
+com os 30 checkpoints CT16/ciclos DS idênticos, sem erros registrados.
+Último checkpoint: top=8E4BEC20, bottom=969607D8, ciclos=1008342000.
+Os relatórios finais registraram VU1matrix: 16 lotes qualificados,
+16 verificados, 21 rejeitados, estado EE faster; VU idle, em ambos.
+Isso valida também a execução real de lotes de matrizes, além do
+autoteste. FPS acumulado 8,12 em ambos (não usar como benchmark de
+gameplay: a abertura ainda está em execução, toolchains e presets
+distintos e sem repetições). Os 25 executáveis da suíte portátil e
+12 testes Python foram aprovados.
+
 Toolchain local reproduzível:
 https://github.com/ps2dev/ps2dev/releases/download/v2.0.0/ps2dev-ubuntu-latest.tar.gz
 (extrair, exportar PS2DEV, PS2SDK=$PS2DEV/ps2sdk, GSKIT=$PS2DEV/gsKit,
@@ -231,6 +243,61 @@ transição e gameplay; observar janelas de 60 frames e piores frames.
 Testar pelo menos 1800 frames quando necessário, pressionar Start/A
 pelo controle normal em um cenário separado depois de confirmar a tela,
 e comparar hashes/ciclos antes de afirmar ganho.
+
+### Cenário real: pular abertura e medir SELECT MODE
+
+Execução separada do teste sem input, ELF nativo Profile L2 com DMA
+VIF1 e preset estrito. Usar o controle normal do PCSX2 dentro do mesmo
+display Xvfb, sem protocolo no guest. O helper
+`tools/pcsx2-lab/x11-pad.py` envia teclas via XTest exclusivamente
+para PCSX2 no display isolado. Depende de libX11, libXtst e xwininfo.
+Iniciar o runner em segundo plano no mesmo script do display; ler
+`emulog.txt` e, ao observar o checkpoint indicado, emitir a tecla
+por 1,2 segundos de host. Essa entrada externa não é exata ao frame:
+confirmar a cena visualmente antes de comparar tempos.
+
+| Checkpoint observado | Tecla X11 | Controle DS | Objetivo |
+|---:|---|---|---|
+| 540 | l | A | pular a abertura |
+| 720 | Return | Start | sair do título |
+| 840 | l | A | dispensar o aviso e abrir Battle Menu |
+| 1020 | l | A | abrir a opção Campaign |
+| 1200 | l | A | selecionar New Game |
+
+Exemplo dentro do display isolado:
+`python3 tools/pcsx2-lab/x11-pad.py l 1.2`.
+Capturas de tela para conferência podem ficar em pasta privada;
+não colocar imagens do jogo, dumps ou saves no Git.
+
+| Final da janela | Cena observada | FPS | core ms | GPU2D A+B ms | GPU3D ms |
+|---:|---|---:|---:|---:|---:|
+| 600 | saída da abertura / título | 5,16 | 192,96 | 41,64 | 24,76 |
+| 720 | título | 6,02 | 165,31 | 54,40 | 39,03 |
+| 780 | transição título / SELECT MODE | 5,79 | 171,83 | 28,60 | 15,95 |
+| 840 | SELECT MODE / aviso | 5,48 | 181,73 | 74,04 | 30,48 |
+| 900 | Battle Menu completo | 4,88 | 204,02 | 76,50 | 40,10 |
+| 960 | Battle Menu | 4,57 | 217,99 | 76,80 | 41,91 |
+| 1080 | transição para Campaign (New Game) | 4,82 | 206,67 | 86,05 | 23,74 |
+| 1140 | Campaign | 5,00 | 198,99 | 86,23 | 20,86 |
+| 1260 | transição New Game | 6,72 | 147,91 | 47,96 | 7,03 |
+| 1380 | introdução da campanha | 10,32 | 96,06 | 48,41 | 0,00 |
+
+A janela 721–780 teve 10.059.304 instruções ARM9, 87,25% de cobertura
+JIT, pico de 300,80 ms no frame 760. Na janela 901–960, o pico foi
+241,77 ms (frame 946), com 192 linhas de cada GPU2D, 192 linhas de
+render 3D, 24 polígonos e 906 tarefas naquele frame. Na janela 900
+upload GS=0,11 ms, present=0,01 ms e ROM I/O=0,00 ms. A suspeita de
+transições custosas é válida, **mas o menu estável também é lento**.
+Detalhe do profiler no frame 900: text (A+B) 41,91 ms, composição
+21,03 ms, sprites 14,67 ms, GPU3D 40,10 ms. Priorizar o caminho de
+tiles de texto, composição alpha, sprites B e rasterização 3D;
+CPU/JIT conforme cada janela, sem frameskip. Não somar subtempos para
+estimar FPS, pois parte da instrumentação é amostrada/tem overhead.
+A execução terminou no frame 1440, 24 checkpoints, autoteste VU1
+aprovado, zero erros detectados; a introdução da campanha foi
+confirmada visualmente após a última tecla A enviada pelo helper.
+Ainda é uma sessão exploratória em PCSX2, não comparação A/B
+repetida ou medição física.
 
 ## Modo opcional de checkpoints determinísticos (LAB_V1)
 
