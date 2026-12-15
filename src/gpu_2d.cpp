@@ -21,6 +21,7 @@
 
 #include "gpu_2d.h"
 #include "gpu_2d_math.h"
+#include "gpu_2d_obj_order.h"
 #include "core.h"
 #include "settings.h"
 
@@ -2445,9 +2446,31 @@ void Gpu2D::drawObjects(int line, bool window)
     if (!noWindows && !window && !windowMaskReady)
         buildWindowMask(line);
 
+    // The DS ordering means accepted pixels are final in the OBJ pass.
+    // GBA retains its original transparent-pixel priority behavior.
+#ifdef NOODS_PS2
+    const bool orderedCoverage = !gba
+#ifdef NOODS_PS2_PORTABLE_TEST
+        && !referenceTextRenderer
+#endif
+        ;
+#else
+    const bool orderedCoverage = false;
+#endif
+    Gpu2DObjCoverage coverage;
     auto putObjPixel = [&](int x, uint32_t pixel, int8_t priority)
     {
         GPU2D_DETAIL_INC(objDetail, pixelWrites, 1);
+        if (orderedCoverage && (noWindows || windowMaskReady))
+        {
+            if (!noWindows && !(windowAllMask & BIT(4)) &&
+                !(windowMask[x] & BIT(4))) return;
+            if (!coverage.claim(x)) return;
+            layers[0][x]=pixel;
+            priorities[0][x]=priority;
+            blendBits[0][x]=4;
+            return;
+        }
         if (noWindows || (windowMaskReady && (windowAllMask & BIT(4))))
         {
             drawObjPixelNoWindow(x, pixel, priority);
@@ -2746,16 +2769,20 @@ void Gpu2D::drawObjects(int line, bool window)
             const int left = std::max(0, x);
             const int right = std::min(256, x + width2);
             bool visible = false;
-            for (int px = left; px < right; px++)
-            {
-                if (!noWindows && windowMaskReady && !(windowMask[px] & BIT(4)))
-                    continue;
-                if (!(layers[0][px] & BIT(15)) || priority < priorities[0][px])
+            if (orderedCoverage && (noWindows || windowMaskReady))
+                visible = (noWindows || (windowAnyMask & BIT(4))) &&
+                    coverage.hasSpace(left,right);
+            else
+                for (int px = left; px < right; px++)
                 {
-                    visible = true;
-                    break;
+                    if (!noWindows && windowMaskReady && !(windowMask[px] & BIT(4)))
+                        continue;
+                    if (!(layers[0][px] & BIT(15)) || priority < priorities[0][px])
+                    {
+                        visible = true;
+                        break;
+                    }
                 }
-            }
             if (!visible)
             {
                 GPU2D_DETAIL_INC(objDetail, culledSprites, 1);
@@ -3088,14 +3115,37 @@ void Gpu2D::drawObjects(int line, bool window)
             // lookups/byte reads while preserving logical texel order for flip.
             for (int tileJ = jStart & ~7; tileJ < jEnd; tileJ += 8)
             {
-                const uint64_t packed = readObject64(
-                    tileBase + (tileJ >> 3) * 64);
                 const int localStart =
                     (jStart > tileJ) ? (jStart - tileJ) : 0;
                 const int localEnd =
                     (jEnd < tileJ + 8) ? (jEnd - tileJ) : 8;
+                const int firstX=hFlip ? x+width-tileJ-localEnd : x+tileJ+localStart;
+                if (orderedCoverage && type!=2 &&
+                    !coverage.hasSpace(firstX,firstX+localEnd-localStart))
+                    continue;
+                const uint64_t packed = readObject64(
+                    tileBase + (tileJ >> 3) * 64);
                 GPU2D_DETAIL_INC(objDetail, texels,
                     static_cast<uint64_t>(localEnd - localStart));
+                if (orderedCoverage)
+                {
+                    const unsigned count=gpu2dVisitTextTexels<8>(packed,localStart,localEnd,
+                        [&](unsigned local,unsigned index) {
+                            const int j=tileJ+static_cast<int>(local);
+                            const int offset=hFlip ? x+width-j-1 : x+j;
+                            if (type==2)
+                            {
+                                GPU2D_DETAIL_INC(objDetail, objectWindowWrites, 1);
+                                frameLine[offset]|=BIT(24);
+                            }
+                            else
+                                putObjPixel(offset,((type==1)<<25)|BIT(15)|
+                                    gpu2dLoad16(pal,index*2),priority);
+                        });
+                    GPU2D_DETAIL_INC(objDetail, transparent, localEnd-localStart-count);
+                    (void)count;
+                    continue;
+                }
 
                 for (int local = localStart; local < localEnd; local++)
                 {
@@ -3167,14 +3217,37 @@ void Gpu2D::drawObjects(int line, bool window)
             // together instead of repeating the same byte/page lookup twice.
             for (int tileJ = jStart & ~7; tileJ < jEnd; tileJ += 8)
             {
-                const uint32_t packed = readObject32(
-                    tileBase + (tileJ >> 3) * 32);
                 const int localStart =
                     (jStart > tileJ) ? (jStart - tileJ) : 0;
                 const int localEnd =
                     (jEnd < tileJ + 8) ? (jEnd - tileJ) : 8;
+                const int firstX=hFlip ? x+width-tileJ-localEnd : x+tileJ+localStart;
+                if (orderedCoverage && type!=2 &&
+                    !coverage.hasSpace(firstX,firstX+localEnd-localStart))
+                    continue;
+                const uint32_t packed = readObject32(
+                    tileBase + (tileJ >> 3) * 32);
                 GPU2D_DETAIL_INC(objDetail, texels,
                     static_cast<uint64_t>(localEnd - localStart));
+                if (orderedCoverage)
+                {
+                    const unsigned count=gpu2dVisitTextTexels<4>(packed,localStart,localEnd,
+                        [&](unsigned local,unsigned index) {
+                            const int j=tileJ+static_cast<int>(local);
+                            const int offset=hFlip ? x+width-j-1 : x+j;
+                            if (type==2)
+                            {
+                                GPU2D_DETAIL_INC(objDetail, objectWindowWrites, 1);
+                                frameLine[offset]|=BIT(24);
+                            }
+                            else
+                                putObjPixel(offset,((type==1)<<25)|BIT(15)|
+                                    gpu2dLoad16(pal,index*2),priority);
+                        });
+                    GPU2D_DETAIL_INC(objDetail, transparent, localEnd-localStart-count);
+                    (void)count;
+                    continue;
+                }
 
                 for (int local = localStart; local < localEnd; local++)
                 {

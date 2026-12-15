@@ -11,6 +11,39 @@ struct Gpu2DObjLineBucket
     uint8_t order[128]; // All 128 OAM entries can overlap a scanline.
 };
 
+// The DS renders normal sprites in priority/OAM order before any BG.
+// A pixel accepted by one sprite cannot be replaced by a later sprite.
+// Keep one bit per available pixel, independent of color/palette contents.
+class Gpu2DObjCoverage
+{
+    uint32_t available[8] = {
+        ~0u,~0u,~0u,~0u,~0u,~0u,~0u,~0u
+    };
+public:
+    inline bool claim(unsigned x)
+    {
+        const uint32_t bit=1u<<(x&31u);
+        uint32_t &word=available[x>>5];
+        if (!(word&bit)) return false;
+        word&=~bit;
+        return true;
+    }
+    inline bool hasSpace(int left,int right) const
+    {
+        left=std::max(0,left);
+        right=std::min(256,right);
+        if (left>=right) return false;
+        const unsigned first=unsigned(left)>>5, last=unsigned(right-1)>>5;
+        const uint32_t lowMask=~0u<<(left&31);
+        const uint32_t highMask=~0u>>(31-((right-1)&31));
+        if (first==last) return (available[first]&lowMask&highMask)!=0;
+        if (available[first]&lowMask) return true;
+        for (unsigned w=first+1;w<last;++w)
+            if (available[w]) return true;
+        return (available[last]&highMask)!=0;
+    }
+};
+
 // Only vertical range, shape/size, enable/type, mosaic and priority affect
 // ordering. X, tile number, palette, flips and affine matrix coefficients
 // are read live by the renderer and do not require rebuilding all 192 lists.

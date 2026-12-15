@@ -12068,10 +12068,8 @@ int DynarecR5900::runDirectCounterLoop(Interpreter &cpu, uint32_t guestPc,
     uint32_t regs[16];
     // Counted loops mutate one register; comparisons need only the decoded
     // sources (register shifts and PC operands are excluded by the decoder).
-    Ps2ArmAlu::Decoded alu;
-    if (!Ps2ArmAlu::decode(d.opcode,&alu)) return 0;
-    regs[alu.rn]=CpuBackendAccess::readReg(cpu,alu.rn);
-    if (!alu.immediate) regs[alu.rm]=CpuBackendAccess::readReg(cpu,alu.rm);
+    regs[d.rn]=CpuBackendAccess::readReg(cpu,d.rn);
+    if (!d.immediate) regs[d.rm]=CpuBackendAccess::readReg(cpu,d.rm);
     uint32_t flags=CpuBackendAccess::readCpsr(cpu),next=guestPc,cycles=0;
     const unsigned n=CounterLoop::runFrom(d,regs,flags,base,entry,next,cycles,budget);
     if (!n) return 0;
@@ -12159,20 +12157,17 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     // allocating/validating a generic JIT block or creating a write journal.
     // Match the live pipeline and direct code page; only mapped RAM reads
     // qualify and the usual scheduler deadline still bounds every iteration.
-    // The exact ANDS/BNE suffix signatures are narrow; the complete loop
-    // and both live pipeline words still have to match the same RAM page.
-    if (!thumb && ((guestPc >> 24) == 2 || (guestPc >> 24) == 3) &&
-        (((fastOp0 & 0xFF7000F0u) == 0xE15000B0u &&
-          (fastOp1 & 0xFFF00FF0u) == 0xE0100000u) ||
-         ((fastOp0 & 0xFFF00FF0u) == 0xE0100000u && fastOp1 == 0x1AFFFFFCu) ||
-         fastOp0 == 0x1AFFFFFCu))
+    // Accept conditional test/branch suffixes only after verifying the
+    // complete loop and both live pipeline words in the same RAM page.
+    const int directPollEntry = !thumb && ((guestPc >> 24) == 2 || (guestPc >> 24) == 3)
+        ? Arm9PollLoop::directEntry(fastOp0,fastOp1) : -1;
+    if (directPollEntry >= 0)
     {
         Core *core = CpuBackendAccess::getCore(cpu);
         const uint8_t *page = memory->getDirectReadPageCached(1, guestPc);
         if (page && core && !core->isGbaMode() && !core->getSyncQuantum())
         {
-            const unsigned entry = fastOp0 == 0x1AFFFFFCu ? 2u :
-                ((fastOp0 & 0xFFF00FF0u) == 0xE0100000u ? 1u : 0u);
+            const unsigned entry = static_cast<unsigned>(directPollEntry);
             const uint32_t basePc = guestPc - entry * 4u;
             const uint32_t offset = basePc & 0xFFFu;
             if ((basePc >> 12) == (guestPc >> 12) && offset <= 0xFE8u)
@@ -12181,13 +12176,15 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
                 std::memcpy(ops, page + offset, sizeof(ops));
                 if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
-                    const auto d = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
+                    auto d = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
+                    if (!d.valid) d = Arm9PollLoop::decode(ops,3,basePc);
                     if (d.valid)
                     {
                         uint32_t regs[16];
                         regs[d.result] = CpuBackendAccess::readReg(cpu, d.result);
                         regs[d.base] = CpuBackendAccess::readReg(cpu, d.base);
-                        regs[d.opcode & 15u] = CpuBackendAccess::readReg(cpu, d.opcode & 15u);
+                        if (!(d.opcode & 0x02000000u))
+                            regs[d.opcode & 15u] = CpuBackendAccess::readReg(cpu, d.opcode & 15u);
                         uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
                         const unsigned n = Arm9PollLoop::runFrom<true>(d, regs, flags, basePc, entry, nextPc,
                             cycles, cycleBudget, [&](uint32_t address, uint16_t *value) {
@@ -12899,20 +12896,17 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     // Match the live pipeline and direct code page; only main RAM reads
     // qualify and the usual scheduler deadline still bounds every iteration.
     const uint32_t fastOp0 = fillOp0, fastOp1 = fillOp1;
-    // The exact ANDS/BNE suffix signatures are narrow; the complete loop
-    // and both live pipeline words still have to match the same RAM page.
-    if (!thumb && (guestPc >> 24) == 2 &&
-        (((fastOp0 & 0xFF7000F0u) == 0xE15000B0u &&
-          (fastOp1 & 0xFFF00FF0u) == 0xE0100000u) ||
-         ((fastOp0 & 0xFFF00FF0u) == 0xE0100000u && fastOp1 == 0x1AFFFFFCu) ||
-         fastOp0 == 0x1AFFFFFCu))
+    // Accept conditional test/branch suffixes only after verifying the
+    // complete loop and both live pipeline words in the same RAM page.
+    const int directPollEntry = !thumb && (guestPc >> 24) == 2
+        ? Arm9PollLoop::directEntry(fastOp0,fastOp1) : -1;
+    if (directPollEntry >= 0)
     {
         Core *core = CpuBackendAccess::getCore(cpu);
         const uint8_t *page = memory->getDirectReadPageCached(0, guestPc);
         if (page && core && !core->isGbaMode() && !core->getSyncQuantum())
         {
-            const unsigned entry = fastOp0 == 0x1AFFFFFCu ? 2u :
-                ((fastOp0 & 0xFFF00FF0u) == 0xE0100000u ? 1u : 0u);
+            const unsigned entry = static_cast<unsigned>(directPollEntry);
             const uint32_t basePc = guestPc - entry * 4u;
             const uint32_t offset = basePc & 0xFFFu;
             if ((basePc >> 12) == (guestPc >> 12) && offset <= 0xFE8u)
@@ -12921,13 +12915,15 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                 std::memcpy(ops, page + offset, sizeof(ops));
                 if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
-                    const auto d = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
+                    auto d = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
+                    if (!d.valid) d = Arm9PollLoop::decode(ops,3,basePc);
                     if (d.valid)
                     {
                         uint32_t regs[16];
                         regs[d.result] = CpuBackendAccess::readReg(cpu, d.result);
                         regs[d.base] = CpuBackendAccess::readReg(cpu, d.base);
-                        regs[d.opcode & 15u] = CpuBackendAccess::readReg(cpu, d.opcode & 15u);
+                        if (!(d.opcode & 0x02000000u))
+                            regs[d.opcode & 15u] = CpuBackendAccess::readReg(cpu, d.opcode & 15u);
                         uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
                         const unsigned n = Arm9PollLoop::runFrom(d, regs, flags, basePc, entry, nextPc,
                             cycles, cycleBudget, [&](uint32_t address, uint16_t *value) {

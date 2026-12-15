@@ -331,6 +331,53 @@ int main()
             assert(!std::memcmp(raw,gpu.getRawLine(),sizeof(raw)));
         }
 
+        // Dense, overlapping DS sprites with transparent holes, mixed
+        // 4/8bpp, bitmap, affine double-size and object-window priorities.
+        // The scalar reference bypasses coverage bits and sparse traversal.
+        for (unsigned n=0;n<192;++n)
+        {
+            const int line=n%64;
+            gpu.writeDispCnt(~0u,0x11010u | ((n&1)?0x8000u:0u) |
+                ((n&2)?0x2000u:0u) | ((n&4)?0x40u:0u));
+            gpu.writeBldCnt(0xFFFF,0x2050u);
+            gpu.writeBldAlpha(0xFFFF,0x0808u);
+            gpu.writeMasterBright(0xFFFF,0);
+            gpu.writeWinH(0,0xFFFF,0x0860);
+            gpu.writeWinV(0,0xFFFF,0x00C0);
+            gpu.writeWinIn(0xFFFF,(n&8)?0x2030u:0x3F3Fu);
+            gpu.writeWinOut(0xFFFF,(n&16)?0x3F20u:0x303Fu);
+            gpu.writeMosaic(0xFFFF,(n&3u)<<12);
+            for (unsigned j=0;j<128;++j)
+            {
+                if (j>=32) { put16(oam+j*8,0x0200u); continue; }
+                const unsigned mode=(j+n)%4;
+                const unsigned affine=j%7==0 ? (j%2?0x300u:0x100u) : 0u;
+                const int x=(j%8)*9-14+int(n%9);
+                put16(oam+j*8,((line-4)&255u)|(mode<<10)|affine|
+                    ((j&1u)?0x2000u:0u)|((j&2u)?0x1000u:0u));
+                put16(oam+j*8+2,(x&511)|0x8000u|
+                    (affine ? 0u : ((j&3u)<<12)));
+                put16(oam+j*8+4,((j*8)&1023u)|(((j+n)&3u)<<10)|((j&3u)<<12));
+            }
+            // Matrix zero maps identically; bitmap and tile rows mutate live.
+            put16(oam+6,0x0100u); put16(oam+14,0u);
+            put16(oam+22,0u); put16(oam+30,0x0100u);
+            core->memory.write<uint32_t>(0,objBase+((n*4u)&0x1FFFCu),
+                (n&1u)?0u:0x02010003u);
+            auto *frame=gpu.getFramebuffer()+line*256;
+            uint32_t ref[256],raw[256];
+            std::fill(frame,frame+256,0);
+            gpu.setReferenceTextRenderer(true);
+            gpu.drawScanline(line);
+            std::copy(frame,frame+256,ref);
+            std::copy(gpu.getRawLine(),gpu.getRawLine()+256,raw);
+            std::fill(frame,frame+256,0);
+            gpu.setReferenceTextRenderer(false);
+            gpu.drawScanline(line);
+            assert(!std::memcmp(ref,frame,sizeof(ref)));
+            assert(!std::memcmp(raw,gpu.getRawLine(),sizeof(raw)));
+        }
+
         for (unsigned n = 0; n < 4096; n++)
         {
             int line = n % 192;

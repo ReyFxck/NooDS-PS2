@@ -643,14 +643,18 @@ namespace
         std::puts("ARM9/ARM7 extra memory and system operations: OK");
         // Replay the precise LDRH/ANDS/BNE loop that dominates the game log.
         for (bool arm7 : {false,true})
-        for (uint32_t alu : {0xE1120000u,0xE0122000u,0xE3120001u,0xE3520000u,0xE3320000u,0xE3720001u})
-        for (unsigned condition : {0u,1u,2u,3u,4u,5u,10u,11u})
+        for (uint32_t alu : {0xE1120000u,0xE0122000u,0xE3120001u,0xE3520000u,0xE3320000u,0xE3720001u,0xE3120101u,0xE1120080u})
+        for (unsigned condition : {0u,1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u})
         {
         const uint32_t pollOps[] = {0xE1D123B6u,
             alu,
             0x0AFFFFFCu | (condition << 28)};
         const auto standard = Arm9PollLoop::decode(pollOps, 3, pc);
         assert(standard.valid);
+        assert(Arm9PollLoop::directEntry(pollOps[0],pollOps[1])==0);
+        assert(Arm9PollLoop::directEntry(pollOps[1],pollOps[2])==1);
+        assert(Arm9PollLoop::directEntry(pollOps[2],0xE1A00000u)==2);
+        assert(Arm9PollLoop::directEntry(pollOps[1],pollOps[2]^1u)==-1);
         const auto quick = Arm9PollLoop::decodeSimpleAnd(pollOps[0], pollOps[1], pollOps[2]);
         assert(quick.valid == (alu == 0xE0122000u && condition == 1));
         if (quick.valid)
@@ -980,7 +984,8 @@ namespace
             else
                 for(unsigned i=0;i<2;++i) core->memory.write<uint32_t>(arm7,pc+i*4,ops[i]);
             uint32_t regs[16]={}, flags=(rnd()&0xF8000000u)|0x1Fu|(thumb?0x20:0);
-            regs[0]=trial%3==0?trial%17:trial%3==1?0u-(trial%17):rnd();
+            regs[0]=trial%5==0?0x7FFFFFFFu-(trial%17u):trial%5==1?0x80000000u+(trial%17u):
+                trial%5==2?trial%17u:trial%5==3?0u-(trial%17u):rnd();
             regs[1]=trial%4==0?regs[0]:rnd();
             CpuBackendAccess::writeCpsr(targetCpu,flags);
             CpuBackendAccess::writeReg(targetCpu,0,regs[0]);

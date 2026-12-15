@@ -1,0 +1,177 @@
+# NooDS-PS2 — lista mestre de 100 tarefas
+
+Reconstrução da lista anterior de 100 tarefas, preservando os intervalos e as
+áreas originais. A redação item a item foi atualizada a partir da árvore de
+código e dos logs disponíveis; não é uma transcrição literal do chat anterior.
+
+**Objetivo imediato:** intro/cutscenes 2D estáveis, avançando rumo à velocidade
+nativa de aproximadamente 60 FPS. Não alterar a velocidade interna do DS,
+pular quadros ou reduzir a qualidade para aparentar um ganho. Manter o modo
+preciso de agendamento. Adiar novos trabalhos de 3D/VU por enquanto.
+
+**Legenda:** I = implementado no código (não significa que toda a área esteja
+completa nem que o ganho no PS2 tenha sido medido); P = parcial/em evolução;
+F = falta trabalho ou comprovação; A = adiado por prioridade. Os status são
+uma avaliação conservadora da árvore, não uma porcentagem de conclusão.
+
+## ARM9 dynarec — 1–14
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 1 | Backend R5900, emissão e execução de blocos ARM | I |
+| 2 | Cobertura ALU ARM, shifts e flags NZCV | P |
+| 3 | Cobertura Thumb, branches e mudanças ARM/Thumb | P |
+| 4 | Loads/stores, alinhamento e efeitos de memória | P |
+| 5 | Transferências múltiplas, operações DSP e instruções de sistema | P |
+| 6 | Prefixos nativos com orçamento de ciclos e retomada | I |
+| 7 | Polling RAM, TST/TEQ/CMP/CMN/ANDS e branches condicionais | I |
+| 8 | Loops de contagem e preenchimento/cópia com limites exatos | I |
+| 9 | Espera de mailbox, manutenção de cache e polling de cartucho | I |
+| 10 | Encadeamento de blocos dentro de um intervalo seguro | P |
+| 11 | Mapeamentos de código, invalidação e escrita automodificável | P |
+| 12 | Cache de código, admissão de variantes e recuperação de capacidade | P |
+| 13 | Menos fallbacks por orçamento, compilação e execuções curtas | P |
+| 14 | Validação em ROMs variadas, precisão e desempenho real | F |
+
+## ARM7 dynarec — 15–24
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 15 | Backend ARM7/R5900 e execução ativa | I |
+| 16 | ALU ARM/Thumb, shifts e flags | P |
+| 17 | Polling, loops de contagem e retomada parcial | I |
+| 18 | Loads/stores WRAM/main RAM e alinhamentos ARM7 | P |
+| 19 | IRQ, CPSR/SPSR, registradores bancados, prefixos de interrupção | P |
+| 20 | Transferências de múltiplos registradores e PC | P |
+| 21 | Encadeamento e prefixos nativos dentro do prazo do ARM9 | P |
+| 22 | Cache de código e política de compilação ARM7 | P |
+| 23 | Reduzir custo dos caminhos de fallback e fetch | P |
+| 24 | Validação longa independente de ARM7 e áudio | F |
+
+## Core DS — 25–34
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 25 | Agendador de eventos com prazos por processador | I |
+| 26 | Interleaving ARM9/ARM7 sem atravessar prazos | I |
+| 27 | Otimização da busca de instrução no interpretador | I |
+| 28 | Menos despachos e amostragem redundante de PCs quentes | P |
+| 29 | Timers, IRQ e transições de estado | P |
+| 30 | IPC, FIFO, sincronismo e loops de espera compartilhados | P |
+| 31 | HALT/WFI e espera por eventos com precisão | P |
+| 32 | Sincronização DMA/GPU/SPU durante os intervalos da CPU | P |
+| 33 | Redução dos picos de inicialização, sem alterar o timing | P |
+| 34 | Testes de equivalência da execução longa e boot | F |
+
+## Memória/cartucho — 35–44
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 35 | ROM file-backed com cache limitado, sem carregar o arquivo inteiro | I |
+| 36 | Cache de páginas de ROM e leituras sequenciais | I |
+| 37 | Mapas esparsos e memória mapeada diretamente | I |
+| 38 | Cache de páginas por CPU e invalidação por remapeamento | I |
+| 39 | Fetch independente, pipeline e código automodificável | I |
+| 40 | RAM em lote, cópias ARM e DMA sem cruzar eventos | P |
+| 41 | VRAM, WRAM, TCM, aliases e regiões especiais | P |
+| 42 | Menos acessos a MMIO sem perder efeitos colaterais | P |
+| 43 | Orçamento de RAM, ROMs grandes e comportamento em memória baixa | P |
+| 44 | Compatibilidade de saves, cartucho, streaming e SD/USB/HDD | P |
+
+## GPU 2D — 45–55
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 45 | Text backgrounds 4/8bpp, ordenação e culling | I |
+| 46 | Sprites, cache OAM por linha e cobertura de pixels | I |
+| 47 | Tiles transparentes, cache de linhas e leitura VRAM em lote | I |
+| 48 | Renderização de sprites affine/bitmap e recortes | P |
+| 49 | Janelas, OBJ-window, ordem de prioridades e máscaras | P |
+| 50 | Composição alpha, cache de pares e LUTs de cores | I |
+| 51 | Brilho, backdrop uniforme e camadas invisíveis | I |
+| 52 | Captura de display e modos de saída alternativos | P |
+| 53 | BG affine/extended/large e mosaic | P |
+| 54 | Uso de MMI/scratchpad onde houver ganho comprovado | P |
+| 55 | Comparação pixel a pixel, testes de cenas e 60 FPS | P |
+
+## GPU 3D/VU — 56–66 (novas melhorias adiadas)
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 56 | Rasterização MMI e desenho de polígonos | A |
+| 57 | Profundidade e rejeição de fragmentos | A |
+| 58 | Cache de texturas/paletas e formatos | A |
+| 59 | Interpolação de perspectiva e coordenadas | A |
+| 60 | Iluminação, material e shading | A |
+| 61 | Alpha, translucidez e ordem de composição | A |
+| 62 | Antialiasing, fog e sombras | A |
+| 63 | VU0/VU1, transformação e qualificação exata | A |
+| 64 | Transferência EE/VU e redução de sincronização | A |
+| 65 | GS, renderização híbrida e fallback de precisão | A |
+| 66 | Benchmark 3D e equivalência em hardware | A |
+
+## Áudio — 67–73
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 67 | Mixagem em lote da SPU do DS | I |
+| 68 | Decodificação PCM/ADPCM/PSG/ruído | P |
+| 69 | Buffer, underrun e sincronismo áudio/vídeo | P |
+| 70 | Saída SPU2 do PS2 e latência | P |
+| 71 | Interpolação/reprodução fiel de amostras | P |
+| 72 | Reduzir custo de áudio sem alterar o conteúdo | P |
+| 73 | Testes longos de áudio e reprodução estável | F |
+
+## Interface e plataforma PS2 — 74–84
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 74 | Build PS2SDK e ELF release | I |
+| 75 | Inicialização de vídeo e apresentação de framebuffer | I |
+| 76 | Layout das duas telas e escala | P |
+| 77 | Entrada, gamepad e toque emulado | P |
+| 78 | Menu de seleção de ROM e arquivos | P |
+| 79 | Acesso host/USB/HDD e compatibilidade de caminhos | P |
+| 80 | Configuração persistente e defaults seguros | P |
+| 81 | Gestão de BIOS/firmware e erros claros | P |
+| 82 | Save, reset e saída consistente | P |
+| 83 | Consumo de RAM e recursos do frontend | P |
+| 84 | Experiência em console real e compatibilidade de dispositivos | F |
+
+## Diagnóstico — 85–92
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 85 | Perfis release, level 1 e level 2 | I |
+| 86 | Contadores ARM9/ARM7, fallback, cache e ciclos | I |
+| 87 | Hotspots com PCs, opcodes e contexto | I |
+| 88 | Hitches de sessão e janela | I |
+| 89 | Métricas GPU 2D/3D e áudio | I |
+| 90 | Métricas de ROM, I/O e RAM | P |
+| 91 | Controle do tamanho e custo do emulog | P |
+| 92 | Comparativo entre commits na mesma cena e configuração | F |
+
+## Testes e CI — 93–100
+
+| Nº | Tarefa | Estado |
+|---:|---|:---:|
+| 93 | Testes portáteis de ARM/Thumb e flags | I |
+| 94 | Testes diferenciais de memória, loops e scheduler | I |
+| 95 | Comparação pixel a pixel de render 2D | I |
+| 96 | Testes de DMA, áudio, geometria e captura | I |
+| 97 | CI das quatro variantes e artefatos individuais | I |
+| 98 | Controle de regressão de tempo/compatibilidade no hardware | F |
+| 99 | Bateria de ROMs/homebrew e sessões prolongadas | F |
+| 100 | Critério de release: estabilidade, desempenho e regressões | F |
+
+## Ordem de trabalho atual
+
+- Prioridade A: itens 7, 8, 13, 17, 19–24, 27–33 (CPU e picos da intro).
+- Prioridade B: itens 45–55 (2D, sprites, tiles, composição e memória).
+- Prioridade C: itens 35–44, 67–73 (memória e áudio quando houver gargalo).
+- Prioridade D: itens 85–100 (diagnóstico, testes e validação consolidada).
+- Itens 56–66 ficam adiados, sem desativar o 3D existente.
+
+**Critério de fechamento:** medir os mesmos trechos de boot/intro (frames
+60, 300, 600 e 1500) no level 1 para FPS e no level 2 para diagnóstico.
+Não declarar 60 FPS nem estabilidade final apenas porque o CI passou.

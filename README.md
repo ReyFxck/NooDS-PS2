@@ -6,6 +6,8 @@
 
 # NooDS-PS2 — objetivos
 
+[Lista mestre de 100 tarefas e prioridades atuais](docs/PS2-ROADMAP.md).
+
 ## Regras do projeto
 
 - [x] Usar o NooDS oficial como base.

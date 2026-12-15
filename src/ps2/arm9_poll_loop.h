@@ -62,18 +62,55 @@ inline Decoded decodeSimpleAnd(uint32_t load, uint32_t alu, uint32_t branch)
     return d;
 }
 
-// The same validated ANDS shortcut applies when the scheduler resumes at
-// the middle of a polling loop. Avoid decoding the ARM instruction again.
+// Recognize the whole class of three-instruction RAM polls, not only
+// the SDK ANDS/BNE variant. Every candidate still passes the full decoder.
+inline bool isPollBranch(uint32_t op)
+{
+    return (op & 0x0FFFFFFFu) == 0x0AFFFFFCu && (op >> 28) < 14u;
+}
+inline bool isPollTest(uint32_t op)
+{
+    if ((op & 0xFC100000u) != 0xE0100000u) return false;
+    const unsigned kind=(op>>21)&15u;
+    return kind==0 || (kind>=8 && kind<=11);
+}
+inline int directEntry(uint32_t op,uint32_t next)
+{
+    if (isPollBranch(op)) return 2;
+    if (isPollTest(op) && isPollBranch(next)) return 1;
+    if ((op & 0xFF7000F0u)==0xE15000B0u && isPollTest(next)) return 0;
+    return -1;
+}
+
+// Fast execution of the already validated unshifted register or unrotated
+// immediate test. Carry and overflow obey the ARM arithmetic/logical split;
+// rotated/shifted forms continue through the exact portable ALU.
 inline void applyTest(const Decoded &d, uint32_t *r, uint32_t &cpsr)
 {
-    if ((d.opcode & 0xFFF00FF0u) == 0xE0100000u)
+    const bool immediate=(d.opcode & 0x02000000u)!=0;
+    const bool simple=immediate ? !(d.opcode & 0xF00u) : !(d.opcode & 0xFF0u);
+    if (!simple) { Ps2ArmAlu::execute(d.opcode,r,&cpsr); return; }
+    const uint32_t a=r[d.result], b=immediate ? d.opcode&255u : r[d.opcode&15u];
+    const unsigned kind=(d.opcode>>21)&15u;
+    uint32_t result=0, flags=cpsr&0x3FFFFFFFu;
+    switch (kind)
     {
-        const uint32_t result = r[d.result] & r[d.opcode & 15u];
-        r[d.result] = result;
-        cpsr = (cpsr & 0x3FFFFFFFu) | (result & 0x80000000u) |
-            (!result ? 0x40000000u : 0u);
+        case 0: r[d.result]=result=a&b; break;
+        case 8: result=a&b; break;
+        case 9: result=a^b; break;
+        case 10:
+            result=a-b;
+            flags=(cpsr&0x0FFFFFFFu)|(a>=b?0x20000000u:0u)|
+                (((a^b)&(a^result)&0x80000000u)>>3);
+            break;
+        case 11:
+            result=a+b;
+            flags=(cpsr&0x0FFFFFFFu)|(result<a?0x20000000u:0u)|
+                ((~(a^b)&(a^result)&0x80000000u)>>3);
+            break;
+        default: Ps2ArmAlu::execute(d.opcode,r,&cpsr); return;
     }
-    else Ps2ArmAlu::execute(d.opcode,r,&cpsr);
+    cpsr=flags|(result&0x80000000u)|(!result?0x40000000u:0u);
 }
 
 inline bool branchTaken(const Decoded &d, uint32_t cpsr)

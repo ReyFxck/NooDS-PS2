@@ -9,7 +9,8 @@ namespace CounterLoop
 struct Decoded
 {
     bool valid = false, counted = false, add = false;
-    uint8_t reg = 0, condition = 0, stride = 4;
+    uint8_t reg = 0, condition = 0, stride = 4, rn = 0, rm = 0;
+    bool immediate = false;
     uint32_t opcode = 0;
 };
 
@@ -33,6 +34,7 @@ inline Decoded decodeAlu(uint32_t opcode, uint8_t condition, unsigned stride)
         result.reg = d.rd;
     }
     result.opcode = opcode;
+    result.rn=d.rn; result.rm=d.rm; result.immediate=d.immediate;
     result.condition = condition;
     result.stride = stride;
     return result;
@@ -74,8 +76,13 @@ inline unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
         // Reconstruct the last arithmetic operation to get all four flags,
         // even when the counted loop crosses signed/unsigned wraparound.
         const unsigned iterations = taken + (exit || prefix);
-        r[d.reg] = d.add ? initial + iterations - 1 : initial - iterations + 1;
-        Ps2ArmAlu::execute(d.opcode,r,&cpsr);
+        const uint32_t previous=d.add ? initial+iterations-1u : initial-iterations+1u;
+        const uint32_t result=r[d.reg]=d.add ? previous+1u : previous-1u;
+        const bool carry=d.add ? previous==0xFFFFFFFFu : previous!=0u;
+        const bool overflow=d.add ? previous==0x7FFFFFFFu : previous==0x80000000u;
+        cpsr=(cpsr&0x0FFFFFFFu)|(result&0x80000000u)|
+            (!result?0x40000000u:0u)|(carry?0x20000000u:0u)|
+            (overflow?0x10000000u:0u);
     }
     else
     {

@@ -42,6 +42,31 @@ int main()
         changed[bit / 8] ^= 1u << (bit % 8);
     }
     std::mt19937 rng(42);
+    // Exhaustive clipped ranges on a partially covered 256-pixel line.
+    // Compare each word-boundary decision with an independent bool array.
+    for (unsigned trial=0;trial<32;++trial)
+    {
+        Gpu2DObjCoverage coverage;
+        bool free[256];
+        std::fill(free,free+256,true);
+        for (unsigned i=0;i<512;++i)
+        {
+            unsigned x=rng()&255u;
+            assert(coverage.claim(x)==free[x]);
+            free[x]=false;
+        }
+        for (int l=-4;l<=260;++l)
+        for (int r=l;r<=260;++r)
+        {
+            bool any=false;
+            for (int x=std::max(0,l);x<std::min(256,r);++x)
+                any|=free[x];
+            assert(coverage.hasSpace(l,r)==any);
+        }
+        for (unsigned x=0;x<256;++x)
+            assert(coverage.claim(x)==free[x]);
+        assert(!coverage.hasSpace(-100,400));
+    }
     const int heights[4][4] = {{8,16,32,64},{8,8,16,32},{16,32,32,64},{0,0,0,0}};
     // Compare every cached list against a direct per-scanline scan, including
     // OAM y wrapping, affine double size, mosaic, and disabled/win sprites.
