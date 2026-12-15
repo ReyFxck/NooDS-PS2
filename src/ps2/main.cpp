@@ -1503,7 +1503,7 @@ int main(int argc, char **argv)
         PS2_LOG("[PS2] Save path: %s; ROM buffer=%u bytes, cache=%u bytes\n",
             core->cartridgeNds.getSavePath().c_str(),
             core->cartridgeNds.getRomBufferBytes(),
-            core->cartridgeNds.getRomCacheBytes());
+            static_cast<unsigned>(core->cartridgeNds.getRomCacheBytes()));
         core->gpu.enableFrameOutput16();
 #ifdef NOODS_PROFILE
         clock_t coreConstructTicks = clock() - coreConstructStart;

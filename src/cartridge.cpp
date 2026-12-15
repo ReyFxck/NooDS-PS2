@@ -293,7 +293,7 @@ void Cartridge::configureRomCache(uint32_t bytes)
         return;
 
 #ifdef NOODS_PS2
-    bytes = std::min(bytes, 2u * 1024u * 1024u);
+    bytes = std::min<uint32_t>(bytes, 2u * 1024u * 1024u);
 #endif
     uint32_t pages;
     uint8_t *data;
@@ -626,7 +626,7 @@ void CartridgeNds::loadRom(std::string path)
     // The PS2 only has 32MB of main RAM. Keep NDS ROMs file-backed, but cache
     // recently used 16 KiB pages. Profiling showed 64 KiB CDVD reads were
     // substantially slower per byte on the PS2 path.
-    configureRomCache(std::min(2u * 1024u * 1024u,
+    configureRomCache(std::min<uint32_t>(2u * 1024u * 1024u,
         (static_cast<uint32_t>(romSize) + 0x3FFFu) & ~0x3FFFu));
     if (!loadRomSection(0, std::min(romSize, 0x5000), true, ROM_IO_HEADER))
         throw 2;
@@ -720,7 +720,7 @@ void CartridgeNds::directBoot()
                 throw 2;
             for (uint32_t done = 0; done < size;)
             {
-                const uint32_t count = std::min(0x4000u, size - done);
+                const uint32_t count = std::min<uint32_t>(0x4000u, size - done);
                 if (!loadRomSection(fileOffset + done, count, false,
                     cpu ? ROM_IO_DIRECT_ARM7 : ROM_IO_DIRECT_ARM9)) throw 2;
                 const bool secure = romEncrypted && fileOffset + done < 0x4800 &&
@@ -734,7 +734,7 @@ void CartridgeNds::directBoot()
                     if (!secure)
                         if (uint8_t *page = core->memory.getDirectWritePage(cpu, address))
                         {
-                            const unsigned span = std::min(count - i, 4096u - (address & 4095u));
+                            const unsigned span = std::min<uint32_t>(count - i, 4096u - (address & 4095u));
                             std::memcpy(page + (address & 4095u), rom + i, span);
                             i += span;
                             continue;
