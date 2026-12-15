@@ -865,9 +865,18 @@ void Gpu2D::drawScanline(int line)
                 for (int i = 0; i < 256; i++)
                 {
                     const uint32_t raw = layers[0][i];
+                    const bool top3D = has3D && (raw & BIT(26));
+                    // Convert RGB5 only on paths that actually consume RGB6.
+                    // Most ordinary alpha pixels use the exact cached RGB5
+                    // blend below; eagerly converting those pixels is wasted.
+                    auto convertTop = [&]() -> uint32_t {
+                        if (top3D) return raw;
+                        GPU2D_DETAIL_INC(composeDetail, rgbConversions, 1);
+                        return gpu2dRgb5ToRgb6(raw);
+                    };
                     uint32_t pixel;
                     unsigned action;
-                    if (has3D && (raw & BIT(26)))
+                    if (top3D)
                     {
                         GPU2D_DETAIL_INC(composeDetail, threeDPixels, 1);
                         // Only BG0 is 3D, so its lower layer is necessarily
@@ -890,13 +899,10 @@ void Gpu2D::drawScanline(int line)
                             GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
                             continue;
                         }
-                        pixel = raw;
                         action = mode >= 2 && (bldCnt & BIT(blendBits[0][i])) ? mode : 0;
                     }
                     else
                     {
-                        GPU2D_DETAIL_INC(composeDetail, rgbConversions, 1);
-                        pixel = gpu2dRgb5ToRgb6(raw);
                         const unsigned semi = (raw >> 19) & 64u;
                         GPU2D_DETAIL_INC(composeDetail, semiTransparentPixels, semi != 0);
                         action = blendActions[semi |
@@ -911,7 +917,7 @@ void Gpu2D::drawScanline(int line)
                             {
                                 GPU2D_DETAIL_INC(composeDetail, windowRejects, 1);
                                 GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
-                                output[i] = pixel;
+                                output[i] = convertTop();
                                 continue;
                             }
                         }
@@ -928,6 +934,7 @@ void Gpu2D::drawScanline(int line)
                                 GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
                                 continue;
                             }
+                            pixel = convertTop();
                             const uint32_t blend = (has3D && (lower & BIT(26)))
                                 ? lower : gpu2dRgb5ToRgb6(lower);
                             const uint32_t r = std::min<uint32_t>(
@@ -947,10 +954,12 @@ void Gpu2D::drawScanline(int line)
                             else GPU2D_DETAIL_INC(composeDetail, brightDown, 1);
 #endif
                             const uint8_t *table = action == 2 ? blendBrightUp : blendBrightDown;
+                            pixel = convertTop();
                             pixel = (table[(pixel >> 12) & 63] << 12) |
                                 (table[(pixel >> 6) & 63] << 6) | table[pixel & 63];
                         }
                     }
+                    else pixel = convertTop();
                     GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
                     output[i] = pixel;
                 }

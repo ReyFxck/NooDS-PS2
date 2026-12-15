@@ -386,8 +386,15 @@ O `result.json` registra eventos realmente enviados, capturas e
 encerramento da janela). O manifesto guarda a sequência, o preset e
 a identidade dos insumos. Para comparar timings, mantenha a mesma
 versão do PCSX2, mesmos ELFs por variante, cena e entradas.
-Rode repetições sequenciais para confirmar diferenças pequenas;
-o FPS do host não entra na comparação do core.
+Use `--repeat 3` para repetir cada par sequencialmente em ordem
+A/B, B/A, A/B. O sumário agrega a mediana e a faixa observada de cada
+métrica por janela somente se todos os pares e todas as baselines
+coincidirem nos checkpoints. Caso contrário, preserva os resultados
+individuais sem misturar cenas diferentes. Use
+`--require-matching-checkpoints` para exigir correspondência no exit
+code (especialmente sem input); com input externo, investigar antes
+de concluir que uma divergência constitui bug. O FPS do host não entra
+na comparação do core.
 
 ## Transições e input reproduzível (modo opcional --lab)
 
@@ -480,3 +487,35 @@ gastou aproximadamente 76 ms/frame em GPU2D e 40 ms/frame em GPU3D;
 os dois somam mais da metade do tempo do core. Priorizar o perfil
 desses caminhos antes de novas mudanças. Os arquivos integrais de
 captura e os dumps permanecem privados.
+
+### Segundo candidato: conversão RGB5 sob demanda
+
+O primeiro lote foi desfeito. O segundo altera apenas a composição
+mista do GPU2D: evita a conversão RGB5→RGB6 quando o blend alfa exato
+já consome diretamente os dois RGB5. Preserva a ordem de janelas,
+alpha 3D especial, brilho e as tabelas/cache existentes.
+
+- Build local LEVEL=2, mesmas ferramentas e preset estrito.
+- Teste sem input: 900 frames, VU1 aprovado, 15/15 checkpoints CT16
+  e ciclos idênticos aos da baseline.
+- Teste com cenário de menu: 1020 frames, VU1 aprovado, três inputs
+  enviados. Os 9 checkpoints até 540 coincidiram; depois do primeiro
+  input houve diferenças de animação e contagem de instruções. Portanto,
+  os números abaixo são observações de cenas equivalentes visualmente,
+  não um A/B determinístico nem uma prova de ganho de FPS.
+- Testes portáveis de matemática e produção GPU2D passaram.
+
+| Checkpoint final | Core base (ms/frame) | Core candidato (ms/frame) | GPU2D A+B base (ms) | GPU2D A+B candidato (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 780 | 169,78 | 169,96 | 30,58 | 29,79 |
+| 900 | 203,42 | 202,77 | 76,30 | 75,90 |
+| 960 | 216,16 | 216,49 | 76,53 | 76,05 |
+| 1020 | 221,16 | 221,76 | 82,28 | 81,37 |
+
+No perfil detalhado do frame 900, a composição do engine A passou
+de 11,29 para 10,69 ms/frame (cerca de 5,3% nessa etapa). A variação
+do core total é pequena e mista; não há ganho geral de FPS confirmado.
+A micro-otimização é mantida por remover trabalho redundante sem
+divergência no cenário sem input ou nos testes portáveis. Repetir
+com `--repeat 3 --require-matching-checkpoints` quando houver um
+cenário com input suficientemente estável e testar outras ROMs.

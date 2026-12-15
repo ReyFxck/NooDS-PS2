@@ -1,10 +1,12 @@
 import sys
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from pcsx2_native import parse_native, compare_native, host_events
+from pcsx2_native import parse_native, compare_native, host_events, repeat_windows, complete_checkpoints, ASSETS, NATIVE_VARIANTS
 
 BOOT = """[PS2] Source HEAD: 3fe889bf1111 (clean)
 [PS2] Instrumentation: PROFILE level 2
@@ -34,6 +36,14 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(result["frames"][0]["top"], "AABBCCDD")
         self.assertEqual(result["fps"][0]["guest_fps"], 10)
 
+    def test_complete_checkpoints(self):
+        def frames(*items):
+            return [{"frame": f} for f in items]
+        self.assertTrue(complete_checkpoints(frames(60, 120, 180), 120))
+        self.assertFalse(complete_checkpoints(frames(60, 180), 180))
+        self.assertFalse(complete_checkpoints(frames(60, 60, 120), 120))
+        self.assertFalse(complete_checkpoints(frames(60), 120))
+
     def test_summary_windows(self):
         summary = "[PS2][SUMMARY] fps=6.2 gpu2dAMs=15.13 arm9Instr=123 hotPc=02116258 hotOpcode=E123ABCD\n"
         log = BOOT + summary + FRAME + FRAME.replace("frame=60", "frame=120")
@@ -59,6 +69,62 @@ class NativeTest(unittest.TestCase):
                 path.write_text(invalid)
                 with self.assertRaises(ValueError):
                     host_events(path, 180)
+
+    def test_repeat_windows(self):
+        base = {"status": "target-reached", **parse_native(
+            BOOT + "[PS2][SUMMARY] fps=5 coreMs=200\n" + FRAME)}
+        fast = {**base, "windows": [{"end_frame": 60, "fps": 6, "coreMs": 160}]}
+        faster = {**base, "windows": [{"end_frame": 60, "fps": 7, "coreMs": 140}]}
+        rows = repeat_windows([(base, fast), (base, faster)])
+        self.assertEqual(rows[0]["samples"], 2)
+        self.assertEqual(rows[0]["metrics"]["coreMs"], {
+            "baseline_median": 200, "candidate_median": 150,
+            "baseline_range": [200, 200], "candidate_range": [140, 160]})
+        bad = {**base, "status": "timeout"}
+        self.assertEqual(repeat_windows([(base, fast), (base, bad)]), [])
+        other_scene = {**base, "frames": [{**base["frames"][0], "top": "12345678"}]}
+        self.assertEqual(repeat_windows([(base, fast), (other_scene, other_scene)]), [])
+
+    def test_repeat_cli(self):
+        # Fake process is only a lifecycle/parser fixture, not PS2 emulation.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ps2 = root / "ps2-bios"
+            ps2.write_bytes(bytes(4194304))
+            workload = root / "workload"
+            workload.mkdir()
+            for leaf, size in ASSETS.items():
+                (workload / leaf).write_bytes(bytes(size or 4))
+            for group in ("base", "candidate"):
+                source = root / group
+                source.mkdir()
+                (source / NATIVE_VARIANTS["level2"][0]).write_text("fixture")
+            fake = root / "fake-pcsx2"
+            fake.write_text("#!/usr/bin/env python3\nfrom pathlib import Path\n"
+                            "import sys, time\n"
+                            "log = Path(sys.argv[sys.argv.index('-logfile')+1])\n"
+                            "elf = Path(sys.argv[sys.argv.index('-elf')+1])\n"
+                            "report = " + repr(BOOT + "[VU1] Self-test passed\n"
+                                              + "[PS2][SUMMARY] fps=5 coreMs=200\n" + FRAME)
+                            + "\nif elf.read_text() != 'fixture': report = report.replace('AABBCCDD', 'DEADBEEF')"
+                            "\nlog.write_text(report)\ntime.sleep(30)\n")
+            fake.chmod(0o755)
+            cmd = [sys.executable, str(Path(__file__).resolve().parents[1] / "tools/pcsx2_native.py"),
+                   "--no-xvfb", "--pcsx2", str(fake), "--ps2-bios", str(ps2), "--workload",
+                   str(workload), "--baseline", str(root / "base"), "--candidate", str(root / "candidate"),
+                   "--variants", "level2", "--frames", "60", "--timeout", "5",
+                   "--require-vu1", "--require-matching-checkpoints"]
+            proc = subprocess.run(cmd + ["--repeat", "2", "--out", str(root / "runs")],
+                                  capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            report = json.loads((root / "runs/summary.json").read_text())["level2"]
+            self.assertEqual(len(report["repeats"]), 2)
+            self.assertEqual(list(report["repeats"][1]["runs"]), ["candidate", "baseline"])
+            self.assertEqual(report["matched_windows"][0]["samples"], 2)
+            (root / "candidate" / NATIVE_VARIANTS["level2"][0]).write_text("different")
+            proc = subprocess.run(cmd + ["--out", str(root / "bad")],
+                                  capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
 
     def test_comparison(self):
         a = {"status": "target-reached", **parse_native(BOOT + FRAME)}

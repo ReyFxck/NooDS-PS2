@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import statistics
 import subprocess
 import tempfile
 import sys
@@ -86,6 +87,10 @@ def parse_native(log):
             "frames": frames, "fps": fps, "windows": windows,
             "errors": [line.split("[PS2]", 1)[1] for line in log.splitlines()
                        if "[PS2][ERROR]" in line or "[PS2][BLOCKED]" in line]}
+
+
+def complete_checkpoints(frames, target):
+    return [f["frame"] for f in frames if f["frame"] <= target] == list(range(60, target+1, 60))
 
 
 def run(args, source, variant, out):
@@ -187,6 +192,8 @@ def run(args, source, variant, out):
                 stop(process)
             result["host_wall_seconds"] = time.monotonic() - begin
             result.update(parse_native(log.read_text(errors="replace") if log.is_file() else ""))
+            if result["status"] == "target-reached" and not complete_checkpoints(result["frames"], args.frames):
+                result["status"] = "incomplete-checkpoints"
             if result["status"] == "target-reached" and result["profile_level"] != expected_level:
                 result["status"] = "wrong-variant"
             if result["status"] == "target-reached" and args.require_vu1 and result["vu1_self_test"] != "passed":
@@ -217,6 +224,39 @@ def compare_native(a, b):
             "candidate_last_native_fps": b["fps"][-1] if b["fps"] else None}
 
 
+def repeat_windows(pairs):
+    """Median of raw native timing windows for fully checkpoint-matched pairs.
+
+    This reports observations, not statistical confidence or hardware timing.
+    A failed/mismatched repeat invalidates the aggregate rather than hiding it.
+    """
+    if not pairs or any(compare_native(a, b)["status"] != "checkpoints-match"
+                        or compare_native(pairs[0][0], a)["status"] != "checkpoints-match"
+                        for a, b in pairs):
+        return []
+    fields = ("fps", "coreMs", "coreExIoMs", "gpu2dAMs", "gpu2dBMs",
+              "gpu3dMs", "romIoMs", "spuMs", "schedulerMs")
+    all_windows = [({w["end_frame"]: w for w in a.get("windows", [])},
+                    {w["end_frame"]: w for w in b.get("windows", [])})
+                   for a, b in pairs]
+    common = set(all_windows[0][0])
+    for a, b in all_windows:
+        common.intersection_update(a, b)
+    aggregated = []
+    for frame in sorted(common):
+        metrics = {}
+        for key in fields:
+            if all(key in a[frame] and key in b[frame] for a, b in all_windows):
+                base = [a[frame][key] for a, _ in all_windows]
+                cand = [b[frame][key] for _, b in all_windows]
+                metrics[key] = {"baseline_median": statistics.median(base),
+                                "candidate_median": statistics.median(cand),
+                                "baseline_range": [min(base), max(base)],
+                                "candidate_range": [min(cand), max(cand)]}
+        aggregated.append({"end_frame": frame, "samples": len(pairs), "metrics": metrics})
+    return aggregated
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("pcsx2", "ps2-bios", "workload", "candidate", "out"):
@@ -225,6 +265,10 @@ def main():
     p.add_argument("--variants", nargs="+", choices=NATIVE_VARIANTS, default=list(VARIANTS))
     p.add_argument("--frames", type=int, default=600)
     p.add_argument("--timeout", type=float, default=180)
+    p.add_argument("--repeat", type=int, default=1,
+                   help="Number of sequential repeats per variant; alternate A/B order")
+    p.add_argument("--require-matching-checkpoints", action="store_true",
+                   help="Fail an A/B pair on any sampled CT16 or cycle mismatch")
     p.add_argument("--no-xvfb", action="store_true", help="Use an already running virtual display")
     p.add_argument("--host-events", type=Path, help="Optional checkpoint/key/hold-seconds file for isolated X11 pad input")
     p.add_argument("--capture-checkpoints", type=int, nargs="+", default=[],
@@ -239,6 +283,10 @@ def main():
     try:
         if not (60 <= args.frames <= 36000 and args.frames % 60 == 0 and 0 < args.timeout <= 86400):
             raise ValueError("frames must be a multiple of 60; timeout must be positive")
+        if not 1 <= args.repeat <= 10:
+            raise ValueError("repeat must be between 1 and 10")
+        if args.require_matching_checkpoints and not args.baseline:
+            raise ValueError("--require-matching-checkpoints requires --baseline")
         args.host_sequence = host_events(args.host_events, args.frames)
         args.capture_checkpoints = sorted(set(args.capture_checkpoints))
         if any(not 60 <= f <= args.frames or f % 60 for f in args.capture_checkpoints):
@@ -268,7 +316,9 @@ def main():
     except (OSError, ValueError) as exc:
         p.error(str(exc))
     manifest = {"pcsx2_sha256": sha(args.pcsx2), "frames": args.frames,
-                "variants": args.variants, "ee_interpreter": args.ee_interpreter,
+                "variants": args.variants, "repeat": args.repeat,
+                "require_matching_checkpoints": args.require_matching_checkpoints,
+                "ee_interpreter": args.ee_interpreter,
                 "strict_vu_timing": args.strict_vu_timing, "require_vu1": args.require_vu1,
                 "inputs_sha256": {f: sha(args.workload / f) for f in ASSETS},
                 "ps2_bios_sha256": sha(args.ps2_bios),
@@ -277,18 +327,36 @@ def main():
                 "capture_checkpoints": args.capture_checkpoints}
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     summary = {}
+    success = True
     for variant in dict.fromkeys(args.variants):
-        results = {}
-        for group, source in sources.items():
-            print(f"Native {variant} ({group})", flush=True)
-            results[group] = run(args, source, variant, args.out / f"{variant}-{group}")
-            print(f"{results[group]['status']}: {results[group]['last_phase']}", flush=True)
-        summary[variant] = {"runs": {k: {v: r[v] for v in ("status", "revision", "last_phase", "profile_level", "vu1_self_test")}
-                                    for k, r in results.items()}}
-        if args.baseline:
-            summary[variant]["comparison"] = compare_native(results["baseline"], results["candidate"])
-        (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    return 0 if all(r["status"] == "target-reached" for v in summary.values() for r in v["runs"].values()) else 1
+        records, pairs = [], []
+        for index in range(args.repeat):
+            results = {}
+            groups = list(sources)
+            if index % 2:
+                groups.reverse()
+            suffix = f"-r{index + 1}" if args.repeat > 1 else ""
+            for group in groups:
+                source = sources[group]
+                print(f"Native {variant} ({group}, repeat {index + 1}/{args.repeat})", flush=True)
+                results[group] = run(args, source, variant, args.out / f"{variant}-{group}{suffix}")
+                print(f"{results[group]['status']}: {results[group]['last_phase']}", flush=True)
+                success &= results[group]["status"] == "target-reached"
+            record = {"runs": {k: {v: r[v] for v in ("status", "revision", "last_phase",
+                                                      "profile_level", "vu1_self_test")}
+                               for k, r in results.items()}}
+            if args.baseline:
+                pair = (results["baseline"], results["candidate"])
+                pairs.append(pair)
+                record["comparison"] = compare_native(*pair)
+                if args.require_matching_checkpoints:
+                    success &= record["comparison"]["status"] == "checkpoints-match"
+            records.append(record)
+            summary[variant] = records[0] if args.repeat == 1 else {
+                "repeats": records, "matched_windows": repeat_windows(pairs)}
+            (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return 0 if success else 1
+
 
 
 if __name__ == "__main__":

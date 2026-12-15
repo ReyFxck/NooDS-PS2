@@ -217,7 +217,11 @@ lê os logs/profiler existentes e testa builds históricas sem alteração
 do core. PCSX2 2.8.2 foi iniciado em Xvfb; após a correção do envio por
 DMA VIF1, Instant VU1 fica desligado por padrão (EE nominal e cycle skip
 zero). Use `--instant-vu1` apenas com ELFs antigos que exigem essa opção.
-Os dumps pessoais ficam fora do repositório. O modo LAB_V1 é opcional.
+Os cenários de menu enviam input externo ao PCSX2 por X11; `--repeat 3`
+alterna A/B e B/A e extrai medianas por janela de 60 frames quando os
+checkpoints coincidem. `--require-matching-checkpoints` oferece um gate
+explícito de regressão. Os dumps pessoais ficam fora do repositório.
+O modo LAB_V1 é opcional.
 
 ### Teste rápido no PCSX2 com hostfs
 
