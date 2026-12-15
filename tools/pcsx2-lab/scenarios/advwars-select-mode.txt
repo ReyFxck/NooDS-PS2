@@ -1,0 +1,7 @@
+# Observed native log checkpoint, PCSX2 keyboard key, host hold seconds.
+# Start from a fresh boot. Events are not exact DS-frame inputs.
+540 l 1.2
+720 Return 1.2
+840 l 1.2
+1020 l 1.2
+1200 l 1.2

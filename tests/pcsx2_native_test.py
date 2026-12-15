@@ -1,9 +1,10 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from pcsx2_native import parse_native, compare_native
+from pcsx2_native import parse_native, compare_native, host_events
 
 BOOT = """[PS2] Source HEAD: 3fe889bf1111 (clean)
 [PS2] Instrumentation: PROFILE level 2
@@ -33,11 +34,31 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(result["frames"][0]["top"], "AABBCCDD")
         self.assertEqual(result["fps"][0]["guest_fps"], 10)
 
+    def test_summary_windows(self):
+        summary = "[PS2][SUMMARY] fps=6.2 gpu2dAMs=15.13 arm9Instr=123 hotPc=02116258 hotOpcode=E123ABCD\n"
+        log = BOOT + summary + FRAME + FRAME.replace("frame=60", "frame=120")
+        windows = parse_native(log)["windows"]
+        self.assertEqual(windows, [{"end_frame": 60, "fps": 6.2,
+                                   "gpu2dAMs": 15.13, "arm9Instr": 123}])
+
     def test_vu1_status(self):
         self.assertEqual(parse_native(BOOT + FRAME)["vu1_self_test"], "not-observed")
         ok = "[VU1] Self-test passed; measuring exact batches."
         self.assertEqual(parse_native(BOOT + ok + FRAME)["vu1_self_test"], "passed")
         self.assertEqual(parse_native(BOOT + ok + "\n[VU1] timeout; continuing with exact EE geometry." + FRAME)["vu1_self_test"], "fallback")
+
+    def test_host_events(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "events.txt"
+            path.write_text("# scene\n60 l 1.2\n120 Return 0.5\n")
+            self.assertEqual(host_events(path, 180), [
+                {"frame": 60, "key": "l", "hold_seconds": 1.2},
+                {"frame": 120, "key": "Return", "hold_seconds": 0.5}])
+            for invalid in ("1 l 1.2", "180 l 1.2", "60 Escape 1.2",
+                            "60 l nan", "60 l 6", "120 l 1\n60 l 1"):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    host_events(path, 180)
 
     def test_comparison(self):
         a = {"status": "target-reached", **parse_native(BOOT + FRAME)}

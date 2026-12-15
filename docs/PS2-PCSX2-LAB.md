@@ -346,7 +346,50 @@ para diagnóstico detalhado. Não compare diretamente tempos de variantes
 diferentes. O timeout é por sessão; pare imediatamente em falhas de
 boot ou de protocolo.
 
-## Transições e input reproduzível
+## Cenários de menu no ELF normal (controle externo)
+
+O runner nativo também pode enviar comandos de controle via X11 ao
+PCSX2, sem injetar eventos no NooDS e sem usar o modo `--lab`.
+O cenário versionado `tools/pcsx2-lab/scenarios/advwars-battle-menu.txt`
+parte do boot e avança pela abertura, escolha inicial e Battle Menu.
+O cenário `advwars-select-mode.txt` continua com mais confirmações.
+
+```sh
+NOODS_ISOLATED_DISPLAY=1 XVFB_BIN=/caminho/xvfb-extracted/usr/bin/Xvfb \
+  tools/pcsx2-lab/run-isolated-display.sh \
+  python3 tools/pcsx2_native.py --no-xvfb --require-vu1 \
+  --pcsx2 /caminho/squashfs-root/AppRun \
+  --ps2-bios /dados/ps2-bios.bin --workload /dados/noods \
+  --baseline /builds/base --candidate /builds/candidato \
+  --out /dados/native-menu-ab --variants level2 --frames 1020 --timeout 350 \
+  --host-events tools/pcsx2-lab/scenarios/advwars-battle-menu.txt \
+  --capture-checkpoints 600 780 900 960
+```
+
+Cada linha do cenário contém checkpoint de 60 frames, tecla PCSX2
+e duração da pressão em segundos do host. A= `l`, B= `k`, Start=
+`Return`. Requer display isolado; nunca simula teclas no desktop
+do usuário. Capturas opcionais requerem ImageMagick (`import`) e
+ficam na pasta privada de resultados, não no Git. Um checkpoint
+perdido ou erro de input interrompe o teste. Capturas perdidas
+são registradas separadamente.
+
+A sequência é sincronizada pelo checkpoint observado, **não** pelo
+frame em que o evento é recebido pelo DS: a latência do host e a
+duração da tecla podem alterar animações e hashes após a primeira
+entrada. Não confundir divergência provocada por input com erro
+gráfico: repetir sem input para comparar hashes e confirmar a mesma
+cena nas capturas. Não usar FPS da logo Nintendo como FPS do jogo.
+
+O `result.json` registra eventos realmente enviados, capturas e
+`windows` (métricas do resumo nativo associadas ao checkpoint de
+encerramento da janela). O manifesto guarda a sequência, o preset e
+a identidade dos insumos. Para comparar timings, mantenha a mesma
+versão do PCSX2, mesmos ELFs por variante, cena e entradas.
+Rode repetições sequenciais para confirmar diferenças pequenas;
+o FPS do host não entra na comparação do core.
+
+## Transições e input reproduzível (modo opcional --lab)
 
 Com `--events /dados/events.txt`, o arquivo de cenário tem quatro
 colunas decimais por linha: frame absoluto, máscara completa de teclas
@@ -407,3 +450,33 @@ somente quando o ambiente de testes autorizado estiver pronto.
 
 Este documento e o preset são a referência para chats futuros:
 não depender de configurações salvas apenas numa conversa.
+
+## Registro de bancada: 2026-12-15 (primeiro A/B do menu)
+
+Baseline `f5d42372fbe8`, PS2SDK 2.0.0 / GCC 15.2.0, LEVEL=2,
+PCSX2 2.8.2 com o preset estrito. O teste A/B foi feito com o ELF
+normal e as três pressões do cenário Battle Menu. Ambas as execuções
+alcançaram 1020 frames, passaram no autoteste VU1 sem Instant VU1 e
+coincidiram em todos os 17 checkpoints CT16 e ciclos de DS. Num teste
+separado sem input, os 15 checkpoints até 900 também coincidiram.
+
+O primeiro candidato (cache esparso adaptativo, recorte dos tiles e
+composição RGB5 em grupos em scanlines 3D) **foi rejeitado por custo**:
+apesar de igualar as imagens amostradas, o tempo do core aumentou em
+janelas relevantes do menu, portanto essas alterações não foram
+promovidas para a versão principal.
+
+| Checkpoint final | Core base (ms/frame) | Core candidato (ms/frame) | GPU2D A+B base (ms) | GPU2D A+B candidato (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 780 | 169,78 | 170,95 | 30,58 | 31,98 |
+| 900 | 203,42 | 204,52 | 76,30 | 77,82 |
+| 960 | 216,16 | 217,58 | 76,53 | 78,27 |
+| 1020 | 221,16 | 222,57 | 82,28 | 83,95 |
+
+São observações de uma execução por revisão, não uma análise
+estatística ou uma medição física. A redução do FPS não vem de input
+diferente nos checkpoints amostrados. A janela 900 da baseline
+gastou aproximadamente 76 ms/frame em GPU2D e 40 ms/frame em GPU3D;
+os dois somam mais da metade do tempo do core. Priorizar o perfil
+desses caminhos antes de novas mudanças. Os arquivos integrais de
+captura e os dumps permanecem privados.

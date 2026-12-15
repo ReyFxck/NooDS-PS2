@@ -2,17 +2,46 @@
 """Run ordinary NooDS-PS2 ELFs using the native profiler, without --lab."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+import sys
 import time
 
 from pcsx2_lab import ASSETS, TEMPLATE, VARIANTS, config_text, sha, stop
 
 NATIVE_VARIANTS = {**VARIANTS, "debug": ("noods-ps2-debug.elf", 0)}
+HOST_KEYS = {"l", "k", "Return", "Up", "Down", "Left", "Right", "3"}
+INPUT_HELPER = Path(__file__).with_name("pcsx2-lab") / "x11-pad.py"
+
+
+def host_events(path, frames):
+    """An external pad sequence keyed to native 60-frame log checkpoints."""
+    events = []
+    if path is None:
+        return events
+    for number, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        try:
+            frame, key, hold = line.split()
+            frame, hold = int(frame), float(hold)
+            if (frame <= 0 or frame >= frames or frame % 60 or key not in HOST_KEYS
+                    or not math.isfinite(hold) or not 0.05 <= hold <= 5
+                    or (events and frame <= events[-1]["frame"])):
+                raise ValueError()
+        except ValueError as exc:
+            raise ValueError(f"Invalid host event on line {number}") from exc
+        events.append({"frame": frame, "key": key, "hold_seconds": hold})
+    if len(events) > 256:
+        raise ValueError("At most 256 host events")
+    return events
+
 
 FRAME_RE = re.compile(
     r"M5 stream CT16: frame=(\d+) top\(hash=([0-9A-Fa-f]{8}) white=\d+/49152\) "
@@ -20,6 +49,8 @@ FRAME_RE = re.compile(
 FPS_RE = re.compile(r"interpreter benchmark: (\d+) frames in ([\d.]+) s = ([\d.]+) NDS fps")
 REV_RE = re.compile(r"Source HEAD: ([0-9a-fA-F]+) \(([^)]+)\)")
 LEVEL_RE = re.compile(r"Instrumentation: PROFILE level (\d+)")
+SUMMARY_RE = re.compile(r"\[PS2\]\[SUMMARY\] ([^\r\n]+)")
+NUMERIC_METRIC_RE = re.compile(r"(\w+)=(-?\d+(?:\.\d+)?)(?=\s|$)")
 
 
 def parse_native(log):
@@ -27,6 +58,19 @@ def parse_native(log):
                "cycles": int(cycles)} for f, top, bottom, cycles in FRAME_RE.findall(log)]
     fps = [{"frames": int(f), "guest_seconds": float(sec), "guest_fps": float(fps)}
            for f, sec, fps in FPS_RE.findall(log)]
+    # Pair only an observed summary with its subsequent native checkpoint;
+    # a missing/truncated summary must not shift all following windows.
+    windows = []
+    metrics = None
+    for match in re.finditer(SUMMARY_RE.pattern + "|" + FRAME_RE.pattern, log):
+        if match.group(1) is not None:
+            metrics = {k: float(v) if "." in v else int(v)
+                       for k, v in NUMERIC_METRIC_RE.findall(match.group(1))
+                       if k not in ("hotPc", "hotOpcode")}
+        else:
+            if metrics is not None:
+                windows.append({"end_frame": int(match.group(2)), **metrics})
+            metrics = None
     rev = REV_RE.search(log)
     level = LEVEL_RE.search(log)
     phases = ("M0 bootstrap started", "M1 data path is alive", "Constructing NooDS core",
@@ -39,7 +83,7 @@ def parse_native(log):
             "vu1_self_test": ("fallback" if re.search(r"\[VU1\].*continuing with exact EE geometry", log)
                               else "passed" if "[VU1] Self-test passed" in log else "not-observed"),
             "boot_trace": re.findall(r"\[PS2\]\[BOOT\] ([^\r\n]+)", log),
-            "frames": frames, "fps": fps,
+            "frames": frames, "fps": fps, "windows": windows,
             "errors": [line.split("[PS2]", 1)[1] for line in log.splitlines()
                        if "[PS2][ERROR]" in line or "[PS2][BLOCKED]" in line]}
 
@@ -48,7 +92,10 @@ def run(args, source, variant, out):
     name, expected_level = NATIVE_VARIANTS[variant]
     elf = source / name
     out.mkdir()
-    result = {"variant": variant, "elf_sha256": sha(elf)}
+    result = {"variant": variant, "elf_sha256": sha(elf), "host_inputs": [],
+              "captures": []}
+    pending = list(args.host_sequence)
+    capture_pending = list(args.capture_checkpoints)
     with tempfile.TemporaryDirectory(prefix="noods-native-") as tmp:
         root = Path(tmp)
         data = root / "data"
@@ -91,8 +138,39 @@ def run(args, source, variant, out):
                     if info["errors"]:
                         result["status"] = "guest-error"
                         break
-                    if info["frames"] and info["frames"][-1]["frame"] >= args.frames:
-                        result["status"] = "target-reached"
+                    current = info["frames"][-1]["frame"] if info["frames"] else 0
+                    if pending and current >= pending[0]["frame"]:
+                        event = pending.pop(0)
+                        if current != event["frame"]:
+                            result.update(status="host-event-missed", missed_event=event)
+                            break
+                        # The window belongs to the isolated PCSX2 session, not the guest.
+                        try:
+                            subprocess.run([sys.executable, str(INPUT_HELPER), event["key"],
+                                            str(event["hold_seconds"])],
+                                           check=True, timeout=event["hold_seconds"] + 8,
+                                           stdout=stdout, stderr=subprocess.STDOUT)
+                        except (OSError, subprocess.SubprocessError) as exc:
+                            result.update(status="host-input-error", error=str(exc))
+                            break
+                        result["host_inputs"].append({**event, "observed_checkpoint": current})
+                        continue
+                    while capture_pending and current >= capture_pending[0]:
+                        requested = capture_pending.pop(0)
+                        # Private optional image: never commit it with a scenario.
+                        if current != requested:
+                            result["captures"].append({"requested": requested, "status": "missed"})
+                            continue
+                        image = out / f"checkpoint-{requested}.png"
+                        try:
+                            subprocess.run(["import", "-window", "root", str(image)], check=True,
+                                           timeout=3, stdout=stdout, stderr=subprocess.STDOUT)
+                            result["captures"].append({"requested": requested, "status": "captured",
+                                                       "file": image.name})
+                        except (OSError, subprocess.SubprocessError):
+                            result["captures"].append({"requested": requested, "status": "failed"})
+                    if current >= args.frames:
+                        result["status"] = "target-reached" if not pending else "host-event-missed"
                         break
                     if process.poll() is not None:
                         result["status"] = "process-exited"
@@ -148,6 +226,9 @@ def main():
     p.add_argument("--frames", type=int, default=600)
     p.add_argument("--timeout", type=float, default=180)
     p.add_argument("--no-xvfb", action="store_true", help="Use an already running virtual display")
+    p.add_argument("--host-events", type=Path, help="Optional checkpoint/key/hold-seconds file for isolated X11 pad input")
+    p.add_argument("--capture-checkpoints", type=int, nargs="+", default=[],
+                   help="Optional private X11 screenshots at listed checkpoints")
     vu = p.add_mutually_exclusive_group()
     vu.add_argument("--strict-vu-timing", dest="strict_vu_timing", action="store_true", default=True, help="Disable Instant VU1 (default)")
     vu.add_argument("--instant-vu1", dest="strict_vu_timing", action="store_false", help="Compatibility with historical ELFs")
@@ -158,6 +239,14 @@ def main():
     try:
         if not (60 <= args.frames <= 36000 and args.frames % 60 == 0 and 0 < args.timeout <= 86400):
             raise ValueError("frames must be a multiple of 60; timeout must be positive")
+        args.host_sequence = host_events(args.host_events, args.frames)
+        args.capture_checkpoints = sorted(set(args.capture_checkpoints))
+        if any(not 60 <= f <= args.frames or f % 60 for f in args.capture_checkpoints):
+            raise ValueError("Capture checkpoints must be multiples of 60 within run")
+        if (args.host_sequence or args.capture_checkpoints) and (
+                not args.no_xvfb or os.environ.get("NOODS_ISOLATED_DISPLAY") != "1"
+                or not os.environ.get("DISPLAY")):
+            raise ValueError("Host events/captures require the isolated virtual display wrapper and --no-xvfb")
         if not args.pcsx2.is_file() or not os.access(args.pcsx2, os.X_OK):
             raise ValueError("Missing PCSX2 executable")
         if not args.no_xvfb and not shutil.which("xvfb-run"):
@@ -184,7 +273,8 @@ def main():
                 "inputs_sha256": {f: sha(args.workload / f) for f in ASSETS},
                 "ps2_bios_sha256": sha(args.ps2_bios),
                 "save_sha256": sha(args.workload / "game.sav") if (args.workload / "game.sav").is_file() else None,
-                "preset_sha256": sha(TEMPLATE)}
+                "preset_sha256": sha(TEMPLATE), "host_events": args.host_sequence,
+                "capture_checkpoints": args.capture_checkpoints}
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     summary = {}
     for variant in dict.fromkeys(args.variants):
