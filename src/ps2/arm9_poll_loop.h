@@ -62,6 +62,27 @@ inline Decoded decodeSimpleAnd(uint32_t load, uint32_t alu, uint32_t branch)
     return d;
 }
 
+// The same validated ANDS shortcut applies when the scheduler resumes at
+// the middle of a polling loop. Avoid decoding the ARM instruction again.
+inline void applyTest(const Decoded &d, uint32_t *r, uint32_t &cpsr)
+{
+    if ((d.opcode & 0xFFF00FF0u) == 0xE0100000u)
+    {
+        const uint32_t result = r[d.result] & r[d.opcode & 15u];
+        r[d.result] = result;
+        cpsr = (cpsr & 0x3FFFFFFFu) | (result & 0x80000000u) |
+            (!result ? 0x40000000u : 0u);
+    }
+    else Ps2ArmAlu::execute(d.opcode,r,&cpsr);
+}
+
+inline bool branchTaken(const Decoded &d, uint32_t cpsr)
+{
+    if (d.condition == 1) return !(cpsr & 0x40000000u);
+    if (d.condition == 0) return (cpsr & 0x40000000u) != 0;
+    return Ps2ArmAlu::conditionPassed(d.condition,cpsr);
+}
+
 template<bool Arm7 = false, typename Read>
 unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     uint32_t pc, uint32_t &nextPc, uint32_t &cycles, uint32_t budget, Read read)
@@ -82,16 +103,8 @@ unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
         cycles = loadCost;
         return 1;
     }
-    if ((d.opcode & 0xFFF00FF0u) == 0xE0100000u)
-    {
-        const uint32_t result = raw & r[d.opcode & 15u];
-        r[d.result] = result;
-        cpsr = (cpsr & 0x3FFFFFFFu) | (result & 0x80000000u) |
-            (!result ? 0x40000000u : 0u);
-    }
-    else
-        Ps2ArmAlu::execute(d.opcode, r, &cpsr);
-    const bool taken = Ps2ArmAlu::conditionPassed(d.condition, cpsr);
+    applyTest(d,r,cpsr);
+    const bool taken = branchTaken(d,cpsr);
     // Every repeated RAM read is invariant within this scheduling slot.
     // Bound the work and retain even a load-only trailing prefix.
     unsigned iterations = taken ? budget / loopCost :
@@ -129,10 +142,10 @@ unsigned runFrom(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     nextPc = pc + entry * 4u;
     if (entry == 1)
     {
-        Ps2ArmAlu::execute(d.opcode,r,&cpsr);
+        applyTest(d,r,cpsr);
         ++guest; ++cycles; nextPc = pc + 8u;
     }
-    const bool taken = Ps2ArmAlu::conditionPassed(d.condition,cpsr);
+    const bool taken = branchTaken(d,cpsr);
     const unsigned branchCost = taken ? 3u : 1u;
     if (budget - cycles < branchCost) return guest;
     ++guest; cycles += branchCost; nextPc = taken ? pc : pc + 12u;

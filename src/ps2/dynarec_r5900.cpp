@@ -12962,7 +12962,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     // Startup mailbox wait: exact call and leaf-function signatures,
     // with direct, aligned RAM reads only. Never skip MMIO or an event.
-    if (!thumb && cycleBudget >= 6 && (guestPc >> 24) == 2 &&
+    if (!thumb && cycleBudget >= 4 && (guestPc >> 24) == 2 &&
         Arm9CallWait::candidate(fastOp0, fastOp1))
     {
         Core *core = CpuBackendAccess::getCore(cpu);
@@ -12970,19 +12970,29 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         {
             uint32_t lastPage = ~0u;
             const uint8_t *page = nullptr;
-            auto read = [&](uint32_t address, uint32_t &value) {
+            auto readWords = [&](uint32_t address, uint32_t *out, unsigned words) {
                 if ((address >> 24) != 2 || (address & 3u)) return false;
-                if ((address >> 12) != lastPage)
+                while (words)
                 {
-                    lastPage = address >> 12;
-                    page = memory->getDirectReadPageCached(0,address);
+                    if ((address >> 24) != 2) return false;
+                    if ((address >> 12) != lastPage)
+                    {
+                        lastPage = address >> 12;
+                        page = memory->getDirectReadPageCached(0,address);
+                    }
+                    if (!page) return false;
+                    const unsigned available = (4096u - (address & 4095u))/4u;
+                    const unsigned n = std::min(available,words);
+                    std::memcpy(out,page+(address&4095u),n*4u);
+                    address+=n*4u; out+=n; words-=n;
                 }
-                if (!page) return false;
-                std::memcpy(&value,page+(address&4095u),4);
                 return true;
             };
+            auto read = [&](uint32_t address,uint32_t &value) {
+                return readWords(address,&value,1);
+            };
             const uint32_t lr = CpuBackendAccess::readReg(cpu,14);
-            const auto d = Arm9CallWait::decode(guestPc,fastOp0,fastOp1,lr,read);
+            const auto d = Arm9CallWait::decodeSpan(guestPc,fastOp0,fastOp1,lr,readWords);
             if (d.valid)
             {
                 uint32_t regs[16];
@@ -12990,7 +13000,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                 regs[14]=lr;
                 uint32_t flags=CpuBackendAccess::readCpsr(cpu),next=guestPc,cycles=0;
                 const unsigned n=Arm9CallWait::run(d,regs,flags,next,cycles,cycleBudget,read);
-                if (n)
+                if (n>=2)
                 {
                     uint32_t op0,op1;
                     const uint8_t writes[]={0,1,2,3,14};

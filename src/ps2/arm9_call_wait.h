@@ -33,8 +33,8 @@ inline bool candidate(uint32_t op, uint32_t next)
         (op == outerOps[3] && next == outerOps[4]) || (op == innerOps[8] && (next >> 24) == 2);
 }
 
-template<class Read>
-Decoded decode(uint32_t pc, uint32_t op, uint32_t next, uint32_t lr, Read read)
+template<class ReadWords>
+Decoded decodeSpan(uint32_t pc, uint32_t op, uint32_t next, uint32_t lr, ReadWords readWords)
 {
     Decoded d;
     if (!candidate(op,next)) return d;
@@ -56,37 +56,55 @@ Decoded decode(uint32_t pc, uint32_t op, uint32_t next, uint32_t lr, Read read)
         if (lr & 3u) return {};
         d.outer = lr - 12u;
     }
-    uint32_t branch = 0;
+    uint32_t outer[5], inner[10];
+    if (!readWords(d.outer,outer,5)) return {};
+    const uint32_t branch=outer[2];
+    if ((branch & 0xFF000000u) != outerOps[2]) return {};
     for (unsigned i=0;i<5;++i)
-    {
-        uint32_t word;
-        if (!read(d.outer+i*4u,word)) return {};
-        if (i == 2)
-        {
-            if ((word & 0xFF000000u) != outerOps[2]) return {};
-            branch = word;
-        }
-        else if (word != outerOps[i]) return {};
-    }
+        if (i!=2 && outer[i]!=outerOps[i]) return {};
     const uint32_t displacement = (branch & 0x800000u ? 0xFC000000u : 0u) |
         ((branch & 0xFFFFFFu) << 2);
     d.inner = d.outer + 16u + displacement;
+    if (!readWords(d.inner,inner,10)) return {};
     for (unsigned i=0;i<9;++i)
-    {
-        uint32_t word;
-        if (!read(d.inner+i*4u,word) || word != innerOps[i]) return {};
-    }
+        if (inner[i]!=innerOps[i]) return {};
     if (!inOuter)
     {
         const unsigned offset = pc - d.inner;
         if (offset >= 36u || (offset & 3u)) return {};
         d.entry = 5u + offset/4u;
     }
+    // Compare both live pipeline words against the verified snapshots.
+    // Only the outer branch's fall-through is outside those two spans.
     uint32_t current, following;
-    if (!read(pc,current) || !read(pc+4u,following) || current != op || following != next ||
-        !read(d.inner+36u,d.literal)) return {};
+    if (inOuter)
+    {
+        current=outer[d.entry];
+        if (d.entry==4)
+        {
+            if (!readWords(pc+4u,&following,1)) return {};
+        }
+        else following=outer[d.entry+1];
+    }
+    else
+    {
+        current=inner[d.entry-5];
+        following=inner[d.entry-4];
+    }
+    if (current!=op || following!=next) return {};
+    d.literal=inner[9];
     d.valid = true;
     return d;
+}
+
+template<class Read>
+Decoded decode(uint32_t pc, uint32_t op, uint32_t next, uint32_t lr, Read read)
+{
+    return decodeSpan(pc,op,next,lr,[&](uint32_t address,uint32_t *out,unsigned words) {
+        for (unsigned i=0;i<words;++i)
+            if (!read(address+i*4u,out[i])) return false;
+        return true;
+    });
 }
 
 template<class Read>
@@ -130,7 +148,9 @@ unsigned run(const Decoded &d, uint32_t *r, uint32_t &flags, uint32_t &next,
             case 1: r[1]=r[4]; entry=2; break;
             case 2: r[14]=d.outer+12u; entry=5; break;
             case 3:
-                Ps2ArmAlu::execute(outerOps[3],r,&flags); entry=4; break;
+                flags=(flags&0x0FFFFFFFu)|(r[0]&0x80000000u)|
+                    (r[0]==0?0x40000000u:0u)|0x20000000u;
+                entry=4; break;
             case 4:
                 if (!(flags & 0x40000000u))
                 {
@@ -149,7 +169,12 @@ unsigned run(const Decoded &d, uint32_t *r, uint32_t &flags, uint32_t &next,
                 if (!read(r[1]+0x388u,value)) { next=d.inner+16u; return guest; }
                 r[0]=value; entry=10; break;
             }
-            case 10: Ps2ArmAlu::execute(innerOps[5],r,&flags); entry=11; break;
+            case 10: {
+                const uint32_t result=r[0]=r[2]&r[0]; // ANDS r0,r2,r0, no shift
+                flags=(flags&0x3FFFFFFFu)|(result&0x80000000u)|
+                    (result==0?0x40000000u:0u);
+                entry=11; break;
+            }
             case 11: if (flags&0x40000000u) r[3]=0; entry=12; break;
             case 12: r[0]=r[3]; entry=13; break;
             case 13:

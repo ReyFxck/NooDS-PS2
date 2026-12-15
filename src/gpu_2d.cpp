@@ -420,11 +420,12 @@ void Gpu2D::drawScanline(int line)
         }
     }
 
-    // With no enabled layers on engine B there is no capture consumer or
-    // affine state to advance in text mode. Convert and brighten the
-    // uniform backdrop once rather than per pixel; preserve the raw line
-    // (RGB5) just as the ordinary B display path does.
-    if (engine && plainTextMode && ((dispCnt >> 16) & 3u) == 1 &&
+    // With no enabled layers in text mode, the raw line is a uniform
+    // backdrop. Engine A must preserve RGB6 before master brightness for
+    // capture, including display-off mode. Engine B keeps its RGB5 line.
+    const unsigned backdropDisplayMode = (dispCnt >> 16) & 3u;
+    if (plainTextMode && (backdropDisplayMode == 1 ||
+        (!engine && backdropDisplayMode == 0)) &&
         !(dispCnt & 0x1F00u) && bldCnt == 0)
     {
 #ifdef NOODS_PS2_PORTABLE_TEST
@@ -438,14 +439,15 @@ void Gpu2D::drawScanline(int line)
             if (profileEnabled) runProfile.uniformBackdropLines++;
 #endif
             const uint32_t backdrop = gpu2dLoad16(palette, 0) & ~BIT(15);
-            uint32_t color = gpu2dRgb5ToRgb6(backdrop);
+            const uint32_t rawColor = gpu2dRgb5ToRgb6(backdrop);
+            uint32_t color = backdropDisplayMode == 0 ? 0xFFFFFFFFu : rawColor;
             if (masterBrightFactor && (masterBrightMode == 1 || masterBrightMode == 2))
             {
                 const uint8_t *table = masterBrightMode == 1 ? masterBrightUp : masterBrightDown;
                 color = table[color & 63u] | (table[(color >> 6) & 63u] << 6) |
                     (table[(color >> 12) & 63u] << 12);
             }
-            gpu2dFill32(layers[0], 256, backdrop);
+            gpu2dFill32(layers[0], 256, engine ? backdrop : rawColor);
             gpu2dFill32(&framebuffer[line * 256], 256, color);
             return;
         }
@@ -712,7 +714,8 @@ void Gpu2D::drawScanline(int line)
                     localAlphaCache : persistentAlphaCache;
                 // The channel-32 terms uniquely identify the clamped
                 // coefficients. Palette edits don't change this pure math.
-                alphaCache.prepare(alphaMulA[32] | (unsigned(alphaMulB[32])<<8));
+                alphaCache.prepare(alphaMulA[32] | (unsigned(alphaMulB[32])<<8),
+                    !Settings::getThreaded2D());
                 uint32_t last3D = 0, last3DLower = 0, last3DBlend = 0;
                 bool alpha3DPairValid = false;
                 auto blend5Cached = [&](uint32_t top, uint32_t lower) -> uint32_t
@@ -1750,43 +1753,24 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 (void)writes;
                 continue;
             }
+            const unsigned flipMask=xStep<0?7u:0u;
+            const int left=i-fineX;
+            const unsigned visited=gpu2dVisitTextTexels<8>(indices,begin,end,
+                [&](unsigned j,unsigned index) {
+                    putTextPixel(left+static_cast<int>(j^flipMask),pal,
+                        static_cast<uint8_t>(index));
+                });
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
             if (textDetail)
             {
-                uint64_t skipped = indices;
-                for (int j = 0; j < begin && skipped; j++, skipped >>= 8)
-                {
-                    textDetail->pixelsVisited++;
-                    textDetail->clipped++;
-                }
+                const int rowEnd=gpu2dTextRowEnd<8>(indices);
+                const unsigned visible=std::max(0,std::min(end,rowEnd)-begin);
+                textDetail->pixelsVisited+=rowEnd;
+                textDetail->clipped+=rowEnd-visible;
+                textDetail->transparent+=visible-visited;
             }
 #endif
-            indices >>= begin * 8;
-            int x = firstX + begin * xStep;
-            for (int j = begin; j < end && indices;
-                j++, x += xStep, indices >>= 8)
-            {
-                GPU2D_DETAIL_INC(textDetail, pixelsVisited, 1);
-                const uint8_t index = indices & 0xFF;
-                if (!index)
-                {
-                    GPU2D_DETAIL_INC(textDetail, transparent, 1);
-                }
-                else
-                {
-                    putTextPixel(x, pal, index);
-                }
-            }
-#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-            if (textDetail)
-            {
-                for (int j = end; j < 8 && indices; j++, indices >>= 8)
-                {
-                    textDetail->pixelsVisited++;
-                    textDetail->clipped++;
-                }
-            }
-#endif
+            (void)visited;
         }
     }
     else // 4-bit
@@ -1918,46 +1902,24 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 (void)writes;
                 continue;
             }
+            const unsigned flipMask=xStep<0?7u:0u;
+            const int left=i-fineX;
+            const unsigned visited=gpu2dVisitTextTexels<4>(indices,begin,end,
+                [&](unsigned j,unsigned index) {
+                    putTextPixel(left+static_cast<int>(j^flipMask),pal,
+                        static_cast<uint8_t>(index));
+                });
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
             if (textDetail)
             {
-                uint32_t skipped = indices;
-                for (int j = 0; j < begin && skipped; j++, skipped >>= 4)
-                {
-                    textDetail->pixelsVisited++;
-                    textDetail->clipped++;
-                }
+                const int rowEnd=gpu2dTextRowEnd<4>(indices);
+                const unsigned visible=std::max(0,std::min(end,rowEnd)-begin);
+                textDetail->pixelsVisited+=rowEnd;
+                textDetail->clipped+=rowEnd-visible;
+                textDetail->transparent+=visible-visited;
             }
 #endif
-            indices >>= begin * 4;
-            int x = firstX + begin * xStep;
-
-            // Process 8 pixels (one tile row) in chunks.
-            // Since we already know indices != 0, at least one pixel is opaque.
-            // Process 4 pixels at a time using 16-bit loads from the palette.
-            for (int j = begin; j < end && indices; j++, x += xStep, indices >>= 4)
-            {
-                GPU2D_DETAIL_INC(textDetail, pixelsVisited, 1);
-                const uint8_t index = indices & 0xF;
-                if (!index)
-                {
-                    GPU2D_DETAIL_INC(textDetail, transparent, 1);
-                }
-                else
-                {
-                    putTextPixel(x, pal, index);
-                }
-            }
-#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-            if (textDetail)
-            {
-                for (int j = end; j < 8 && indices; j++, indices >>= 4)
-                {
-                    textDetail->pixelsVisited++;
-                    textDetail->clipped++;
-                }
-            }
-#endif
+            (void)visited;
         }
     }
 }

@@ -230,22 +230,60 @@ inline uint32_t gpu2dBlendAlpha5(uint32_t top, uint32_t lower,
     return r | (g << 6) | (blue << 12);
 }
 
+// Exact per-channel pair table: both contributions are independently
+// truncated before addition, matching DS alpha semantics. Only 1 KiB per
+// persistent cache, and built lazily for frequently changing color pairs.
+struct Gpu2DAlpha5Table
+{
+    uint8_t values[1024];
+    void build(const uint8_t *a,const uint8_t *b)
+    {
+        for (unsigned x=0;x<32;++x)
+        for (unsigned y=0;y<32;++y)
+        {
+            unsigned sum=a[x*2]+b[y*2];
+            values[(x<<5)|y]=sum>63?63:sum;
+        }
+    }
+    inline uint32_t blend(uint32_t top,uint32_t lower) const
+    {
+        const unsigned r=values[((top&31u)<<5)|(lower&31u)];
+        const unsigned g=values[(top&0x3E0u)|((lower>>5)&31u)];
+        const unsigned b=values[((top>>5)&0x3E0u)|((lower>>10)&31u)];
+        return r|(g<<6)|(b<<12);
+    }
+};
+
 // Cache pure RGB5 blend results. Reuse across synchronous scanlines only
-// with the same coefficient context.
+// with the same coefficient context. The last-pair path avoids hashing the
+// same palette-color pair on long runs of identical background pixels.
 struct Gpu2DAlpha5Cache
 {
     uint32_t keys[16];
     uint32_t values[16];
     uint32_t valid = 0;
     unsigned coefficientKey = ~0u;
-    void prepare(unsigned key)
+    uint32_t lastKey=~0u, lastValue=0;
+    unsigned misses=0;
+    bool tableReady=false, allowTable=true;
+    Gpu2DAlpha5Table table;
+    void prepare(unsigned key,bool persistent=true)
     {
-        if (coefficientKey != key) { coefficientKey=key; valid=0; }
+        if (coefficientKey != key || persistent!=allowTable)
+        {
+            coefficientKey=key; valid=0; lastKey=~0u;
+            misses=0; tableReady=false; allowTable=persistent;
+        }
     }
     inline uint32_t blend(uint32_t top, uint32_t lower,
         const uint8_t *a, const uint8_t *b, bool &hit)
     {
         const uint32_t key = (top & 0x7FFFu) | ((lower & 0x7FFFu) << 15);
+        if (lastKey==key)
+        {
+            hit=true;
+            return lastValue;
+        }
         const unsigned slot = (key ^ (key >> 5) ^ (key >> 10) ^
             (key >> 15) ^ (key >> 20) ^ (key >> 25)) & 15u;
         hit = (valid & (1u << slot)) && keys[slot] == key;
@@ -253,9 +291,17 @@ struct Gpu2DAlpha5Cache
         {
             keys[slot] = key;
             valid |= 1u << slot;
-            values[slot] = gpu2dBlendAlpha5(top, lower, a, b);
+            // Do not build a table for short-lived coefficient settings.
+            if (allowTable && !tableReady && ++misses>=512)
+            {
+                table.build(a,b);
+                tableReady=true;
+            }
+            values[slot] = tableReady ? table.blend(top,lower) :
+                gpu2dBlendAlpha5(top, lower, a, b);
         }
-        return values[slot];
+        lastKey=key; lastValue=values[slot];
+        return lastValue;
     }
 };
 
@@ -450,6 +496,50 @@ inline unsigned gpu2dWriteOpaqueTextTile(uint32_t *out, const uint8_t *palette,
     return 8;
 }
 
+// Visit only nonzero palette indices in packed order. Transparent runs
+// can skip several texels at once. For 8bpp use two 32-bit halves rather
+// than a 64-bit count-trailing-zeros helper on the R5900.
+template<unsigned Bits, typename Packed, typename Visit>
+inline __attribute__((always_inline)) unsigned gpu2dVisitTextTexels(
+    Packed indices, unsigned begin, unsigned end, Visit visit)
+{
+    constexpr unsigned mask=(1u<<Bits)-1u;
+    if (begin>=end || begin>=8 || !indices) return 0;
+    if (end>8) end=8;
+    indices >>= begin*Bits;
+    unsigned count=0;
+    for (unsigned j=begin;j<end && indices;)
+    {
+        unsigned index=indices&mask;
+        if (!index)
+        {
+            const uint32_t low=static_cast<uint32_t>(indices);
+            const unsigned zeros=low ? __builtin_ctz(low) :
+                32u+__builtin_ctz(static_cast<uint32_t>(static_cast<uint64_t>(indices)>>32));
+            const unsigned skip=zeros/Bits;
+            j+=skip;
+            if (j>=end) break;
+            indices >>= skip*Bits;
+            index=indices&mask;
+        }
+        visit(j,index);
+        ++count; ++j; indices >>= Bits;
+    }
+    return count;
+}
+
+// Exclusive end of the nonzero span, used only for sampled diagnostics.
+// Matches the previous scalar loop's early termination at a zero suffix.
+template<unsigned Bits, typename Packed>
+inline unsigned gpu2dTextRowEnd(Packed indices)
+{
+    const uint32_t high=static_cast<uint32_t>(static_cast<uint64_t>(indices)>>32);
+    const uint32_t low=static_cast<uint32_t>(indices);
+    const unsigned bits=high?64u-__builtin_clz(high):
+        (low?32u-__builtin_clz(low):0u);
+    return (bits+Bits-1u)/Bits;
+}
+
 // Whole visible tile with all destination slots free. Index zero must
 // preserve both existing color and layer ID. No priority/window branches
 // are needed once the caller has established those invariants.
@@ -457,18 +547,11 @@ template<unsigned Bits, typename Packed>
 inline unsigned gpu2dWriteSparseTextTile(uint32_t *out, int8_t *ids,
     const uint8_t *palette, Packed indices, bool flip, unsigned bg)
 {
-    constexpr unsigned mask = (1u << Bits) - 1;
-    unsigned writes = 0;
-    for (int j = 0; j < 8 && indices; ++j, indices >>= Bits)
-    {
-        const unsigned index = indices & mask;
-        if (!index) continue;
-        const int x = flip ? 7 - j : j;
-        out[x] = 0x8000u | gpu2dLoad16(palette, index * 2u);
-        ids[x] = bg;
-        ++writes;
-    }
-    return writes;
+    return gpu2dVisitTextTexels<Bits>(indices,0,8,[&](unsigned j,unsigned index) {
+        const unsigned x=flip?7-j:j;
+        out[x]=0x8000u|gpu2dLoad16(palette,index*2u);
+        ids[x]=bg;
+    });
 }
 
 // Decoded sparse rows may repeat across tile-map entries. Cache the
@@ -499,23 +582,23 @@ struct Gpu2DSparseTextCache
         if (hit)
         {
             unsigned mask=e.mask;
-            for (unsigned x=0;mask;++x,mask>>=1)
-                if (mask&1u) { out[x]=e.colors[x]; ids[x]=bg; }
+            while (mask)
+            {
+                const unsigned x=__builtin_ctz(mask);
+                mask&=mask-1;
+                out[x]=e.colors[x]; ids[x]=bg;
+            }
             return e.count;
         }
         e.palette=palette; e.indices=indices; e.flip=flip;
         e.mask=e.count=0;
-        constexpr unsigned indexMask=(1u<<Bits)-1;
-        for (unsigned j=0;j<8 && indices;++j,indices>>=Bits)
-        {
-            const unsigned index=indices&indexMask;
-            if (!index) continue;
+        e.count=gpu2dVisitTextTexels<Bits>(indices,0,8,[&](unsigned j,unsigned index) {
             const unsigned x=flip?7-j:j;
             const uint32_t color=0x8000u|gpu2dLoad16(palette,index*2u);
             e.colors[x]=out[x]=color;
             ids[x]=bg;
-            e.mask|=1u<<x; ++e.count;
-        }
+            e.mask|=1u<<x;
+        });
         return e.count;
     }
 };

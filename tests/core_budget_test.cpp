@@ -700,6 +700,53 @@ namespace
             core->memory.write<uint32_t>(0,inner+20u,0xE1A00000u);
             assert(!Arm9CallWait::decode(outer,Arm9CallWait::outerOps[0],
                 Arm9CallWait::outerOps[1],0,read).valid);
+            // Both signature spans may straddle different 4 KiB pages.
+            // No stale mailbox literal or pipeline word may be accepted.
+            const uint32_t crossOuter=pc+0x3FF0u,crossInner=pc+0x5FF0u;
+            const uint32_t crossBranch=0xEB000000u|(((crossInner-crossOuter-16u)>>2)&0xFFFFFFu);
+            uint32_t outerWords[6],innerWords[10];
+            for (unsigned i=0;i<5;++i)
+                outerWords[i]=i==2?crossBranch:Arm9CallWait::outerOps[i];
+            outerWords[5]=0xE1A00000u;
+            for (unsigned i=0;i<9;++i) innerWords[i]=Arm9CallWait::innerOps[i];
+            innerWords[9]=literal;
+            for (unsigned i=0;i<6;++i) core->memory.write<uint32_t>(0,crossOuter+i*4,outerWords[i]);
+            for (unsigned i=0;i<10;++i) core->memory.write<uint32_t>(0,crossInner+i*4,innerWords[i]);
+            unsigned spanCalls=0;
+            auto spanRead=[&](uint32_t addr,uint32_t *out,unsigned words) {
+                ++spanCalls;
+                for (unsigned i=0;i<words;++i)
+                    if (!read(addr+i*4,out[i])) return false;
+                return true;
+            };
+            for (unsigned entry=0;entry<14;++entry)
+            {
+                const bool inOuter=entry<5;
+                const unsigned index=inOuter?entry:entry-5;
+                const uint32_t livePc=(inOuter?crossOuter:crossInner)+index*4u;
+                const uint32_t *ops=inOuter?outerWords:innerWords;
+                spanCalls=0;
+                auto d=Arm9CallWait::decodeSpan(livePc,ops[index],ops[index+1],
+                    crossOuter+12,spanRead);
+                assert(d.valid && d.entry==entry && d.literal==literal);
+                assert(spanCalls==(entry==4?3u:2u));
+                assert(!Arm9CallWait::decodeSpan(livePc,ops[index],ops[index+1]^1,
+                    crossOuter+12,spanRead).valid);
+            }
+            for (unsigned entry=0;entry<14;++entry)
+            {
+                const bool inOuter=entry<5;
+                const unsigned index=inOuter?entry:entry-5;
+                const uint32_t addr=(inOuter?crossOuter:crossInner)+index*4u;
+                const uint32_t word=(inOuter?outerWords:innerWords)[index];
+                core->memory.write<uint32_t>(0,addr,word^1u);
+                assert(!Arm9CallWait::decodeSpan(crossOuter,outerWords[0],outerWords[1],
+                    crossOuter+12,spanRead).valid);
+                core->memory.write<uint32_t>(0,addr,word);
+            }
+            core->memory.write<uint32_t>(0,crossInner+36,literal+4);
+            assert(Arm9CallWait::decodeSpan(crossOuter,outerWords[0],outerWords[1],
+                crossOuter+12,spanRead).literal==literal+4);
             std::puts("ARM9 SDK mailbox call wait differential: OK");
         }
         // Actual ARM interpreter differential for the card polling shape.

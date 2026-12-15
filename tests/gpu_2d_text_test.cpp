@@ -36,6 +36,37 @@ static void put16(uint8_t *p, uint16_t value)
     p[1] = value >> 8;
 }
 
+template<unsigned Bits,class Packed>
+static void checkTransparentVisits(Packed indices)
+{
+    constexpr unsigned mask=(1u<<Bits)-1;
+    unsigned expectedEnd=0;
+    for (unsigned i=0;i<8;++i)
+        if ((indices>>(i*Bits))&mask) expectedEnd=i+1;
+    assert(gpu2dTextRowEnd<Bits>(indices)==expectedEnd);
+    for (unsigned begin=0;begin<=8;++begin)
+    for (unsigned end=begin;end<=8;++end)
+    {
+        unsigned count=0, last=0;
+        uint32_t visited[8]={};
+        const unsigned actual=gpu2dVisitTextTexels<Bits>(indices,begin,end,
+            [&](unsigned j,unsigned index) {
+                assert(j>=begin && j<end && index!=0);
+                assert(!count || last<j);
+                last=j; visited[j]=index; ++count;
+            });
+        unsigned expected=0;
+        for (unsigned j=0;j<8;++j)
+        {
+            const unsigned index=j>=begin && j<end ?
+                (indices>>(j*Bits))&mask : 0u;
+            assert(visited[j]==index);
+            expected+=index!=0;
+        }
+        assert(actual==count && count==expected);
+    }
+}
+
 int main()
 {
     // Exhaust all single-byte/nibble values at all eight positions, plus
@@ -66,6 +97,25 @@ int main()
         }
     }
 
+    // All single-nonzero positions and clipping combinations, including
+    // zero low halves for 8bpp and long leading/trailing transparent runs.
+    checkTransparentVisits<4>(uint32_t(0));
+    checkTransparentVisits<8>(uint64_t(0));
+    for (unsigned pos=0;pos<8;++pos)
+    for (unsigned value=1;value<256;++value)
+    {
+        checkTransparentVisits<4>(uint32_t(value&15)<<(pos*4));
+        checkTransparentVisits<8>(uint64_t(value)<<(pos*8));
+    }
+    for (unsigned trial=0;trial<10000;++trial)
+    {
+        uint32_t row4=randomWord();
+        uint64_t row8=uint64_t(randomWord())|(uint64_t(randomWord())<<32);
+        if (trial&1) { row4 &= randomWord(); row8 &= uint64_t(randomWord())<<32; }
+        checkTransparentVisits<4>(row4);
+        checkTransparentVisits<8>(row8);
+    }
+
     // Every uniform row, including flipped and intentionally 4-byte-aligned writes.
     for (unsigned value = 0; value < 256; ++value)
     for (bool flip : {false, true})
@@ -83,6 +133,10 @@ int main()
     {
         uint8_t ta[64], tb[64];
         for (unsigned c=0;c<64;c++) { ta[c]=gpu2dAlphaTerm(c,a); tb[c]=gpu2dAlphaTerm(c,b); }
+        Gpu2DAlpha5Table table;
+        table.build(ta,tb);
+        Gpu2DAlpha5Cache cache;
+        cache.prepare(ta[32] | (unsigned(tb[32])<<8));
         for (unsigned x=0;x<32;x++)
         for (unsigned y=0;y<32;y++)
         {
@@ -96,7 +150,20 @@ int main()
                 expected |= std::min(63u,(aa*a)/16u+(bb*b)/16u)<<(channel*6);
             }
             assert(gpu2dBlendAlpha5(top,lower,ta,tb)==expected);
+            assert(table.blend(top,lower)==expected);
+            bool hit=false;
+            assert(cache.blend(top,lower,ta,tb,hit)==expected);
+            assert(cache.blend(top,lower,ta,tb,hit)==expected && hit);
         }
+        assert(cache.tableReady);
+        cache.prepare(ta[32] | (unsigned(tb[32])<<8),false);
+        for (unsigned i=0;i<100;++i)
+        {
+            const uint32_t top=randomWord(),lower=randomWord();
+            bool hit=false;
+            assert(cache.blend(top,lower,ta,tb,hit)==gpu2dBlendAlpha5(top,lower,ta,tb));
+        }
+        assert(!cache.tableReady);
     }
 
     for (unsigned a = 1; a <= 64; a++)
@@ -200,15 +267,18 @@ int main()
                 for (auto pixel : ref) assert((pixel & 0x3FFFFu) == (31u | (31u << 12)));
         }
 
-        if (engine == 1)
+        // Blank displays still read the live palette backdrop and apply
+        // brightness. For engine A, verify the pre-brightness capture line
+        // even when the LCD is disabled.
+        for (unsigned display = engine ? 1u : 0u; display <= 1; ++display)
         {
-            // Blank engine B still renders the live palette backdrop and
-            // master brightness, including arbitrary no-layer windows.
-            for (unsigned n = 0; n < 96; ++n)
+            for (unsigned n = 0; n < 128; ++n)
             {
                 const int line = n % 192;
                 put16(palette, randomWord());
-                gpu.writeDispCnt(~0u, 0x10000u | ((n & 7u) << 13));
+                gpu.writeDispCnt(~0u, (display << 16) | ((n & 7u) << 13));
+                gpu.writeWinIn(0xFFFF, randomWord() & 0x3F3F);
+                gpu.writeWinOut(0xFFFF, randomWord() & 0x3F3F);
                 gpu.writeBldCnt(0xFFFF, 0);
                 gpu.writeMasterBright(0xFFFF, ((n / 32u) << 14) | (n & 31u));
                 auto *frame = gpu.getFramebuffer() + line * 256;
