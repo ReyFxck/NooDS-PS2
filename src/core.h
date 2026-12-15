@@ -80,6 +80,7 @@ struct CoreRunProfile
 {
     uint64_t arm9Opcodes = 0;
     uint64_t arm7Opcodes = 0;
+    uint64_t arm9IdleBranches = 0, arm7IdleBranches = 0;
     uint64_t arm9BlockFilterHits = 0;
     uint64_t arm9BlockExecutions = 0;
     uint64_t arm9BlockChainedExecutions = 0;
@@ -141,6 +142,9 @@ class Core
         // executing native blocks (0 = original lockstep interleaving).
         void setSyncQuantum(uint32_t cycles) { syncQuantum = cycles; }
         uint32_t getSyncQuantum() const { return syncQuantum; }
+        // Only the PS2 frontend opts in; portable differential tests can
+        // explicitly compare scalar and batched execution.
+        void setIdlePairBatching(bool enabled) { idlePairBatching = enabled; }
 
         // Optional architecture-neutral ARM9 block runner. Positive values are
         // exact committed cycles. Zero is a transient non-budget fallback.
@@ -247,6 +251,7 @@ class Core
         Arm9BlockRunner arm9BlockRunner = nullptr;
         uint8_t arm9RunnerMinimum = 1;
         uint32_t syncQuantum = NOODS_SYNC_QUANTUM_DEFAULT;
+        bool idlePairBatching = false;
 
         static constexpr size_t ARM9_BLOCK_FILTER_SLOTS = 2048;
         uint32_t arm9BlockHotPc[ARM9_BLOCK_FILTER_SLOTS] = {};
@@ -361,6 +366,7 @@ class Core
 
         void resetCycles();
 
+        bool tryIdlePairUntil(uint32_t deadline);
         void runNdsFrame();
         void runGbaFrame();
 };

@@ -573,3 +573,70 @@ coincidiram com a referência escalar e os ciclos DS foram iguais.
 A ROM gerada é pequena (28 KiB), não inclui dumps e pode ser gerada
 novamente numa máquina limpa. Os testes do fixture e do runner são
 incluídos na CI; a execução real requer os dumps privados e o PCSX2.
+
+### CI, experimento de tiles e branch ociosa
+
+A build d7dbb4e passou na CI (run 49671415893). Os artefatos reais
+RELEASE, PROFILE L1 e PROFILE L2 foram baixados dessa execução e
+testados no fixture original com o gate `--expect-ct16`: todos
+chegaram ao frame 60, com VU1 aprovada, hash superior 809CADC5,
+inferior E4EF2DC5 e 33.611.400 ciclos DS.
+
+O experimento de cache esparso de tiles (materializar cores só na
+segunda ocorrência consecutiva) foi **rejeitado**. Em 1500 frames
+sem input os 25 checkpoints coincidiram, e no menu os 17 checkpoints
+e contagens de CPU também coincidiram, mas o core ficou cerca de
+0,3 ms/frame mais lento nas janelas estáveis do Battle Menu (900:
+203,16 → 203,46 ms; 960: 215,48 → 215,78 ms; 1020:
+220,81 → 221,11 ms). O fixture sozinho ganhou cerca de 1,4 ms de
+GPU2D, insuficiente para justificar a regressão no jogo priorizado.
+
+O mesmo fixture expôs milhões de branches `B .` ociosas por janela
+em ambos os CPUs. A candidata seguinte agrupa somente o par de
+branches ARM incondicionais para o próprio endereço, com ambos os
+CPUs ativos, quantum zero e pipeline validado em RAM direta. A
+contagem de inícios de instruções antes do próximo evento mantém
+os tempos de 3 ciclos ARM9 e 6 ciclos globais ARM7; uma instrução
+iniciada antes do evento pode terminar depois, assim como no
+scheduler escalar. Não altera o estado das CPUs, não atravessa
+nenhum evento, não acelera o relógio DS e não pula frames.
+
+| Fixture, PROFILE L2 | Base | Candidata |
+| --- | ---: | ---: |
+| FPS da janela 60 | 2,00 | 10,52 |
+| Core ms/frame, janela 60 | 499,56 | 94,22 |
+| Core ms/frame, janela 120 | 499,56 | 94,22 |
+| CT16 e ciclos nos frames 60 e 120 | referência | iguais |
+| ARM9 instruções, janela 120 | 11.203.800 | 11.203.800 |
+| ARM7 instruções, janela 120 | 5.601.900 | 5.601.900 |
+
+O novo contador idleArm9Instr/idleArm7Instr distingue as instruções
+equivalentes agrupadas. Não são instruções JIT; não acrescentam
+amostras fictícias de PC nem de fetch. O ganho de 5,26× **é exclusivo
+do fixture com as duas CPUs ociosas**, não do jogo. Testes portáteis
+comparam a aritmética com o scheduler escalar e comparam os registradores,
+pipeline, instruções e eventos de dois frames completos.
+
+A comparação em Advance Wars com a candidata idle-pair foi concluída
+no mesmo perfil L2, com VU1 self-test aprovado em todas as execuções:
+
+| Cenário | Checkpoints iguais (CT16/ciclos/CPU) | FPS acumulado base → candidata |
+| --- | ---: | ---: |
+| Sem input, 1500 frames | 25/25 | 8,32 → 8,34 |
+| Battle Menu, 1020 frames | 17/17 | 6,33 → 6,35 |
+
+Nos dois cenários, idleArm9Instr e idleArm7Instr ficaram zerados.
+As pequenas diferenças de tempo (por exemplo, 220,81 → 220,44
+ms/frame no core do menu, janela 1020) não demonstram aceleração
+por batching; podem refletir layout do executável ou variação da
+medição. A suíte portátil PROFILE_LEVEL=2 passou, incluindo o
+teste de evento que altera a instrução na RAM e confirma que o
+batch para a tempo de executar o novo opcode.
+
+Relatórios numéricos reproduzíveis, sem dumps ou capturas:
+[fixture](benchmarks/2026-12-15-idle-fixture.json),
+[sem input](benchmarks/2026-12-15-idle-no-input.json),
+[menu](benchmarks/2026-12-15-idle-menu.json).
+O exportador `tools/export_native_benchmark.py` usa uma lista
+explícita de campos permitidos; não publica logs brutos nem caminhos
+privados. A validação física do PS2 continua pendente.

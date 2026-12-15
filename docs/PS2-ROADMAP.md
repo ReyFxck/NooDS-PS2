@@ -602,3 +602,20 @@ Procedimento persistente: [PS2-PCSX2-LAB.md](PS2-PCSX2-LAB.md).
 6. Validar no PS2 físico e nos meios de armazenamento suportados antes
    de promover uma release estável. Sem esta etapa, classificar como
    experimental, mesmo com CI e PCSX2 aprovados.
+
+### Lote — par de branches ARM ociosas (13, 23, 25, 26, 31, 33, 34)
+
+O fixture original revelou dois loops ARM `B .` permanentes, o que
+consumia aproximadamente 500 ms de core por frame. O scheduler
+pode contabilizar o par sem repetir fetch/dispatch: ambos os CPUs
+devem estar ativos em ARM, opcode exato, pipeline atual igual à RAM
+direta (sem BIOS/MMIO/VRAM/ROM ou fetch cruzando página) e quantum
+zero. Só contabiliza as instruções que iniciariam antes do próximo
+evento. Eventos e prazos ARM9/ARM7 não mudam.
+
+O frontend PS2 habilita a otimização; o core mantém uma opção para
+testes diferenciais com o caminho escalar. Os contadores de
+instruções e classe ARM branch permanecem exatos, enquanto os
+contadores idleArm9Instr/idleArm7Instr revelam o trabalho agrupado.
+Não altera o WFI/HALT geral; 31 permanece parcial. O ganho do
+fixture (~2,00 → 10,52 FPS) não representa ganho em Advance Wars.

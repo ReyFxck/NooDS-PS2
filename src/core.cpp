@@ -286,6 +286,58 @@ void Core::runGbaFrame()
     }
 }
 
+// When *both* CPUs execute the unconditional ARM B . in ordinary RAM,
+// their entire architectural state is invariant. Neither can change the
+// other's code or schedule an event. Validate both prefetched words and
+// all three instruction fetch addresses before counting their original
+// atomic execution slots up to (not including) the next scheduled event.
+bool Core::tryIdlePairUntil(uint32_t deadline)
+{
+    if (!idlePairBatching || syncQuantum || deadline <= globalCycles ||
+        !interpreter[0].shouldRun() || !interpreter[1].shouldRun())
+        return false;
+    for (unsigned cpu=0; cpu<2; ++cpu)
+    {
+        auto &interp = interpreter[cpu];
+        if (CpuBackendAccess::isThumb(interp) ||
+            CpuBackendAccess::pipelineOpcode(interp,0) != 0xEAFFFFFEu)
+            return false;
+        const uint32_t pc = CpuBackendAccess::nextInstructionAddress(interp);
+        const unsigned region = pc >> 24;
+        // Ordinary direct RAM only; exclude BIOS, IO, VRAM, ROM and
+        // cross-page prefetch. ARM7 may also execute from its own WRAM.
+        if ((region != 2 && !(cpu == 1 && region == 3)) ||
+            (pc & 3u) || (pc & 4095u) > 4084u)
+            return false;
+        const uint8_t *page = memory.getDirectReadPage(cpu != 0, pc);
+        if (!page) return false;
+        uint32_t ops[2];
+        std::memcpy(ops, page+(pc&4095u), sizeof(ops));
+        if (ops[0] != 0xEAFFFFFEu ||
+            ops[1] != CpuBackendAccess::pipelineOpcode(interp,1))
+            return false;
+    }
+    uint32_t next9, next7, count9, count7;
+    if (!coreIdleBranchSlots(globalCycles, deadline, arm9Cycles, 3, next9, count9) ||
+        !coreIdleBranchSlots(globalCycles, deadline, arm7Cycles, 6, next7, count7))
+        return false;
+    arm9Cycles = next9;
+    arm7Cycles = next7;
+    globalCycles = deadline;
+#ifdef NOODS_PROFILE
+    if (profileEnabled)
+    {
+        runProfile.arm9Opcodes += count9;
+        runProfile.arm7Opcodes += count7;
+        runProfile.arm9IdleBranches += count9;
+        runProfile.arm7IdleBranches += count7;
+        CpuBackendAccess::accountIdleBranches(interpreter[0],count9);
+        CpuBackendAccess::accountIdleBranches(interpreter[1],count7);
+    }
+#endif
+    return true;
+}
+
 void Core::runNdsFrame()
 {
     if (arm9BlockRunner)
@@ -310,6 +362,13 @@ void Core::runNdsFrame()
     while (frameCycles < 263 * 355 * 6) // 263 scanlines, 355 dots, 6 ARM9 cycles
     {
         uint32_t i = globalCycles;
+
+        // Check once per scheduled deadline, not once per instruction.
+        // Common game code does not enter this path.
+        if (idlePairBatching &&
+            CpuBackendAccess::pipelineOpcode(interpreter[0],0) == 0xEAFFFFFEu &&
+            CpuBackendAccess::pipelineOpcode(interpreter[1],0) == 0xEAFFFFFEu)
+            tryIdlePairUntil(tasks.front().cycles);
 
         // Run the CPUs until the next scheduled task
         while (tasks.front().cycles > globalCycles)

@@ -1802,6 +1802,98 @@ namespace
         return ARM9_BLOCK_RUNNER_FRAME_DEFER;
     }
 
+    void testIdlePairBatching()
+    {
+        // Compare exact arithmetic to the scalar scheduler's branch starts.
+        for (unsigned trial=0;trial<12000;++trial)
+        {
+            const uint32_t now=rnd()%10000, deadline=now+1+rnd()%500;
+            const uint32_t due=now > 12 ? now-12+rnd()%32 : now+rnd()%32;
+            const uint32_t period=(trial&1)?3:6;
+            uint32_t next=0,count=0,ref=due,refCount=0;
+            while (std::max(now,ref)<deadline)
+            {
+                ref=std::max(now,ref)+period;
+                ++refCount;
+            }
+            assert(coreIdleBranchSlots(now,deadline,due,period,next,count));
+            assert(next==ref && count==refCount);
+        }
+        uint32_t next=0,count=0;
+        assert(!coreIdleBranchSlots(0,0xFFFFFFFFu,0,6,next,count));
+        const auto b9=fixture(0x1000,true), b7=fixture(0x4000,true), fw=fixture(0x40000,false);
+        Settings::setBios9Path(b9); Settings::setBios7Path(b7); Settings::setFirmwarePath(fw);
+        Settings::setThreaded2D(0); Settings::setThreaded3D(0);
+        auto makeCore=[&](bool enabled) {
+            std::unique_ptr<Core> c(new Core());
+            c->setSyncQuantum(0);
+            c->setIdlePairBatching(enabled);
+            c->setProfileEnabled(true);
+            for(unsigned i=0;i<2;++i)
+            {
+                const uint32_t pc=0x02008000+i*0x1000;
+                c->memory.write<uint32_t>(i,pc,0xEAFFFFFEu);
+                c->memory.write<uint32_t>(i,pc+4,0xE1A00000u);
+                c->memory.write<uint32_t>(i,pc+8,0xE1A00000u);
+                CpuBackendAccess::branchTo(c->interpreter[i],pc,false);
+            }
+            return c;
+        };
+        auto scalar=makeCore(false), fast=makeCore(true);
+        // Reject stale prefetched opcodes, Thumb, and nonzero quantum.
+        fast->memory.write<uint32_t>(0,0x02008004,0xE2800001u);
+        assert(!fast->tryIdlePairUntil(fast->globalCycles+12));
+        fast->memory.write<uint32_t>(0,0x02008004,0xE1A00000u);
+        fast->setSyncQuantum(1);
+        assert(!fast->tryIdlePairUntil(fast->globalCycles+12));
+        fast->setSyncQuantum(0);
+        CpuBackendAccess::branchTo(fast->interpreter[0],0x02008000,true);
+        assert(!fast->tryIdlePairUntil(fast->globalCycles+12));
+        CpuBackendAccess::branchTo(fast->interpreter[0],0x02008000,false);
+        unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
+        // During the second frame a scheduled event replaces the idle
+        // opcodes. The old prefetched branch may execute once as usual,
+        // then MOV must run before the CPUs can batch the new self-loop.
+        auto mutate = [](Core &c) {
+            for(unsigned i=0;i<2;++i)
+            {
+                const uint32_t pc=0x02008000+i*0x1000;
+                c.memory.write<uint32_t>(i,pc,0xE3A00007u); // MOV r0,#7
+                c.memory.write<uint32_t>(i,pc+4,0xEAFFFFFEu);
+            }
+        };
+        std::function<void()> scalarEvent=[&]{ mutate(*scalar); };
+        std::function<void()> fastEvent=[&]{ mutate(*fast); };
+        for(unsigned frame=0;frame<2;++frame)
+        {
+            if(frame==1)
+            {
+                scalar->schedule(Task(&scalarEvent,127,TASK_PROFILE_OTHER));
+                fast->schedule(Task(&fastEvent,127,TASK_PROFILE_OTHER));
+            }
+            scalar->runNdsFrame(); fast->runNdsFrame();
+            assert(fast->globalCycles==scalar->globalCycles);
+            assert(fast->arm9Cycles==scalar->arm9Cycles && fast->arm7Cycles==scalar->arm7Cycles);
+            assert(fast->frameCycles==scalar->frameCycles);
+            assert(fast->getRunProfile().arm9Opcodes==scalar->getRunProfile().arm9Opcodes);
+            assert(fast->getRunProfile().arm7Opcodes==scalar->getRunProfile().arm7Opcodes);
+            assert(fast->getRunProfile().taskExecutions==scalar->getRunProfile().taskExecutions);
+            assert(fast->getRunProfile().arm9IdleBranches>0 && fast->getRunProfile().arm7IdleBranches>0);
+            for(unsigned cpu=0;cpu<2;++cpu)
+            {
+                auto &a=scalar->interpreter[cpu]; auto &b=fast->interpreter[cpu];
+                assert(CpuBackendAccess::readCpsr(a)==CpuBackendAccess::readCpsr(b));
+                for(int reg=0;reg<16;++reg)
+                    assert(CpuBackendAccess::readReg(a,reg)==CpuBackendAccess::readReg(b,reg));
+                for(int i=0;i<2;++i)
+                    assert(CpuBackendAccess::pipelineOpcode(a,i)==CpuBackendAccess::pipelineOpcode(b,i));
+                assert(a.getProfile().instructions==b.getProfile().instructions);
+                if(frame==1) assert(CpuBackendAccess::readReg(b,0)==7);
+            }
+        }
+        std::puts("Exact dual ARM idle branches preserve event deadlines and CPU state: OK");
+    }
+
     void testFrameDeferred()
     {
         const auto b9 = fixture(0x1000, true), b7 = fixture(0x4000, true), fw = fixture(0x40000, false);
@@ -2022,6 +2114,7 @@ int main()
         "Core must be safe to allocate via ordinary C++11 new");
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     testPureFunction();
+    testIdlePairBatching();
     testArm9Instructions();
     testFrameDeferred();
     testShortBudgetReoffers();

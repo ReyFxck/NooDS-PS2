@@ -1557,6 +1557,7 @@ int main(int argc, char **argv)
         clock_t coreConstructStart = clock();
 #endif
         Core *core = new Core(romPath, "", savePath);
+        core->setIdlePairBatching(true);
         PS2_LOG("[PS2] Save path: %s; ROM buffer=%u bytes, cache=%u bytes\n",
             core->cartridgeNds.getSavePath().c_str(),
             core->cartridgeNds.getRomBufferBytes(),
@@ -2786,7 +2787,7 @@ int main(int argc, char **argv)
                     static_cast<double>(runProfile.taskClassCount[TASK_PROFILE_SPU]) /
                     1000.0 / profFrameDiv;
 
-                PS2_LOG("[PS2][SUMMARY] fps=%.2f coreMs=%.2f coreExIoMs=%.2f romIoMs=%.2f arm9Instr=%llu arm7Instr=%llu gpu2dAMs=%.2f gpu2dBMs=%.2f gpu3dMs=%.2f spuMs=%.2f schedulerMs=%.3f getFrameMs=%.2f gsUploadMs=%.2f presentMs=%.2f hotPc=%08lX hotOpcode=%08lX dynarecCoveragePct=%.2f dynarecActiveGuest=%llu arm7JitCoveragePct=%.2f arm7JitGuest=%llu arm7JitGuestPerExec=%.2f\n",
+                PS2_LOG("[PS2][SUMMARY] fps=%.2f coreMs=%.2f coreExIoMs=%.2f romIoMs=%.2f arm9Instr=%llu arm7Instr=%llu gpu2dAMs=%.2f gpu2dBMs=%.2f gpu3dMs=%.2f spuMs=%.2f schedulerMs=%.3f getFrameMs=%.2f gsUploadMs=%.2f presentMs=%.2f hotPc=%08lX hotOpcode=%08lX dynarecCoveragePct=%.2f dynarecActiveGuest=%llu arm7JitCoveragePct=%.2f arm7JitGuest=%llu arm7JitGuestPerExec=%.2f idleArm9Instr=%llu idleArm7Instr=%llu\n",
                     profWindowFps,
                     profCoreMs / profFrameDiv,
                     coreExIoMs / profFrameDiv,
@@ -2808,7 +2809,9 @@ int main(int argc, char **argv)
                         jitProfile.activeGuestInstructions),
                     arm7JitCoverage,
                     static_cast<unsigned long long>(arm7JitGuest),
-                    arm7JitGuestPerExec);
+                    arm7JitGuestPerExec,
+                    static_cast<unsigned long long>(runProfile.arm9IdleBranches),
+                    static_cast<unsigned long long>(runProfile.arm7IdleBranches));
 
 #ifdef NOODS_VU1
                 const auto vuStats = VU1G3D::stats();

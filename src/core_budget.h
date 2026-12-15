@@ -73,4 +73,22 @@ inline uint32_t coreChainBudget(uint32_t original, uint32_t used,
     return used < limit ? limit - used : 0;
 }
 
+// Count atomic, side-effect-free self-branch starts strictly before a
+// scheduler deadline. A final instruction may finish past the deadline,
+// exactly as runNdsFrame's scalar executor does. Only used for 3-cycle
+// ARM9 / 6-global-cycle ARM7 branches with unchanged CPU state.
+inline bool coreIdleBranchSlots(uint32_t now, uint32_t deadline, uint32_t due,
+    uint32_t period, uint32_t &next, uint32_t &count)
+{
+    count = 0;
+    next = due;
+    if (!period || deadline <= now || deadline > 0xFFFFFFFFu - (period - 1u))
+        return false;
+    const uint32_t start = due > now ? due : now;
+    if (start >= deadline) return true;
+    count = 1u + (deadline - 1u - start) / period;
+    next = start + count * period;
+    return true;
+}
+
 #endif // CORE_BUDGET_H

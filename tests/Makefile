@@ -131,6 +131,7 @@ test: check-production-gpu $(TARGETS)
 	python3 pcsx2_lab_test.py
 	python3 pcsx2_native_test.py
 	python3 ps2_test_rom_test.py
+	python3 export_native_benchmark_test.py
 	python3 compare_ps2_profiles_test.py
 
 clean:

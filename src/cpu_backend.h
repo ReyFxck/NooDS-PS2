@@ -70,6 +70,23 @@ class CpuBackendAccess
             return cpu.pipeline[slot & 1];
         }
 
+        // A validated pair of ARM self-branches has no architectural
+        // writes. Preserve instruction/class totals; there were no actual
+        // interpreter fetches or hot-PC samples for the batched instructions.
+        static void accountIdleBranches(Interpreter &cpu, uint32_t count)
+        {
+#ifdef NOODS_PROFILE
+            if (cpu.profileEnabled)
+            {
+                cpu.profile.instructions += count;
+                cpu.profile.armInstructions += count;
+                cpu.profile.armClass[3] += count;
+            }
+#else
+            (void)cpu; (void)count;
+#endif
+        }
+
         // Restore an ALU/branch differential-test snapshot exactly. This is
         // intentionally raw: callers must only use it when the tested block
         // cannot change CPU mode, banked registers, memory or exceptions.
