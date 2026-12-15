@@ -26,6 +26,73 @@
 #include "cpu_backend.h"
 #include "settings.h"
 
+#ifdef NOODS_PS2
+#include "ps2/arm9_poll_loop.h"
+#include "ps2/arm9_cache_loop.h"
+
+// The filter's learned minimum may describe a larger old native block or
+// a previously taken branch. Offer verified short-loop candidates again
+// only within the unchanged scheduler budget. The backend still checks
+// full code, RAM mapping, flags, and event safety before committing.
+static bool shortLoopBudgetFits(const Interpreter &cpu, uint32_t pc,
+    bool thumb, bool arm7, uint32_t budget, uint32_t runnerMinimum, uint32_t quantum)
+{
+    if (thumb || quantum || budget < runnerMinimum || budget < 2u) return false;
+    const uint32_t op = CpuBackendAccess::pipelineOpcode(cpu, 0);
+    const uint32_t next = CpuBackendAccess::pipelineOpcode(cpu, 1);
+    const unsigned region = pc >> 24;
+    if (region == 2 || (arm7 && region == 3))
+    {
+        const int entry = Arm9PollLoop::directEntry(op, next);
+        if (entry >= 0)
+        {
+            if (budget < Arm9PollLoop::candidateMinimumCycles(entry, op,
+                CpuBackendAccess::readCpsr(cpu), arm7)) return false;
+            const uint32_t base = pc - static_cast<unsigned>(entry) * 4u;
+            if ((base >> 12) != (pc >> 12) || (base & 0xFFFu) > 0xFE8u)
+                return false;
+            auto &memory = CpuBackendAccess::getCore(cpu)->memory;
+            const uint8_t *page = memory.getDirectReadPageCached(arm7, pc);
+            if (!page) return false;
+            uint32_t ops[5];
+            std::memcpy(ops, page + (base & 0xFFFu), sizeof(ops));
+            if (ops[entry] != op || ops[entry + 1] != next) return false;
+            auto d = Arm9PollLoop::decode(ops, 3, base);
+            if (!d.valid) return false;
+            // A load entry alone must have a side-effect-free RAM source;
+            // a pending test/branch may execute without another load.
+            if (entry == 0)
+            {
+                const uint32_t value = CpuBackendAccess::readReg(cpu, d.base);
+                const uint32_t address = d.add ? value + d.offset : value - d.offset;
+                const unsigned dataRegion = address >> 24;
+                if (dataRegion != 2 && !(arm7 && dataRegion == 3)) return false;
+                if (!memory.getDirectReadPageCached(arm7, address)) return false;
+            }
+            return true;
+        }
+    }
+    if (!arm7)
+    {
+        const int entry = Arm9CacheLoop::entryIndex(op, next);
+        if (entry >= 0 && budget >= Arm9CacheLoop::minimumEntryCycles(
+            static_cast<unsigned>(entry), CpuBackendAccess::readCpsr(cpu)))
+        {
+            const uint32_t base = pc - static_cast<unsigned>(entry) * 4u;
+            if ((base >> 12) != (pc >> 12) || (base & 0xFFFu) > 0xFE8u)
+                return false;
+            const uint8_t *page = CpuBackendAccess::getCore(cpu)->memory.getDirectReadPageCached(0, pc);
+            if (!page) return false;
+            uint32_t ops[6];
+            std::memcpy(ops, page + (base & 0xFFFu), sizeof(ops));
+            return ops[entry] == op && ops[entry + 1] == next &&
+                Arm9CacheLoop::decode(ops).valid;
+        }
+    }
+    return false;
+}
+#endif
+
 Core::Core(std::string ndsPath, std::string gbaPath, std::string ndsSavePath):
     cartridgeNds(this),
     cartridgeGba(this),
@@ -303,6 +370,16 @@ void Core::runNdsFrame()
                                 minCycles = iterCycles;
                         }
 
+#ifdef NOODS_PS2
+                        if (cycleBudget < minCycles && shortLoopBudgetFits(interpreter[0],
+                                guestPc, guestThumb, false, cycleBudget, arm9RunnerMinimum, syncQuantum))
+                        {
+                            minCycles = arm9RunnerMinimum;
+#ifdef NOODS_PROFILE
+                            if (profileEnabled) runProfile.arm9ShortBudgetReoffers++;
+#endif
+                        }
+#endif
                         if (cycleBudget < arm9RunnerMinimum || cycleBudget < minCycles)
                         {
 #ifdef NOODS_PROFILE
@@ -378,6 +455,16 @@ void Core::runNdsFrame()
                                         if (iterCycles > 0 && iterCycles < nextMin)
                                             nextMin = iterCycles;
                                     }
+#ifdef NOODS_PS2
+                                    if (remaining < nextMin && shortLoopBudgetFits(interpreter[0],
+                                            nextPc, nextThumb, false, remaining, arm9RunnerMinimum, syncQuantum))
+                                    {
+                                        nextMin = arm9RunnerMinimum;
+#ifdef NOODS_PROFILE
+                                        if (profileEnabled) runProfile.arm9ShortBudgetReoffers++;
+#endif
+                                    }
+#endif
                                     if (remaining < nextMin || remaining < arm9RunnerMinimum)
                                         break;
 
@@ -604,6 +691,16 @@ void Core::runNdsFrame()
                         if (minCycles < arm7RunnerMinimum)
                             minCycles = arm7RunnerMinimum;
 
+#ifdef NOODS_PS2
+                        if (arm7CycleBudget < minCycles && shortLoopBudgetFits(interpreter[1],
+                                guestPc, guestThumb, true, arm7CycleBudget, arm7RunnerMinimum, syncQuantum))
+                        {
+                            minCycles = arm7RunnerMinimum;
+#ifdef NOODS_PROFILE
+                            if (profileEnabled) runProfile.arm7ShortBudgetReoffers++;
+#endif
+                        }
+#endif
                         if (!arm7CycleBudget || arm7CycleBudget < minCycles)
                         {
 #ifdef NOODS_PROFILE
@@ -676,6 +773,16 @@ void Core::runNdsFrame()
                                         arm7BlockMinCycles[nextSlot];
                                     if (!nextMin)
                                         nextMin = 1;
+#ifdef NOODS_PS2
+                                    if (remaining < nextMin && shortLoopBudgetFits(interpreter[1],
+                                            nextPc, nextThumb, true, remaining, arm7RunnerMinimum, syncQuantum))
+                                    {
+                                        nextMin = arm7RunnerMinimum;
+#ifdef NOODS_PROFILE
+                                        if (profileEnabled) runProfile.arm7ShortBudgetReoffers++;
+#endif
+                                    }
+#endif
                                     if (remaining < nextMin || remaining < arm7RunnerMinimum)
                                         break;
 

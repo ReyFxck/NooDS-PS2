@@ -541,6 +541,21 @@ inline uint8_t gpu2dBlendAction(uint16_t control, unsigned top,
     return first && (mode != 1 || second) ? mode : 0;
 }
 
+// Four consecutive text pixels with identical layer IDs share a blend
+// decision. OBJ is excluded: its per-pixel semi-transparent bit may vary.
+// The caller guarantees effects are enabled everywhere and no 3D exists.
+inline int gpu2dUniformAlphaAction4(const int8_t *top, const int8_t *lower,
+    const uint8_t *actions)
+{
+    const unsigned t = static_cast<uint8_t>(top[0]);
+    const unsigned l = static_cast<uint8_t>(lower[0]);
+    if (t >= 6 || t == 4 || l >= 6) return -1;
+    const uint32_t tm = gpu2dLoad32(reinterpret_cast<const uint8_t *>(top), 0);
+    const uint32_t lm = gpu2dLoad32(reinterpret_cast<const uint8_t *>(lower), 0);
+    if (tm != t * 0x01010101u || lm != l * 0x01010101u) return -1;
+    return actions[(t << 3) | l];
+}
+
 // Test for transparent texels without unpacking the entire row.
 // The subtraction idiom detects whether ANY byte is zero (not its position).
 inline bool gpu2dTextRowOpaque8(uint64_t indices)
@@ -705,21 +720,28 @@ struct Gpu2DTextRowCache
     uint32_t keys[16];
     Packed rows[16];
     unsigned valid = 0;
+    uint32_t lastAddress = 0;
+    Packed lastRow = 0;
     static unsigned slot(uint32_t address)
     {
         return ((address >> 5) ^ (address >> 6) ^ (address >> 9)) & 15u;
     }
-    bool lookup(uint32_t address, Packed &row) const
+    bool lookup(uint32_t address, Packed &row)
     {
+        // Repeated map entries often reference the very same tile row.
+        // Only the most recent successful lookup/store can use this path.
+        if (valid && lastAddress == address) { row = lastRow; return true; }
         unsigned i = slot(address);
         if (!(valid & (1u << i)) || keys[i] != address) return false;
-        row = rows[i];
+        lastAddress = address;
+        lastRow = row = rows[i];
         return true;
     }
     void store(uint32_t address, Packed row)
     {
         unsigned i = slot(address);
         keys[i] = address; rows[i] = row; valid |= 1u << i;
+        lastAddress = address; lastRow = row;
     }
 };
 
@@ -733,7 +755,7 @@ struct Gpu2DOpaqueTextCache
     unsigned write(uint32_t *out, const uint8_t *palette, Packed indices,
         bool flip, bool enabled)
     {
-        if (enabled && lastPalette == palette && lastIndices == indices && lastFlip == flip)
+        if (enabled && lastPalette == palette && lastIndices == indices && (lastUniform || lastFlip == flip))
         {
             if (lastUniform) gpu2dFill32(out, 8, colors[0]);
             else std::memcpy(out, colors, sizeof(colors));

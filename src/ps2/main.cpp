@@ -2850,13 +2850,14 @@ int main(int argc, char **argv)
                             (unsigned long long)t.indexFallbackReads,
                             (unsigned long long)t.rowCacheHits, (unsigned long long)t.uniformRows,
                             (unsigned long long)t.opaqueRowHits, (unsigned long long)t.sparseRowHits);
-                        appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu alpha5=%llu alphaPairHits=%llu alpha3dPairHits=%llu topOnlyBrightLines=%llu\n",
+                        appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu alpha5=%llu alphaPairHits=%llu alpha3dPairHits=%llu topOnlyBrightLines=%llu uniformActionGroups=%llu uniformColorGroups=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.composeDetailSamples,
                             (unsigned long long)c.inactiveBlendCalls, (unsigned long long)c.alphaBlend, (unsigned long long)c.special3DAlpha,
                             (unsigned long long)c.brightUp, (unsigned long long)c.brightDown,
                             (unsigned long long)c.windowRejects, (unsigned long long)c.alpha5Pixels,
                             (unsigned long long)c.alphaPairHits,(unsigned long long)c.alpha3dPairHits,
-                            (unsigned long long)c.topOnlyBrightLines);
+                            (unsigned long long)c.topOnlyBrightLines,
+                            (unsigned long long)c.uniformActionGroups, (unsigned long long)c.uniformColorGroups);
 #endif
                     }
 #if NOODS_PROFILE_LEVEL >= 2
@@ -3034,6 +3035,9 @@ int main(int argc, char **argv)
                             length += n;
                         }
                     };
+                    appendReport("shortBudget ARM9=%llu ARM7=%llu\n",
+                        (unsigned long long)runProfile.arm9ShortBudgetReoffers,
+                        (unsigned long long)runProfile.arm7ShortBudgetReoffers);
                     appendJit("ARM9", dynarec, runProfile.arm9BlockFilterHits,
                         runProfile.arm9BlockFilterDrops, runProfile.arm9BlockBudgetSkips,
                         runProfile.arm9BlockFilterCollisions, runProfile.arm9AutoHotPromotions);

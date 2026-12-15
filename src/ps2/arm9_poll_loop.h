@@ -98,6 +98,16 @@ inline int directEntry(uint32_t op,uint32_t next)
     return -1;
 }
 
+// A scheduler hint only: no block executes unless the backend subsequently
+// validates the live signature and fits it within the original deadline.
+inline unsigned candidateMinimumCycles(int entry, uint32_t op, uint32_t cpsr, bool arm7)
+{
+    if (entry < 0 || entry > 2) return 0;
+    if (entry == 0) return arm7 ? 3u : 1u;
+    if (entry == 2 && Ps2ArmAlu::conditionPassed(op >> 28, cpsr)) return 3u;
+    return 1u;
+}
+
 // Fast execution of the already validated unshifted register or unrotated
 // immediate test. Carry and overflow obey the ARM arithmetic/logical split;
 // rotated/shifted forms continue through the exact portable ALU.

@@ -17,6 +17,7 @@ METRICS = (
     "gpu3dMs", "spuMs", "schedulerMs", "getFrameMs", "gsUploadMs",
     "presentMs", "arm9JitPct", "arm7JitPct",
     "arm9Instr", "arm7Instr", "gpu3d.polygonCalls",
+    "arm9.shortBudgetReoffers", "arm7.shortBudgetReoffers",
     "arm9.quota", "arm7.quota", "arm9.compileMs", "arm7.compileMs",
     "arm9.codeCapacityResets", "arm7.codeCapacityResets",
     "arm9.reclaims", "arm7.reclaims", "arm9.largestFree", "arm7.largestFree",
@@ -33,7 +34,7 @@ METRICS = (
     for metric in ("textMs", "objMs", "composeMs", "brightnessMs",
                    "objCacheRebuilds", "objCachePatches", "objPatchOps",
                    "rectWindowLines", "topOnlyBrightLines", "inactiveBlend",
-                   "alpha5", "alphaPairHits")
+                   "alpha5", "alphaPairHits", "uniformActionGroups", "uniformColorGroups")
 )
 
 
@@ -60,6 +61,10 @@ def parse(path):
                    for prefix in ("attempts=", "cacheBytes=", "compileMs=", "codeArena ")):
                 cpu = line.split()[0].lower()
                 current.update({f"{cpu}.{k}": v for k, v in fields.items()})
+        elif current is not None and line.startswith("shortBudget "):
+            for cpu in ("ARM9", "ARM7"):
+                if cpu in fields:
+                    current[f"{cpu.lower()}.shortBudgetReoffers"] = fields[cpu]
         elif current is not None and line.startswith("GPU3D polygonCalls="):
             current.update({f"gpu3d.{k}": v for k, v in fields.items()})
         elif current is not None and line.startswith(("GPU2D_A ", "GPU2D_B ")):

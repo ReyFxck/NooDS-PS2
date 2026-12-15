@@ -1833,6 +1833,86 @@ namespace
         std::puts("ARM9/ARM7 compile quota preserves hot PCs across frames: OK");
     }
 
+    struct ShortBudgetContext
+    {
+        unsigned calls = 0;
+        uint32_t expectedBudget = 2;
+    };
+
+    int shortBudgetRunner(void *opaque, Interpreter &cpu, uint32_t budget,
+        uint32_t *instructions)
+    {
+        auto &ctx=*static_cast<ShortBudgetContext *>(opaque);
+        assert(budget == ctx.expectedBudget);
+        ++ctx.calls;
+        cpu.halt(2);
+        *instructions=1;
+        return 1;
+    }
+
+    void testShortBudgetReoffers()
+    {
+        // Start precisely at the test suffix, with an obsolete large
+        // minimum and only two cycles before a scheduled event. Test
+        // a live poll on both CPUs, a cache-walk suffix on ARM9, and an
+        // unrelated/mutated signature that must not bypass the filter.
+        for (unsigned scenario=0;scenario<4;++scenario)
+        {
+            const bool arm7=scenario==1;
+            const bool cache=scenario==2;
+            const bool valid=scenario!=3;
+            const auto b9=fixture(0x1000,true), b7=fixture(0x4000,true),
+                fw=fixture(0x40000,false);
+            Settings::setBios9Path(b9); Settings::setBios7Path(b7);
+            Settings::setFirmwarePath(fw); Settings::setThreaded2D(0);
+            Settings::setThreaded3D(0);
+            std::unique_ptr<Core> core(new Core());
+            unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
+            core->setSyncQuantum(0);
+            core->setProfileEnabled(true);
+            core->interpreter[!arm7].halt(2);
+            const uint32_t base=0x0200D000u;
+            const uint32_t poll[]={valid?0xE1D123B6u:0xE1A02000u,
+                0xE0122000u,0x1AFFFFFCu,0xE1A00000u,0xE1A00000u,0xE1A00000u};
+            const uint32_t walk[]={0xEE070F3Au,0xE2800020u,0xE1500001u,
+                0xBAFFFFFBu,0xE1A00000u,0xE1A00000u};
+            for(unsigned i=0;i<6;++i) core->memory.write<uint32_t>(arm7,base+i*4,
+                cache?walk[i]:poll[i]);
+            const uint32_t pc=base+(cache?8u:4u);
+            CpuBackendAccess::branchTo(core->interpreter[arm7],pc,false);
+            ShortBudgetContext ctx;
+            if (arm7)
+            {
+                core->addArm7BlockHotPcs(&pc,1);
+                const size_t slot=core->arm7BlockFilterSlot(pc);
+                core->arm7BlockMinCycles[slot]=100;
+                core->arm7BudgetRefreshSlot=(slot+1)&15u;
+                core->setArm7BlockRunner(&ctx,shortBudgetRunner,2);
+            }
+            else
+            {
+                core->addArm9BlockHotPcs(&pc,1);
+                const size_t slot=core->arm9BlockFilterSlot(pc);
+                core->arm9BlockMinCycles[slot]=100;
+                core->arm9BudgetRefreshSlot=(slot+1)&15u;
+                core->setArm9BlockRunner(&ctx,shortBudgetRunner,2);
+            }
+            const uint32_t deadline=arm7?4u:2u;
+            bool eventRan=false;
+            std::function<void()> event=[&] {
+                assert(core->globalCycles==deadline);
+                eventRan=true;
+                core->interpreter[arm7].halt(2);
+            };
+            core->schedule(Task(&event,deadline));
+            core->runNdsFrame();
+            assert(eventRan && ctx.calls==unsigned(valid));
+            const auto &p=core->getRunProfile();
+            assert((arm7?p.arm7ShortBudgetReoffers:p.arm9ShortBudgetReoffers)==unsigned(valid));
+        }
+        std::puts("Live poll/cache suffix reoffers preserve scheduler deadlines: OK");
+    }
+
     struct RescheduleCtx
     {
         Core *core;
@@ -1944,6 +2024,7 @@ int main()
     testPureFunction();
     testArm9Instructions();
     testFrameDeferred();
+    testShortBudgetReoffers();
     testRescheduledChain();
 
     Ctx base = runFrame(0);

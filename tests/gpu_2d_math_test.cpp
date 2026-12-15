@@ -126,6 +126,40 @@ bool testTransitionHelpers()
     return true;
 }
 
+bool testUniformActions()
+{
+    // All BLDCNT mode0/1 target combinations and every pair of layer IDs.
+    // Mixed groups and top OBJ must retain their per-pixel path.
+    for (unsigned control = 0; control < 0x4000; ++control)
+    {
+        if (((control >> 6) & 3) > 1) continue;
+        uint8_t actions[128] = {};
+        for (unsigned t=0;t<6;++t)
+        for (unsigned l=0;l<6;++l)
+            actions[(t<<3)|l]=gpu2dBlendAction(control,t,l,false);
+        for (unsigned t=0;t<6;++t)
+        for (unsigned l=0;l<6;++l)
+        {
+            int8_t a[6]={-1,int8_t(t),int8_t(t),int8_t(t),int8_t(t),-1};
+            int8_t b[6]={-1,int8_t(l),int8_t(l),int8_t(l),int8_t(l),-1};
+            const unsigned mode=(control>>6)&3;
+            const int expected=t==4?-1:int(mode==1 && (control&(1u<<t)) &&
+                (control&(1u<<(8+l))));
+            if (gpu2dUniformAlphaAction4(a+1,b+1,actions)!=expected) return false;
+            for (int j=1;j<=4;++j)
+            {
+                a[j]=(t+1)%6;
+                if(gpu2dUniformAlphaAction4(a+1,b+1,actions)!=-1) return false;
+                a[j]=t;
+                b[j]=(l+1)%6;
+                if(gpu2dUniformAlphaAction4(a+1,b+1,actions)!=-1) return false;
+                b[j]=l;
+            }
+        }
+    }
+    return true;
+}
+
 bool testNativeLoads()
 {
     uint8_t data[128];
@@ -481,7 +515,7 @@ static bool testScanlineCaches()
     // stale palette data if a caller later re-enables the cache.
     Gpu2DOpaqueTextCache<4,uint32_t> uniform;
     if (uniform.write(actual,palette,0x11111111u,false,true)!=1) return false;
-    if (uniform.write(actual,palette,0x11111111u,false,true)!=0) return false;
+    if (uniform.write(actual,palette,0x11111111u,true,true)!=0) return false;
     palette[2]^=0x7F;
     if (uniform.write(actual,palette,0x11111111u,false,false)!=1) return false;
     if (uniform.write(actual,palette,0x11111111u,false,true)!=1) return false;
@@ -489,7 +523,7 @@ static bool testScanlineCaches()
     if (std::memcmp(actual,expected,sizeof(actual))) return false;
     Gpu2DOpaqueTextCache<8,uint64_t> uniform8;
     if (uniform8.write(actual,other,0xABABABABABABABABull,true,true)!=1) return false;
-    if (uniform8.write(actual,other,0xABABABABABABABABull,true,true)!=0) return false;
+    if (uniform8.write(actual,other,0xABABABABABABABABull,false,true)!=0) return false;
     gpu2dWriteOpaqueTextTile<8>(expected,other,0xABABABABABABABABull,true);
     if (std::memcmp(actual,expected,sizeof(actual))) return false;
     // The expanded row and alpha caches have a 32-bit occupancy mask;
@@ -499,6 +533,30 @@ static bool testScanlineCaches()
         uint32_t addr=0x06000000u+i*32u, value=nextRandom();
         rows.store(addr,value);
         if (!rows.lookup(addr,row) || row!=value) return false;
+    }
+    // Independent direct-map model, including collisions, rewrites and
+    // repeated hits in both directions.
+    Gpu2DTextRowCache<uint64_t> wideRows;
+    uint32_t tags[16] = {};
+    uint64_t expectedRows[16] = {};
+    bool valid[16] = {};
+    for (unsigned i=0;i<10000;++i)
+    {
+        uint32_t address=0x06000000u+(nextRandom()%128)*32u;
+        unsigned slot=wideRows.slot(address);
+        if (i&1)
+        {
+            uint64_t v=uint64_t(nextRandom())|(uint64_t(nextRandom())<<32);
+            wideRows.store(address,v);
+            tags[slot]=address; expectedRows[slot]=v; valid[slot]=true;
+        }
+        for (int j=0;j<3;++j)
+        {
+            uint64_t value=0;
+            const bool found=wideRows.lookup(address,value);
+            if (found!=(valid[slot]&&tags[slot]==address)) return false;
+            if (found&&value!=expectedRows[slot]) return false;
+        }
     }
     Gpu2DAlpha5Cache cache;
     uint8_t a[64], b[64];
@@ -588,6 +646,7 @@ bool testSparseTiles()
 
 int main()
 {
+    if (!testUniformActions()) { std::fprintf(stderr,"uniform blend decision mismatch\n"); return 1; }
     if (!testTransitionHelpers()) { std::fprintf(stderr,"transition math mismatch\n"); return 1; }
     if (!testSparseTiles<4,uint32_t>() || !testSparseTiles<8,uint64_t>()) return 1;
     if (!testScanlineCaches()) { std::fprintf(stderr, "scanline cache mismatch\n"); return 1; }

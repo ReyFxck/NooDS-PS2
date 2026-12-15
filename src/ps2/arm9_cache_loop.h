@@ -19,6 +19,19 @@ inline bool isCandidate(uint32_t op)
     return op == 0xEE070F35u || op == 0xEE070F3Eu ||
         op == 0xEE070F3Au || op == 0xEE070F3Du || op == 0xEE070F36u;
 }
+// Recognize entry/suffix candidates without using guest registers.
+inline int entryIndex(uint32_t op, uint32_t next)
+{
+    if (op == 0xBAFFFFFBu) return 3;
+    if ((op & 0xFFF0FFF0u) == 0xE1500000u && next == 0xBAFFFFFBu) return 2;
+    if ((op & 0xFFF00FFFu) == 0xE2800020u &&
+        (next & 0xFFF0FFF0u) == 0xE1500000u) return 1;
+    return isCandidate(op) ? 0 : -1;
+}
+inline unsigned minimumEntryCycles(unsigned entry, uint32_t cpsr)
+{
+    return entry == 3 && (((cpsr >> 31) ^ (cpsr >> 28)) & 1u) ? 3u : 1u;
+}
 inline Decoded decode(const uint32_t ops[4])
 {
     Decoded d;

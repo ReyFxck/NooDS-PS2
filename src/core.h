@@ -85,6 +85,7 @@ struct CoreRunProfile
     uint64_t arm9BlockChainedExecutions = 0;
     uint64_t arm9BlockFilterDrops = 0;
     uint64_t arm9BlockBudgetSkips = 0;
+    uint64_t arm9ShortBudgetReoffers = 0;
     uint64_t arm9BlockNoSlot = 0;
     uint64_t arm9AutoHotPromotions = 0;
     uint64_t arm9BlockFilterCollisions = 0;
@@ -95,6 +96,7 @@ struct CoreRunProfile
     uint64_t arm7BlockChainedExecutions = 0;
     uint64_t arm7BlockFilterDrops = 0;
     uint64_t arm7BlockBudgetSkips = 0;
+    uint64_t arm7ShortBudgetReoffers = 0;
     uint64_t arm7BlockNoSlot = 0;
     uint64_t arm7AutoHotPromotions = 0;
     uint64_t arm7BlockFilterCollisions = 0;

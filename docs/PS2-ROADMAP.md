@@ -472,3 +472,37 @@ de EE em endereços usados.
 O ganho de velocidade e a eventual redução de discards do emulador
 externo ainda precisam ser medidos; o PS2 físico não possui esse
 nível externo de recompilação.
+
+### Lote — slots curtos e composição alpha por grupos
+
+A revisão 6615365 compilou nas quatro variantes. O perfil 949ee38
+mostra ainda 44.335/5.145 skips do filtro por orçamento (ARM9/ARM7),
+331.254/242.606 sem slot e 16,11/18,20 ms de text backgrounds A/B,
+além de 8,83/7,52 ms de composição. Os pares alpha amostrados
+têm alta taxa de reutilização nas duas telas; a cena não é benchmark
+equivalente aos testes anteriores.
+
+- **7–9, 25–29:** o filtro pode reoferecer prefixos de polling RAM
+  ou cache-walk quando seu mínimo aprendido é maior que o orçamento
+  real, mas o prefixo atual cabe. Valida assinatura completa na página
+  direta, pipeline e região de dados (na entrada de load), e só atua
+  com quantum zero. O backend continua fazendo suas próprias validações.
+  O cache-walk retorna o mínimo real da condição BLT, sem tentar compilar
+  o bloco maior quando uma branch tomada não cabe no slot.
+- **45–47, 50–51:** o cache de linhas de tiles mantém o último hit/store
+  para map entries repetidas; linhas uniformes independem do H-flip.
+  Em modo de composição de texto 0/1, grupos de quatro pixels sem 3D,
+  sem OBJ no topo e com IDs uniformes compartilham a ação alpha.
+  Grupos sem efeito convertem RGB5 em pares; quatro cores superiores
+  e inferiores iguais exigem apenas uma consulta de blend. Máscaras
+  parciais, IDs mistos, OBJ semi-transparente e 3D mantêm seus caminhos.
+  Metadados de cor e linhas de captura permanecem iguais à referência.
+- **85–92, 93–96:** shortBudget mede reofertas, uniformActionGroups e
+  uniformColorGroups medem grupos (amostrados); atualização do parser.
+  Testes cobrem BLDCNT e IDs mistos, colisões de cache, flips uniformes
+  e reofertas reais de ARM9/ARM7 com deadline de dois ciclos nativos,
+  incluindo assinatura falsa e cache-walk.
+
+Nenhum clock, sincronismo, limite de cache JIT, frameskip ou algoritmo
+3D/VU alterado. Reofertas e agrupamento têm custo de classificação;
+o ganho líquido no EE/ARMSX2 ainda não foi medido.

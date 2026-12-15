@@ -555,3 +555,19 @@ lógicos; a política não amplia os caches nem muda a validação.
 e a duração do recolhimento (`reclaimMs`, `maxReclaimMs`,
 incluída em compileMs). A diferença de recompilação no ARMSX2
 precisa de confirmação em testes equivalentes.
+
+### Prefixos de espera e composição 2D agrupada
+
+Quando o filtro JIT guardou um mínimo de ciclos de um bloco maior,
+um prefixo de polling RAM válido ou de cache-walk pode ser oferecido
+novamente dentro do mesmo prazo. A assinatura e o pipeline vivos são
+verificados; o backend mantém todas as verificações e o quantum original.
+`shortBudget` conta essas novas ofertas (não é uma contagem de execuções).
+
+Em composição de texto 2D, quatro pixels com os mesmos IDs de camada
+podem compartilhar a decisão alpha, desde que a janela permita efeitos e
+não haja 3D nem OBJ no topo do grupo. Pares de cores idênticos reutilizam
+um único resultado. Grupos mistos continuam escalares; as caches de tile
+privilegiam o último acesso e permitem flip de linhas uniformes.
+`uniformActionGroups` e `uniformColorGroups` são contadores amostrados
+no nível 2. Ganhos reais devem ser verificados no próximo perfil.

@@ -787,30 +787,78 @@ void Gpu2D::drawScanline(int line)
                 // taking the general 3D/brightness decision tree.
                 if (!has3D && mode <= 1)
                 {
-                    for (int i = 0; i < 256; ++i)
+                    for (int base = 0; base < 256; base += 4)
                     {
-                        const uint32_t raw = layers[0][i];
-                        const unsigned semi = (raw >> 19) & 64u;
-                        GPU2D_DETAIL_INC(composeDetail, semiTransparentPixels, semi != 0);
-                        bool alpha = blendActions[semi |
-                            (blendBits[0][i] << 3) | blendBits[1][i]] == 1;
-                        if (alpha && !effectsUnmasked)
+                        const int action = effectsUnmasked ?
+                            gpu2dUniformAlphaAction4(blendBits[0] + base,
+                                blendBits[1] + base, blendActions) : -1;
+                        if (action == 0)
                         {
-                            GPU2D_DETAIL_INC(composeDetail, windowChecks, 1);
-                            alpha = (windowMask[i] & BIT(5)) != 0;
-                            GPU2D_DETAIL_INC(composeDetail, windowRejects, !alpha);
+                            // No color effect on this four-pixel group.
+                            // Preserve metadata with packed RGB conversion.
+                            for (int j = base; j < base + 4; j += 2)
+                            {
+                                uint64_t pair;
+                                std::memcpy(&pair, layers[0] + j, sizeof(pair));
+                                pair = gpu2dRgb5PairToRgb6(pair);
+                                std::memcpy(output + j, &pair, sizeof(pair));
+                            }
+                            GPU2D_DETAIL_INC(composeDetail, rgbConversions, 4);
+                            GPU2D_DETAIL_INC(composeDetail, directWrites, 4);
+                            GPU2D_DETAIL_INC(composeDetail, uniformActionGroups, 1);
+                            continue;
                         }
-                        if (alpha)
+                        if (action == 1)
                         {
-                            GPU2D_DETAIL_INC(composeDetail, alphaBlend, 1);
-                            output[i] = blend5Cached(raw, layers[1][i]);
+                            const uint32_t *top = layers[0] + base;
+                            const uint32_t *lower = layers[1] + base;
+                            const uint32_t a = top[0], b = lower[0];
+                            if (a == top[1] && a == top[2] && a == top[3] &&
+                                b == lower[1] && b == lower[2] && b == lower[3])
+                            {
+                                const uint32_t color = blend5Cached(a, b);
+                                gpu2dFill32(output + base, 4, color);
+                                GPU2D_DETAIL_INC(composeDetail, alpha5Pixels, 3);
+                                GPU2D_DETAIL_INC(composeDetail, alphaPairHits, 3);
+                                GPU2D_DETAIL_INC(composeDetail, uniformColorGroups, 1);
+                            }
+                            else
+                            {
+                                for (int j = 0; j < 4; ++j)
+                                    output[base + j] = blend5Cached(top[j], lower[j]);
+                            }
+                            GPU2D_DETAIL_INC(composeDetail, alphaBlend, 4);
+                            GPU2D_DETAIL_INC(composeDetail, directWrites, 4);
+                            GPU2D_DETAIL_INC(composeDetail, uniformActionGroups, 1);
+                            continue;
                         }
-                        else
+                        // Mixed IDs, semi-transparent OBJ or masked effects:
+                        // retain the exact original per-pixel decision.
+                        for (int i = base; i < base + 4; ++i)
                         {
-                            GPU2D_DETAIL_INC(composeDetail, rgbConversions, 1);
-                            output[i] = gpu2dRgb5ToRgb6(raw);
+                            const uint32_t raw = layers[0][i];
+                            const unsigned semi = (raw >> 19) & 64u;
+                            GPU2D_DETAIL_INC(composeDetail, semiTransparentPixels, semi != 0);
+                            bool alpha = blendActions[semi |
+                                (blendBits[0][i] << 3) | blendBits[1][i]] == 1;
+                            if (alpha && !effectsUnmasked)
+                            {
+                                GPU2D_DETAIL_INC(composeDetail, windowChecks, 1);
+                                alpha = (windowMask[i] & BIT(5)) != 0;
+                                GPU2D_DETAIL_INC(composeDetail, windowRejects, !alpha);
+                            }
+                            if (alpha)
+                            {
+                                GPU2D_DETAIL_INC(composeDetail, alphaBlend, 1);
+                                output[i] = blend5Cached(raw, layers[1][i]);
+                            }
+                            else
+                            {
+                                GPU2D_DETAIL_INC(composeDetail, rgbConversions, 1);
+                                output[i] = gpu2dRgb5ToRgb6(raw);
+                            }
+                            GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
                         }
-                        GPU2D_DETAIL_INC(composeDetail, directWrites, 1);
                     }
                 }
                 else

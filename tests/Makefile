@@ -79,7 +79,7 @@ gpu_obj_order_test: gpu_obj_order_test.cpp ../src/gpu_2d_obj_order.h
 gpu_geometry_test: gpu_geometry_test.cpp $(wildcard ../src/*.cpp)
 	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
-gpu_geometry_ps2_test: gpu_geometry_test.cpp $(wildcard ../src/*.cpp)
+gpu_geometry_ps2_test: gpu_geometry_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/arm_alu.cpp
 	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
 gpu_2d_text_test: gpu_2d_text_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/arm_alu.cpp

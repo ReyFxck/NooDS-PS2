@@ -46,7 +46,8 @@ class ProfileComparison(unittest.TestCase):
                 f"GPU2D_A clearMs=0.2 objMs={quota} composeMs=3\n"
                 "GPU2D_A objCacheRebuilds=1 objCachePatches=20 rectWindowLines=99\n"
                 "GPU2D_B objCacheRebuilds=7 objCachePatches=2 rectWindowLines=8\n"
-                "GPU2D_A composeSamples=20 topOnlyBrightLines=15\n"
+                "GPU2D_A composeSamples=20 topOnlyBrightLines=15 uniformActionGroups=95 uniformColorGroups=42\n"
+                "shortBudget ARM9=13 ARM7=7\n"
                 f"ARM7 attempts=100 quota={quota}\n"
                 "ARM7 compileMs=5 codeCapacityResets=1\n"
                 "ARM7 codeArena largestFree=131072 reclaims=2 virginBytes=64000 reusedBytesTotal=128 reclaimMs=1.4 maxReclaimMs=1.0 windowRetires=1\n"
@@ -67,6 +68,9 @@ class ProfileComparison(unittest.TestCase):
         self.assertEqual(new[(2,60)]["gpu2d_a.objCachePatches"], "20")
         self.assertEqual(new[(2,60)]["gpu2d_b.rectWindowLines"], "8")
         self.assertEqual(new[(2,60)]["gpu2d_a.topOnlyBrightLines"], "15")
+        self.assertEqual(new[(2,60)]["gpu2d_a.uniformColorGroups"], "42")
+        self.assertEqual(new[(2,60)]["arm9.shortBudgetReoffers"], "13")
+        self.assertEqual(new[(2,60)]["arm7.shortBudgetReoffers"], "7")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             compare(old, new)

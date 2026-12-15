@@ -13265,18 +13265,14 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     // Cache maintenance is modeled as a no-op. Recognize the precise
     // cache-line walk before the generic block/JIT verification overhead.
-    if (!thumb && (Arm9CacheLoop::isCandidate(fastOp0) ||
-        ((fastOp0 & 0xFFF00FFFu) == 0xE2800020u && (fastOp1 & 0xFFF0FFF0u) == 0xE1500000u) ||
-        ((fastOp0 & 0xFFF0FFF0u) == 0xE1500000u && fastOp1 == 0xBAFFFFFBu) ||
-        fastOp0 == 0xBAFFFFFBu))
+    const int cacheEntry = !thumb ? Arm9CacheLoop::entryIndex(fastOp0, fastOp1) : -1;
+    if (cacheEntry >= 0)
     {
         Core *core = CpuBackendAccess::getCore(cpu);
         const uint8_t *page = memory->getDirectReadPageCached(0, guestPc);
         if (page && core && !core->isGbaMode() && !core->getSyncQuantum())
         {
-            const unsigned entry = fastOp0 == 0xBAFFFFFBu ? 3u :
-                ((fastOp0 & 0xFFF0FFF0u) == 0xE1500000u ? 2u :
-                ((fastOp0 & 0xFFF00FFFu) == 0xE2800020u ? 1u : 0u));
+            const unsigned entry = static_cast<unsigned>(cacheEntry);
             const uint32_t basePc = guestPc - entry * 4u;
             if ((basePc >> 12) == (guestPc >> 12) && (basePc & 0xFFFu) <= 0xFE8u)
             {
@@ -13291,6 +13287,14 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                     if (d.valid)
                     {
                         DYNAREC_PROFILE(if (reused) profile.activeCacheDecodeReuses++);
+                        const unsigned minimum = Arm9CacheLoop::minimumEntryCycles(
+                            entry, CpuBackendAccess::readCpsr(cpu));
+                        if (cycleBudget < minimum)
+                        {
+                            DYNAREC_PROFILE(profile.activeBudgetFallbacks++;
+                                recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
+                            return -static_cast<int>(minimum);
+                        }
                         uint32_t regs[16];
                         regs[d.counter] = CpuBackendAccess::readReg(cpu, d.counter);
                         regs[d.limit] = CpuBackendAccess::readReg(cpu, d.limit);
