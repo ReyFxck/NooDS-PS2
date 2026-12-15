@@ -55,13 +55,13 @@ def scenario(frames, warmup, event_path):
         " ".join(map(str, event)) + "\n" for event in events)
 
 
-def config_text(interpreter=False, strict_vu_timing=False):
-    # Preserve the committed profile literally; change only the explicit diagnostic mode.
+def config_text(interpreter=False, strict_vu_timing=True):
+    # Preserve the committed strict timing preset; opt in for historical builds.
     template = TEMPLATE.read_text()
     if interpreter:
         template = template.replace("EnableEE = true", "EnableEE = false")
-    if strict_vu_timing:
-        template = template.replace("vu1Instant = true", "vu1Instant = false")
+    if not strict_vu_timing:
+        template = template.replace("vu1Instant = false", "vu1Instant = true")
     return template
 
 
@@ -231,7 +231,9 @@ def main():
     p.add_argument("--timeout", type=float, default=900)
     p.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
     p.add_argument("--no-xvfb", action="store_true", help="Use an existing display (e.g. virtual display)")
-    p.add_argument("--strict-vu-timing", action="store_true", help="Diagnostic: disable Instant VU1 (observed PCSX2 boot stall)")
+    vu = p.add_mutually_exclusive_group()
+    vu.add_argument("--strict-vu-timing", dest="strict_vu_timing", action="store_true", default=True, help="Disable Instant VU1 (default)")
+    vu.add_argument("--instant-vu1", dest="strict_vu_timing", action="store_false", help="Compatibility with historical ELFs that stall without Instant VU1")
     p.add_argument("--ee-interpreter", action="store_true", help="Separate correctness diagnostic; not comparable to dynarec")
     args = p.parse_args()
     try:

@@ -23,10 +23,10 @@ temporária independente por execução e não altera a instalação pessoal:
 
 - EE Cycle Rate 0 (nominal), Cycle Skip 0; fast CDVD, MTVU,
   INTC spin, wait-loop, mVU flag hack, patches, cheats e gamefixes
-  desativados. **Instant VU1 fica ligado** por compatibilidade de boot:
-  desligá-lo reproduziu travamento na construção do core; ativá-lo
-  isoladamente permitiu o primeiro frame. Isso não representa timing
-  fiel da VU1. Use `--strict-vu-timing` somente para diagnóstico.
+  desativados. **Instant VU1 fica desligado** após a correção do envio
+  VIF1 por DMA. O modo `--strict-vu-timing` é o padrão. Use
+  `--instant-vu1` apenas para comparar com ELFs históricos que ainda
+  travam sem essa opção (ambas as revisões devem usar o mesmo preset).
 - GS software (Renderer 13), resolução nativa; não desativar o GS, porque
   a apresentação e os uploads fazem parte do programa real.
 - EE/IOP/VU recompilers normais do PCSX2. O preset EE interpreter, ativado
@@ -87,7 +87,7 @@ python3 tools/pcsx2_native.py \
   --pcsx2 /caminho/pcsx2-qt \
   --ps2-bios /dados/ps2-bios.bin --workload /dados/noods \
   --baseline /builds/base --candidate /builds/candidato \
-  --out ./native-ab-01 --frames 600 --timeout 180
+  --out ./native-ab-01 --frames 1800 --timeout 480 --require-vu1
 ```
 
 As três variantes normais são testadas separadamente, sempre o mesmo
@@ -95,7 +95,9 @@ nível contra o mesmo nível. `--variants debug` é apenas diagnóstico,
 não uma medição de desempenho. `--legacy-datapath` existe para versões
 Linux antigas sem o argumento `-datapath`, mas não é o preset validado.
 O resultado aponta o último estágio, hashes CT16, tempos nativos,
-arquivo de perfil e eventual divergência. O timeout nunca conta como
+arquivo de perfil, status do autoteste VU1 e eventual divergência.
+`--require-vu1` rejeita uma execução sem autoteste aprovado ou com
+fallback VU1 registrado. Deixe de usar esse gate para builds VU1=0. O timeout nunca conta como
 sucesso. Uma diferença de RTC/input pode causar divergência legítima.
 
 ### Worker Linux isolado sem X11 Unix socket
@@ -146,8 +148,8 @@ do Release, 12 s por opção:
 | vu1Instant | sim | sim |
 
 Todos os outros speedhacks foram desativados durante esta série. O
-preset compatível mantém apenas Instant VU1, sem overclock, cycle skip
-ou MTVU. Isso resolve o bloqueio observado no boot, mas não é prova de
+preset compatível da época mantinha apenas Instant VU1, sem overclock,
+cycle skip ou MTVU. Isso resolve o bloqueio observado no boot, mas não é prova de
 compatibilidade completa nem de fidelidade ciclo a ciclo. O tempo do
 worker e a medição do clock guest são distintos.
 
@@ -188,6 +190,47 @@ getFrame 0,65 ms, upload GS 0,11 ms, present 0,01 ms. Investigar primeiro
 o núcleo CPU/JIT e GPU2D durante as janelas lentas, não reduzir
 apresentação arbitrariamente. Tempos do guest no PCSX2 não são medição
 de um PS2 físico.
+
+### Correção da VIF1/VU1: Instant VU1 não é mais necessário para o boot
+
+O código anterior escrevia MSCAL, FLUSHE e MARK juntos via SQ no
+FIFO VIF1. FLUSHE pode bloquear até terminar a microexecução. Em
+PCSX2 2.8.2, WriteFIFO_VIF1 chama VIF1transfer e tem uma asserção
+indicando que stalls nesse caminho não estão implementados. Já o
+caminho normal de DMA VIF1 continua a transferência quando a VU acaba.
+Referência: https://github.com/PCSX2/pcsx2/blob/v2.8.2/pcsx2/FiFo.cpp
+e https://github.com/PCSX2/pcsx2/blob/v2.8.2/pcsx2/Vif_Codes.cpp.
+
+O backend usa agora um pacote DMA normal do canal VIF1, buffer estático
+alinhado e sincronização cache via PS2SDK, espera limitada pelo canal
+DMA e pelo VIF_STAT/MARK antes de ler resultados. Preserva o microprograma,
+autotestes de geometria e fallback EE; não reinicializa VIF1/VU0 nem
+altera frameskip. O timeout não permite reusar o pacote ainda em trânsito.
+A biblioteca libdma integra o link.
+
+Verificação local: ps2dev v2.0.0 (GCC EE 15.2.0), PCSX2 2.8.2,
+mesmo workload e perfil L2. Antes da correção, compilado no mesmo
+toolchain, com Instant VU1 desligado, parou entre Constructing NooDS core
+e M2 (timeout de 15 s). Depois, autoteste VU1 aprovado, M2/M4/M5
+alcançados, frame 60 com hashes A7039DC5/A7039DC5 e 33611400 ciclos,
+iguais aos do CI com o preset antigo. Isso comprova a correção do boot
+nesse emulador, não fidelidade ao hardware físico, ganho de FPS ou
+validação de todos os lotes VU1 possíveis.
+
+Toolchain local reproduzível:
+https://github.com/ps2dev/ps2dev/releases/download/v2.0.0/ps2dev-ubuntu-latest.tar.gz
+(extrair, exportar PS2DEV, PS2SDK=$PS2DEV/ps2sdk, GSKIT=$PS2DEV/gsKit,
+adicionar bin, ee/bin, iop/bin, dvp/bin e ps2sdk/bin ao PATH e executar
+`make -f Makefile.ps2 PROFILE=1 PROFILE_LEVEL=2 all`). Usar as mesmas
+ferramentas para A/B; não misturar tempos de builds locais e CI como
+evidência de ganho.
+
+Medição de jogos: não tratar 60--300 frames da inicialização/Nintendo
+presents como cenário de jogo. Separar intro, tela de título, menu,
+transição e gameplay; observar janelas de 60 frames e piores frames.
+Testar pelo menos 1800 frames quando necessário, pressionar Start/A
+pelo controle normal em um cenário separado depois de confirmar a tela,
+e comparar hashes/ciclos antes de afirmar ganho.
 
 ## Modo opcional de checkpoints determinísticos (LAB_V1)
 

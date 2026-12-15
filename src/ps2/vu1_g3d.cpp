@@ -1,6 +1,7 @@
 #include "vu1_g3d.h"
 #include "vu1_exact.h"
 #include <ctime>
+#include <dma.h>
 
 #include <cstdio>
 #include <cstring>
@@ -16,13 +17,15 @@ namespace VU1G3D
     // These are VIF1 registers, not VU1 execution-control registers.
     static volatile uint32_t& vifStat = *reinterpret_cast<volatile uint32_t*>(0x10003C00);
     static volatile uint32_t& vifMark = *reinterpret_cast<volatile uint32_t*>(0x10003C30);
-    constexpr uint32_t VIF_FIFO = 0x10005000;
     constexpr uint32_t VIF_BUSY = 0x1F000007; // FIFO count, VPS, VEW
     constexpr uint32_t VIF_ERROR = 0x00003700; // stalled or error
 
     static bool initialized = false;
     static bool available = false;
     static uint16_t mark = 0;
+    // The packet must remain valid even if a DMA timeout disables the backend.
+    alignas(64) static uint32_t vifPacket[4];
+    constexpr int VIF_TIMEOUT = 100000;
     struct Calibration
     {
         Stats stats = {"not-initialized", 0, 0, 0, 0};
@@ -73,7 +76,7 @@ namespace VU1G3D
     static bool waitIdle(bool checkMark)
     {
         // Bound the wait even when the microcode or hardware misbehaves.
-        for (unsigned i = 0; i < 100000; ++i)
+        for (int i = 0; i < VIF_TIMEOUT; ++i)
         {
             const uint32_t status = vifStat;
             if (status & VIF_ERROR) return false;
@@ -87,7 +90,7 @@ namespace VU1G3D
                     float* output, int count, int ms = -1, int vs = -1)
     {
         if (!available || count < 1 || count > MAX_VERTICES) return false;
-        if (!waitIdle(false))
+        if (dma_channel_wait(DMA_CHANNEL_VIF1, VIF_TIMEOUT) < 0 || !waitIdle(false))
         {
             fail("VIF1 not idle");
             return false;
@@ -113,18 +116,22 @@ namespace VU1G3D
         copyToVUUnfenced(reinterpret_cast<void*>(DATA_BASE + VERTICES_IN), v, count * STRIDE);
         asm volatile("sync" ::: "memory");
 
-        // MSCAL takes an instruction-pair address. This program starts at 0.
-        // FLUSHE waits for its E bit to complete; MARK distinguishes completion
-        // from a FIFO command that has not yet been decoded.
+        // MSCAL takes an instruction-pair address; FLUSHE can stall the VIF
+        // until the microprogram terminates. Submit via normal VIF1 DMA, so
+        // pending commands survive this stall (direct FIFO writes do not
+        // reliably resume on some PCSX2 versions). MARK confirms consumption
+        // of the whole packet; neither DMA completion alone nor VEW alone
+        // guarantees that the VU output is ready.
         mark = static_cast<uint16_t>(vifMark + 1);
-        alignas(16) const uint32_t packet[4] = {
-            0x14000000, 0x10000000, 0x07000000u | mark, 0
-        };
-        copyQuadword(reinterpret_cast<void*>(VIF_FIFO), packet);
-        asm volatile("sync" ::: "memory");
-        if (!waitIdle(true))
+        vifPacket[0] = 0x14000000; // MSCAL 0
+        vifPacket[1] = 0x10000000; // FLUSHE
+        vifPacket[2] = 0x07000000u | mark;
+        vifPacket[3] = 0;
+        if (dma_channel_send_normal(DMA_CHANNEL_VIF1, vifPacket, 1, 0, 0) < 0 ||
+            dma_channel_wait(DMA_CHANNEL_VIF1, VIF_TIMEOUT) < 0 ||
+            !waitIdle(true))
         {
-            fail("VIF1/VU1 execution timeout");
+            fail("VIF1/VU1 DMA execution timeout");
             return false;
         }
 
@@ -153,7 +160,7 @@ namespace VU1G3D
         initialized = true;
         // Do not reset VIF1 or touch VU0: both can be in use by the SDK.
         available = true;
-        if (!waitIdle(false))
+        if (dma_channel_wait(DMA_CHANNEL_VIF1, VIF_TIMEOUT) < 0 || !waitIdle(false))
         {
             fail("VIF1 unavailable at init");
             return;

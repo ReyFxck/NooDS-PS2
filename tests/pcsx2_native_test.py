@@ -33,6 +33,12 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(result["frames"][0]["top"], "AABBCCDD")
         self.assertEqual(result["fps"][0]["guest_fps"], 10)
 
+    def test_vu1_status(self):
+        self.assertEqual(parse_native(BOOT + FRAME)["vu1_self_test"], "not-observed")
+        ok = "[VU1] Self-test passed; measuring exact batches."
+        self.assertEqual(parse_native(BOOT + ok + FRAME)["vu1_self_test"], "passed")
+        self.assertEqual(parse_native(BOOT + ok + "\n[VU1] timeout; continuing with exact EE geometry." + FRAME)["vu1_self_test"], "fallback")
+
     def test_comparison(self):
         a = {"status": "target-reached", **parse_native(BOOT + FRAME)}
         b = {"status": "target-reached", **parse_native(BOOT + FRAME.replace("AABBCCDD", "12345678"))}

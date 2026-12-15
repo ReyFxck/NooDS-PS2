@@ -93,6 +93,8 @@ class LabTest(unittest.TestCase):
         self.assertIn("EECycleRate = 0", ini)
         self.assertIn("EECycleSkip = 0", ini)
         self.assertIn("Renderer = 13", ini)
+        self.assertIn("vu1Instant = false", ini)
+        self.assertIn("vu1Instant = true", lab.config_text(strict_vu_timing=False))
         self.assertIn("EnableEE = false", lab.config_text(True))
 
 

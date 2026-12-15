@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from pcsx2_lab import ASSETS, TEMPLATE, VARIANTS, sha, stop
+from pcsx2_lab import ASSETS, TEMPLATE, VARIANTS, config_text, sha, stop
 
 NATIVE_VARIANTS = {**VARIANTS, "debug": ("noods-ps2-debug.elf", 0)}
 
@@ -36,6 +36,8 @@ def parse_native(log):
             "build_state": rev.group(2) if rev else None,
             "profile_level": int(level.group(1)) if level else (0 if "Instrumentation: disabled" in log else None),
             "last_phase": next((p for p in reversed(phases) if p in log), None),
+            "vu1_self_test": ("fallback" if re.search(r"\[VU1\].*continuing with exact EE geometry", log)
+                              else "passed" if "[VU1] Self-test passed" in log else "not-observed"),
             "boot_trace": re.findall(r"\[PS2\]\[BOOT\] ([^\r\n]+)", log),
             "frames": frames, "fps": fps,
             "errors": [line.split("[PS2]", 1)[1] for line in log.splitlines()
@@ -55,11 +57,7 @@ def run(args, source, variant, out):
         (data_root / "bios").mkdir(parents=True)
         (data_root / "inis").mkdir()
         guest.mkdir()
-        ini = TEMPLATE.read_text()
-        if args.ee_interpreter:
-            ini = ini.replace("EnableEE = true", "EnableEE = false")
-        if args.strict_vu_timing:
-            ini = ini.replace("vu1Instant = true", "vu1Instant = false")
+        ini = config_text(args.ee_interpreter, args.strict_vu_timing)
         (data_root / "inis" / "PCSX2.ini").write_text(ini)
         (out / "PCSX2.ini").write_text(ini)
         shutil.copyfile(args.ps2_bios, data_root / "bios" / "lab-bios.bin")
@@ -113,6 +111,8 @@ def run(args, source, variant, out):
             result.update(parse_native(log.read_text(errors="replace") if log.is_file() else ""))
             if result["status"] == "target-reached" and result["profile_level"] != expected_level:
                 result["status"] = "wrong-variant"
+            if result["status"] == "target-reached" and args.require_vu1 and result["vu1_self_test"] != "passed":
+                result["status"] = "vu1-self-test-not-passed"
             for leaf in ("noods-ps2-profile.txt", "noods-ps2-profile-history.txt"):
                 if (guest / leaf).is_file():
                     shutil.copyfile(guest / leaf, out / leaf)
@@ -148,7 +148,10 @@ def main():
     p.add_argument("--frames", type=int, default=600)
     p.add_argument("--timeout", type=float, default=180)
     p.add_argument("--no-xvfb", action="store_true", help="Use an already running virtual display")
-    p.add_argument("--strict-vu-timing", action="store_true", help="Diagnostic only: disable Instant VU1 (observed boot stall on 2.8.2)")
+    vu = p.add_mutually_exclusive_group()
+    vu.add_argument("--strict-vu-timing", dest="strict_vu_timing", action="store_true", default=True, help="Disable Instant VU1 (default)")
+    vu.add_argument("--instant-vu1", dest="strict_vu_timing", action="store_false", help="Compatibility with historical ELFs")
+    p.add_argument("--require-vu1", action="store_true", help="Require VU1 self-test success and no logged fallback")
     p.add_argument("--legacy-datapath", action="store_true", help="For older Linux PCSX2 without -datapath (e.g. 2.0.2)")
     p.add_argument("--ee-interpreter", action="store_true", help="CPU correctness diagnostic, not a performance baseline")
     args = p.parse_args()
@@ -177,7 +180,7 @@ def main():
         p.error(str(exc))
     manifest = {"pcsx2_sha256": sha(args.pcsx2), "frames": args.frames,
                 "variants": args.variants, "ee_interpreter": args.ee_interpreter,
-                "strict_vu_timing": args.strict_vu_timing,
+                "strict_vu_timing": args.strict_vu_timing, "require_vu1": args.require_vu1,
                 "inputs_sha256": {f: sha(args.workload / f) for f in ASSETS},
                 "ps2_bios_sha256": sha(args.ps2_bios),
                 "save_sha256": sha(args.workload / "game.sav") if (args.workload / "game.sav").is_file() else None,
@@ -190,7 +193,7 @@ def main():
             print(f"Native {variant} ({group})", flush=True)
             results[group] = run(args, source, variant, args.out / f"{variant}-{group}")
             print(f"{results[group]['status']}: {results[group]['last_phase']}", flush=True)
-        summary[variant] = {"runs": {k: {v: r[v] for v in ("status", "revision", "last_phase", "profile_level")}
+        summary[variant] = {"runs": {k: {v: r[v] for v in ("status", "revision", "last_phase", "profile_level", "vu1_self_test")}
                                     for k, r in results.items()}}
         if args.baseline:
             summary[variant]["comparison"] = compare_native(results["baseline"], results["candidate"])
