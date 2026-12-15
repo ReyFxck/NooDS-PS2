@@ -381,6 +381,56 @@ int main()
             assert(!std::memcmp(raw,gpu.getRawLine(),sizeof(raw)));
         }
 
+        // Affine and bitmap BGs: compare windows (including fully masked
+        // lines), signed increments, wrapping, and the next scanline's
+        // internal affine state. Reference renders each pixel before masking.
+        for (unsigned mode = 1; mode <= 6; ++mode)
+        for (unsigned kind = 0; kind < 3; ++kind)
+        for (unsigned window = 0; window < 4; ++window)
+        for (bool wrap : {false, true})
+        {
+            const int bg = mode == 2 || mode >= 5 ? 2 : 3;
+            const uint16_t ctrl = ((mode >= 3 && mode <= 5 && kind) ? 0u : (24u << 8)) | (wrap ? 0x2000u : 0u) |
+                ((mode >= 3 && mode <= 5 && kind) ? 0x80u : 0u) |
+                (kind == 2 ? 4u : 0u);
+            gpu.writeDispCnt(~0u, 0x10000u | (1u << (bg+8)) |
+                (window ? 0x2000u : 0u) | mode);
+            gpu.writeBgCnt(bg, 0xFFFF, ctrl);
+            gpu.writeWinH(0, 0xFFFF, 0x20C0);
+            gpu.writeWinV(0, 0xFFFF, 0x00C0);
+            gpu.writeWinIn(0xFFFF, window == 1 ? 0x3Fu : 0);
+            gpu.writeWinOut(0xFFFF, window == 2 ? 0x3Fu : 0);
+            gpu.writeBldCnt(0xFFFF, 0);
+            gpu.writeMasterBright(0xFFFF, 0);
+            gpu.writeBgPA(bg, 0xFFFF, kind & 1 ? 0xFF80 : 0x0180);
+            gpu.writeBgPC(bg, 0xFFFF, kind & 1 ? 0x0200 : 0xFF80);
+            gpu.writeBgPB(bg, 0xFFFF, 0x0080);
+            gpu.writeBgPD(bg, 0xFFFF, 0x0100);
+            std::array<std::array<uint32_t,256>,2> ref, raw;
+            for (bool reference : {true,false})
+            {
+                gpu.setReferenceTextRenderer(reference);
+                gpu.writeBgX(bg, ~0u, kind & 1 ? 0x8000u : 0x0FFFF800u);
+                gpu.writeBgY(bg, ~0u, 0x0400u);
+                for (unsigned line = 24; line < 26; ++line)
+                {
+                    gpu.drawScanline(line);
+                    const auto *frame = gpu.getFramebuffer() + line * 256;
+                    if (reference)
+                    {
+                        std::copy(frame, frame+256, ref[line-24].begin());
+                        std::copy(gpu.getRawLine(), gpu.getRawLine()+256, raw[line-24].begin());
+                    }
+                    else
+                    {
+                        assert(!std::memcmp(frame,ref[line-24].data(),256*sizeof(uint32_t)));
+                        assert(!std::memcmp(gpu.getRawLine(),raw[line-24].data(),256*sizeof(uint32_t)));
+                        ++cases;
+                    }
+                }
+            }
+        }
+
         for (unsigned n = 0; n < 4096; n++)
         {
             int line = n % 192;

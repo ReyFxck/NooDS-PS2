@@ -2896,9 +2896,10 @@ int main(int argc, char **argv)
                         (unsigned long long)sessionFillBlocks, (unsigned long long)sessionFillWords,
                         (unsigned long long)sessionFillResumes, (unsigned long long)sessionCallWaitBlocks,
                         (unsigned long long)sessionCallWaitGuest);
-                    appendReport("CPU9 noSlot=%llu smallRegionWrites=%llu CPU7 noSlot=%llu irqPrefixes=%llu\n",
+                    appendReport("CPU9 noSlot=%llu smallRegionWrites=%llu irqPrefixes=%llu CPU7 noSlot=%llu irqPrefixes=%llu\n",
                         (unsigned long long)runProfile.arm9BlockNoSlot,
                         (unsigned long long)jitProfile.activeSmallRegionWriteChecks,
+                        (unsigned long long)jitProfile.activeIrqPrefixes,
                         (unsigned long long)runProfile.arm7BlockNoSlot,
                         (unsigned long long)(arm7ShadowDynarec ? arm7ShadowDynarec->getProfile().activeIrqPrefixes : 0));
 

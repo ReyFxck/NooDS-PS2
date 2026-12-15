@@ -829,6 +829,15 @@ template <typename T> static FORCE_INLINE bool readDsHotRegister(Core *core, boo
     uint32_t data;
     switch (address & ~3u)
     {
+        case 0x040001A0:
+            // Never combine CNT and DATA (or the unmapped byte at A3).
+            if (byte + sizeof(T) <= 2u)
+                data = core->cartridgeNds.readAuxSpiCnt(cpu);
+            else if (byte == 2u && sizeof(T) == 1u)
+                data = uint32_t(core->cartridgeNds.readAuxSpiData(cpu)) << 16;
+            else
+                return false;
+            break;
         case 0x040001A4: data = core->cartridgeNds.readRomCtrl(cpu); break;
         case 0x04100010: data = core->cartridgeNds.readRomDataIn(cpu); break;
         case 0x04100000: data = core->ipc.readIpcFifoRecv(cpu); break;
@@ -2513,6 +2522,23 @@ template <typename T> void Memory::ioWrite9(uint32_t address, T value)
 
 template <typename T> void Memory::ioWrite7(uint32_t address, T value)
 {
+#ifdef NOODS_PS2
+    // Boot-time AUX SPI transactions: preserve one device call per bus
+    // write and original little-endian byte enables. Wider writes retain
+    // their original register-by-register traversal.
+    if (sizeof(T) <= 2 && (address & ~1u) == 0x040001A0u)
+    {
+        const unsigned shift = (address & 1u) * 8;
+        const uint32_t mask = ((uint64_t(1) << (sizeof(T) * 8)) - 1u) << shift;
+        core->cartridgeNds.writeAuxSpiCnt(1, mask, uint32_t(value) << shift);
+        return;
+    }
+    if (sizeof(T) == 1 && address == 0x040001A2u)
+    {
+        core->cartridgeNds.writeAuxSpiData(1, value);
+        return;
+    }
+#endif
     // Mirror the WiFi regions
     if (address >= 0x04808000 && address < 0x04810000)
         address &= ~0x00008000;

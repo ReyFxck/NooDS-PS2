@@ -259,6 +259,26 @@ namespace
             t.writeTmCntH(0,0x80,0);
             std::puts("Timer masked source transitions and disabled cascades: OK");
         }
+        // AUX SPI narrow accesses must match the device's byte enables
+        // for each CPU without touching adjacent registers. Whole words
+        // still traverse the regular multi-register bus path.
+        for (bool arm7 : {false,true})
+        {
+            auto &cart=core->cartridgeNds;
+            const uint16_t old=cart.readAuxSpiCnt(arm7);
+            core->memory.write<uint16_t>(arm7,0x040001A0u,0xFFFFu);
+            assert(cart.readAuxSpiCnt(arm7)==0xE043u);
+            assert(core->memory.read<uint16_t>(arm7,0x040001A0u)==0xE043u);
+            core->memory.write<uint8_t>(arm7,0x040001A1u,0x20u);
+            assert(core->memory.read<uint8_t>(arm7,0x040001A1u)==0x20u);
+            assert(core->memory.read<uint8_t>(arm7,0x040001A0u)==0x43u);
+            core->memory.write<uint8_t>(arm7,0x040001A0u,0x01u);
+            assert(cart.readAuxSpiCnt(arm7)==0x2001u);
+            assert(core->memory.read<uint8_t>(arm7,0x040001A2u)==cart.readAuxSpiData(arm7));
+            assert((core->memory.read<uint32_t>(arm7,0x040001A0u)&0xFFFFFFu)==
+                (uint32_t(cart.readAuxSpiData(arm7))<<16 | 0x2001u));
+            cart.writeAuxSpiCnt(arm7,0xFFFFu,old);
+        }
         // Sequential instruction fetches must reread live bytes, and the
         // two CPUs must retain independent mappings even on the same tag.
         for (bool arm7 : {false,true})
@@ -271,6 +291,16 @@ namespace
             assert(core->memory.fetch<uint32_t>(arm7,edge)==0xE3A00001u);
             assert(core->memory.fetch<uint32_t>(arm7,edge+4)==0xE3A01002u);
             assert(core->memory.fetch<uint16_t>(arm7,edge+5)==0x1002u);
+            uint32_t first=0, second=0;
+            core->memory.fetchPair<uint32_t>(arm7,edge,first,second);
+            assert(first==0xE3A00001u && second==0xE3A01002u);
+            core->memory.fetchPair<uint32_t>(arm7,edge+4,first,second);
+            assert(first==0xE3A01002u && second==0xE3A02003u);
+            core->memory.fetchPair<uint16_t>(arm7,edge+2,first,second);
+            assert(first==0xE3A0u && second==0x1002u);
+            core->memory.fetchPair<uint16_t>(arm7,edge+5,first,second);
+            assert(first==0x1002u && second==0xE3A0u);
+
             core->memory.write<uint32_t>(arm7,edge+4,0xE3A01004u);
             assert(core->memory.fetch<uint32_t>(arm7,edge+4)==0xE3A01004u);
             const uint32_t oldFlags=CpuBackendAccess::readCpsr(target);
@@ -301,6 +331,11 @@ namespace
                     core->memory.write<uint32_t>(arm7,addr,0x12345670u+mode+8u*arm7);
                 assert(core->memory.fetch<uint32_t>(arm7,addr)==core->memory.read<uint32_t>(arm7,addr));
                 assert(core->memory.fetch<uint16_t>(arm7,addr+2)==core->memory.read<uint16_t>(arm7,addr+2));
+                uint32_t first=0,second=0;
+                core->memory.fetchPair<uint32_t>(arm7,addr,first,second);
+                assert(first==core->memory.read<uint32_t>(arm7,addr));
+                assert(second==core->memory.read<uint32_t>(arm7,addr+4));
+
             }
         }
         std::puts("ARM9/ARM7 live instruction fetch, page crossing and WRAM remap: OK");
@@ -959,15 +994,16 @@ namespace
             std::puts("ARM9 startup fill differential: OK");
         }
 
-        // ARM7 IRQ prefix must stop before MSR, preserving live CPSR and
-        // all banked registers. Test both entries with short budgets.
+        // IRQ prefix must stop before MSR, preserving live CPSR and
+        // all banked registers. Test both CPUs and entries with short budgets.
+        for (bool arm7 : {false,true})
         {
-            auto &cpu7=core->interpreter[1];
-            constexpr uint32_t addr=0x03801000;
+            auto &cpu7=core->interpreter[arm7];
+            const uint32_t addr=arm7?0x03801000u:0x02062000u;
             uint32_t ops[]={0xE10F1000u,0xE3C12080u,0xE1822000u,0xE121F002u,0xE1A00000u};
             const auto d=Arm7IrqPrefix::decode(ops);
             assert(d.valid);
-            for(unsigned i=0;i<5;i++) core->memory.write<uint32_t>(1,addr+i*4,ops[i]);
+            for(unsigned i=0;i<5;i++) core->memory.write<uint32_t>(arm7,addr+i*4,ops[i]);
             for(unsigned trial=0;trial<1000;trial++)
             for(unsigned entry=0;entry<2;entry++)
             {
@@ -976,17 +1012,56 @@ namespace
                 CpuBackendAccess::writeCpsr(cpu7,cpsr);
                 for(unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(cpu7,i,r[i]=rnd());
                 CpuBackendAccess::branchTo(cpu7,addr+entry*4,false);
-                unsigned n=Arm7IrqPrefix::run(d,r,cpsr,entry,trial%8);
+                unsigned n=Arm7IrqPrefix::run(d,r,cpsr,entry,trial%8,!arm7);
                 unsigned actual=0;
                 for(unsigned i=0;i<n;i++) actual+=cpu7.runOpcode();
-                assert(actual==n && n<=trial%8 && entry+n<=3);
+                assert(actual==n+(n && !arm7 && entry==0 ? 1u:0u) &&
+                    actual<=trial%8 && entry+n<=3);
                 assert(CpuBackendAccess::readCpsr(cpu7)==cpsr);
                 assert(CpuBackendAccess::nextInstructionAddress(cpu7)==addr+(entry+n)*4);
                 for(unsigned i=0;i<15;i++) assert(r[i]==CpuBackendAccess::readReg(cpu7,i));
             }
             ops[3]^=1; assert(!Arm7IrqPrefix::decode(ops).valid);
-            std::puts("ARM7 IRQ prefix differential: OK");
+            std::puts("ARM9/ARM7 IRQ restore prefix differential: OK");
         }
+
+        // Immediate IRQ-mask prefix supports both CPUs, aliasing destination
+        // registers and banked IRQ/SVC/FIQ modes. MSR must remain pending.
+        for (bool arm7 : {false,true})
+        for (bool setMask : {false,true})
+        for (unsigned mode : {0x11u,0x12u,0x13u,0x1Fu})
+        {
+            auto &target=core->interpreter[arm7];
+            const uint32_t addr=0x02062000u;
+            for (unsigned trial=0;trial<128;++trial)
+            {
+                const unsigned rd=trial%15, rn=(trial/3)%15;
+                uint32_t ops[]={0xE10F0000u|(rn<<12),
+                    (setMask?0xE3800080u:0xE3C00080u)|(rn<<16)|(rd<<12),
+                    0xE121F000u|rd,0xE1A00000u,0xE1A00000u};
+                auto d=Arm7IrqPrefix::decode(ops);
+                assert(d.valid && d.immediateOnly && d.setMask==setMask);
+                for (unsigned i=0;i<5;i++) core->memory.write<uint32_t>(arm7,addr+i*4,ops[i]);
+                uint32_t r[16]={};
+                const uint32_t cpsr=(rnd()&0xF0000040u)|0x80u|mode, budget=trial%5;
+                CpuBackendAccess::writeCpsr(target,cpsr);
+                for (unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(target,i,r[i]=rnd());
+                CpuBackendAccess::branchTo(target,addr,false);
+                const unsigned n=Arm7IrqPrefix::run(d,r,cpsr,0,budget,!arm7);
+                assert(!Arm7IrqPrefix::run(d,r,cpsr,1,budget));
+                unsigned actual=0;
+                for (unsigned i=0;i<n;++i) actual+=target.runOpcode();
+                const unsigned cost=arm7?2u:3u;
+                assert(actual==(n?cost:0u) && n==(budget>=cost?2u:0u));
+                assert(CpuBackendAccess::readCpsr(target)==cpsr);
+                assert(CpuBackendAccess::nextInstructionAddress(target)==addr+n*4);
+                for (unsigned i=0;i<15;i++) assert(CpuBackendAccess::readReg(target,i)==r[i]);
+                ops[2]^=0x10000u;
+                assert(!Arm7IrqPrefix::decode(ops).valid);
+            }
+            CpuBackendAccess::writeCpsr(target,0x1Fu);
+        }
+        std::puts("ARM9/ARM7 immediate IRQ-mask prefixes, banks and aliases: OK");
 
         // Cache maintenance loop uses the interpreter as an oracle, including
         // partial branches and signed wraparound at the comparison.

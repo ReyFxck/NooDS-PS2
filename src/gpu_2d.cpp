@@ -1729,15 +1729,13 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             else if (indexPageCache.lookup(indexAddr, page))
             {
                 GPU2D_DETAIL_INC(textDetail, indexPageHits, 1);
-                indices = gpu2dLoad32(page, indexAddr & 0xFFFu) |
-                    (static_cast<uint64_t>(gpu2dLoad32(page, (indexAddr & 0xFFFu) + 4)) << 32);
+                indices = gpu2dLoad64(page, indexAddr & 0xFFFu);
             }
             else if ((page = core->memory.getDirectReadPage(gba, indexAddr)))
             {
                 GPU2D_DETAIL_INC(textDetail, indexPageMaps, 1);
                 indexPageCache.store(indexAddr, page);
-                indices = gpu2dLoad32(page, indexAddr & 0xFFFu) |
-                    (static_cast<uint64_t>(gpu2dLoad32(page, (indexAddr & 0xFFFu) + 4)) << 32);
+                indices = gpu2dLoad64(page, indexAddr & 0xFFFu);
             }
             else
             {
@@ -1971,6 +1969,12 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
 
 void Gpu2D::drawAffine(int bg, int line)
 {
+    bool cullWindow = (dispCnt & 0x0000E000u) && windowMaskReady &&
+        !(windowAllMask & BIT(bg));
+#ifdef NOODS_PS2_PORTABLE_TEST
+    if (referenceTextRenderer) cullWindow = false;
+#endif
+
 #ifdef NOODS_PROFILE
     ProfileScope profile(this, GPU2D_PROFILE_AFFINE);
 #endif
@@ -2011,6 +2015,7 @@ void Gpu2D::drawAffine(int bg, int line)
         int rotscaleX = coordinates.x();
         int rotscaleY = coordinates.y();
         coordinates.advance();
+        if (cullWindow && !(windowMask[i] & BIT(bg))) continue;
 
         // Handle display area overflow. Since size is a power of two, a mask
         // is exactly equivalent to positive modulo and avoids two divisions.
@@ -2072,6 +2077,12 @@ void Gpu2D::drawAffine(int bg, int line)
 
 void Gpu2D::drawExtended(int bg, int line)
 {
+    bool cullWindow = (dispCnt & 0x0000E000u) && windowMaskReady &&
+        !(windowAllMask & BIT(bg));
+#ifdef NOODS_PS2_PORTABLE_TEST
+    if (referenceTextRenderer) cullWindow = false;
+#endif
+
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL < 2
     ProfileScope profile(this, GPU2D_PROFILE_EXTENDED);
 #endif
@@ -2154,6 +2165,7 @@ void Gpu2D::drawExtended(int bg, int line)
                 int rotscaleY = coordinates.y();
                 coordinates.advance();
                 GPU2D_EXT_COUNT(pixels, 1);
+                if (cullWindow && !(windowMask[i] & BIT(bg))) continue;
 
                 // Handle display area overflow
                 if (wrap)
@@ -2205,6 +2217,7 @@ void Gpu2D::drawExtended(int bg, int line)
                 int rotscaleY = coordinates.y();
                 coordinates.advance();
                 GPU2D_EXT_COUNT(pixels, 1);
+                if (cullWindow && !(windowMask[i] & BIT(bg))) continue;
 
                 // Handle display area overflow
                 if (wrap)
@@ -2279,6 +2292,7 @@ void Gpu2D::drawExtended(int bg, int line)
             int rotscaleY = coordinates.y();
             coordinates.advance();
             GPU2D_EXT_COUNT(pixels, 1);
+            if (cullWindow && !(windowMask[i] & BIT(bg))) continue;
 
             // Handle display area overflow
             if (wrap)
@@ -2387,6 +2401,12 @@ void Gpu2D::drawExtended(int bg, int line)
 
 void Gpu2D::drawLarge(int bg, int line)
 {
+    bool cullWindow = (dispCnt & 0x0000E000u) && windowMaskReady &&
+        !(windowAllMask & BIT(bg));
+#ifdef NOODS_PS2_PORTABLE_TEST
+    if (referenceTextRenderer) cullWindow = false;
+#endif
+
 #ifdef NOODS_PROFILE
     ProfileScope profile(this, GPU2D_PROFILE_LARGE);
 #endif
@@ -2404,12 +2424,16 @@ void Gpu2D::drawLarge(int bg, int line)
         sizeY =  512;
     }
 
+    Gpu2DAffineLineStepper coordinates(internalX[bg - 2], internalY[bg - 2],
+        bgPA[bg - 2], bgPC[bg - 2]);
+    Gpu2DDirectPageCache pageCache;
     // Draw a line
     for (int i = 0; i < 256; i++)
     {
-        // Calculate the rotscaled coordinates relative to the background
-        int rotscaleX = (internalX[bg - 2] + bgPA[bg - 2] * i) >> 8;
-        int rotscaleY = (internalY[bg - 2] + bgPC[bg - 2] * i) >> 8;
+        int rotscaleX = coordinates.x();
+        int rotscaleY = coordinates.y();
+        coordinates.advance();
+        if (cullWindow && !(windowMask[i] & BIT(bg))) continue;
 
         // Handle display area overflow
         if (bgCnt[bg] & BIT(13)) // Wraparound
@@ -2429,7 +2453,18 @@ void Gpu2D::drawLarge(int bg, int line)
             rotscaleY &= (sizeY / 4) - 1;
 
         // Get the palette index for the current pixel
-        uint8_t index = core->memory.read<uint8_t>(0, bgVramAddr + rotscaleY * sizeX + rotscaleX);
+        const uint32_t addr = bgVramAddr + rotscaleY * sizeX + rotscaleX;
+        uint8_t *page = nullptr;
+        uint8_t index;
+        if (pageCache.lookup(addr, page))
+            index = page[addr & 0xFFFu];
+        else if ((page = core->memory.getDirectReadPage(0, addr)))
+        {
+            pageCache.store(addr, page);
+            index = page[addr & 0xFFFu];
+        }
+        else
+            index = core->memory.read<uint8_t>(0, addr);
 
         // Draw a pixel
         if (index)

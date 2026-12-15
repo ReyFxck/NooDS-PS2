@@ -108,8 +108,6 @@ int Interpreter::runOpcode()
     if (profileEnabled)
     {
         bool thumb = (cpsr & BIT(5)) != 0;
-        uint32_t pc = *registers[15] - (thumb ? 2u : 4u);
-
         profile.instructions++;
 
         if (thumb)
@@ -131,10 +129,9 @@ int Interpreter::runOpcode()
         {
             profile.armInstructions++;
             uint32_t group = (opcode >> 25) & 0x7;
-            bool multiply = (opcode & 0x0FC000F0u) == 0x00000090u ||
-                (opcode & 0x0F8000F0u) == 0x00800090u;
-            bool extraTransfer = !multiply &&
-                (opcode & 0x0E000090u) == 0x00000090u;
+            const bool extraTransfer = group == 0 && (opcode & 0x90u) == 0x90u &&
+                (opcode & 0x0FC000F0u) != 0x00000090u &&
+                (opcode & 0x0F8000F0u) != 0x00800090u;
             if (extraTransfer)
                 profile.armClass[1]++;
             else if (group <= 0x1)
@@ -151,6 +148,7 @@ int Interpreter::runOpcode()
 
         if ((profile.instructions & 63u) == 0)
         {
+            const uint32_t pc = *registers[15] - (thumb ? 2u : 4u);
             uint32_t index = ((pc >> 1) ^ (pc >> 9) ^ (pc >> 17)) & 0xFF;
             InterpreterHotPc &entry = profile.hotPc[index];
 
@@ -528,8 +526,97 @@ int Interpreter::runOpcode()
         // All execution helpers (including CPSR/SPSR and PC writes) are the
         // same as in the detailed decoder; reserved holes fall through.
         const unsigned highOpcode = (opcode >> 20) & 0xFFu;
-        switch (highOpcode)
+        // Common register ALU with LSL #imm is also unambiguous when
+        // bits 6-4 are zero. Other shifts and miscellaneous encodings
+        // keep the full decoder (including MRS/MSR and multiply).
+        const unsigned compactOpcode = highOpcode < 0x20u && (opcode & 0x70u)
+            ? 0x100u : highOpcode;
+        switch (compactOpcode)
         {
+            case 0x00:
+                return _and(opcode, lli(opcode)); // AND Rd,Rn,Rm,LSL #i
+
+            case 0x01:
+                return ands(opcode, lliS(opcode)); // ANDS Rd,Rn,Rm,LSL #i
+
+            case 0x02:
+                return eor(opcode, lli(opcode)); // EOR Rd,Rn,Rm,LSL #i
+
+            case 0x03:
+                return eors(opcode, lliS(opcode)); // EORS Rd,Rn,Rm,LSL #i
+
+            case 0x04:
+                return sub(opcode, lli(opcode)); // SUB Rd,Rn,Rm,LSL #i
+
+            case 0x05:
+                return subs(opcode, lli(opcode)); // SUBS Rd,Rn,Rm,LSL #i
+
+            case 0x06:
+                return rsb(opcode, lli(opcode)); // RSB Rd,Rn,Rm,LSL #i
+
+            case 0x07:
+                return rsbs(opcode, lli(opcode)); // RSBS Rd,Rn,Rm,LSL #i
+
+            case 0x08:
+                return add(opcode, lli(opcode)); // ADD Rd,Rn,Rm,LSL #i
+
+            case 0x09:
+                return adds(opcode, lli(opcode)); // ADDS Rd,Rn,Rm,LSL #i
+
+            case 0x0A:
+                return adc(opcode, lli(opcode)); // ADC Rd,Rn,Rm,LSL #i
+
+            case 0x0B:
+                return adcs(opcode, lli(opcode)); // ADCS Rd,Rn,Rm,LSL #i
+
+            case 0x0C:
+                return sbc(opcode, lli(opcode)); // SBC Rd,Rn,Rm,LSL #i
+
+            case 0x0D:
+                return sbcs(opcode, lli(opcode)); // SBCS Rd,Rn,Rm,LSL #i
+
+            case 0x0E:
+                return rsc(opcode, lli(opcode)); // RSC Rd,Rn,Rm,LSL #i
+
+            case 0x0F:
+                return rscs(opcode, lli(opcode)); // RSCS Rd,Rn,Rm,LSL #i
+
+            case 0x11:
+                return tst(opcode, lliS(opcode)); // TST Rn,Rm,LSL #i
+
+            case 0x13:
+                return teq(opcode, lliS(opcode)); // TEQ Rn,Rm,LSL #i
+
+            case 0x15:
+                return cmp(opcode, lli(opcode)); // CMP Rn,Rm,LSL #i
+
+            case 0x17:
+                return cmn(opcode, lli(opcode)); // CMN Rn,Rm,LSL #i
+
+            case 0x18:
+                return orr(opcode, lli(opcode)); // ORR Rd,Rn,Rm,LSL #i
+
+            case 0x19:
+                return orrs(opcode, lliS(opcode)); // ORRS Rd,Rn,Rm,LSL #i
+
+            case 0x1A:
+                return mov(opcode, lli(opcode)); // MOV Rd,Rm,LSL #i
+
+            case 0x1B:
+                return movs(opcode, lliS(opcode)); // MOVS Rd,Rm,LSL #i
+
+            case 0x1C:
+                return bic(opcode, lli(opcode)); // BIC Rd,Rn,Rm,LSL #i
+
+            case 0x1D:
+                return bics(opcode, lliS(opcode)); // BICS Rd,Rn,Rm,LSL #i
+
+            case 0x1E:
+                return mvn(opcode, lli(opcode)); // MVN Rd,Rm,LSL #i
+
+            case 0x1F:
+                return mvns(opcode, lliS(opcode)); // MVNS Rd,Rm,LSL #i
+
             case 0x20:
                 return _and(opcode, imm(opcode)); // AND Rd,Rn,#i
 
@@ -823,9 +910,6 @@ int Interpreter::runOpcode()
         // Uses bits 27-20 and 7-4 of an opcode to find the appropriate instruction
         switch (((opcode & 0x0FF00000) >> 16) | ((opcode & 0x000000F0) >> 4))
         {
-            case 0x000: case 0x008:
-                return _and(opcode, lli(opcode)); // AND Rd,Rn,Rm,LSL #i
-
             case 0x001:
                 return _and(opcode, llr(opcode)) + 1; // AND Rd,Rn,Rm,LSL Rs
 
@@ -858,9 +942,6 @@ int Interpreter::runOpcode()
 
             case 0x00F: case 0x02F:
                 return strdPt(opcode, -rp(opcode)); // STRD Rd,[Rn],-Rm
-
-            case 0x010: case 0x018:
-                return ands(opcode, lliS(opcode)); // ANDS Rd,Rn,Rm,LSL #i
 
             case 0x011:
                 return ands(opcode, llrS(opcode)) + 1; // ANDS Rd,Rn,Rm,LSL Rs
@@ -895,9 +976,6 @@ int Interpreter::runOpcode()
             case 0x01F: case 0x03F:
                 return ldrshPt(opcode, -rp(opcode)); // LDRSH Rd,[Rn],-Rm
 
-            case 0x020: case 0x028:
-                return eor(opcode, lli(opcode)); // EOR Rd,Rn,Rm,LSL #i
-
             case 0x021:
                 return eor(opcode, llr(opcode)) + 1; // EOR Rd,Rn,Rm,LSL Rs
 
@@ -922,9 +1000,6 @@ int Interpreter::runOpcode()
             case 0x029:
                 return mla(opcode); // MLA Rd,Rm,Rs,Rn
 
-            case 0x030: case 0x038:
-                return eors(opcode, lliS(opcode)); // EORS Rd,Rn,Rm,LSL #i
-
             case 0x031:
                 return eors(opcode, llrS(opcode)) + 1; // EORS Rd,Rn,Rm,LSL Rs
 
@@ -948,9 +1023,6 @@ int Interpreter::runOpcode()
 
             case 0x039:
                 return mlas(opcode); // MLAS Rd,Rm,Rs,Rn
-
-            case 0x040: case 0x048:
-                return sub(opcode, lli(opcode)); // SUB Rd,Rn,Rm,LSL #i
 
             case 0x041:
                 return sub(opcode, llr(opcode)) + 1; // SUB Rd,Rn,Rm,LSL Rs
@@ -982,9 +1054,6 @@ int Interpreter::runOpcode()
             case 0x04F: case 0x06F:
                 return strdPt(opcode, -ipH(opcode)); // STRD Rd,[Rn],-#i
 
-            case 0x050: case 0x058:
-                return subs(opcode, lli(opcode)); // SUBS Rd,Rn,Rm,LSL #i
-
             case 0x051:
                 return subs(opcode, llr(opcode)) + 1; // SUBS Rd,Rn,Rm,LSL Rs
 
@@ -1015,9 +1084,6 @@ int Interpreter::runOpcode()
             case 0x05F: case 0x07F:
                 return ldrshPt(opcode, -ipH(opcode)); // LDRSH Rd,[Rn],-#i
 
-            case 0x060: case 0x068:
-                return rsb(opcode, lli(opcode)); // RSB Rd,Rn,Rm,LSL #i
-
             case 0x061:
                 return rsb(opcode, llr(opcode)) + 1; // RSB Rd,Rn,Rm,LSL Rs
 
@@ -1039,9 +1105,6 @@ int Interpreter::runOpcode()
             case 0x067:
                 return rsb(opcode, rrr(opcode)) + 1; // RSB Rd,Rn,Rm,ROR Rs
 
-            case 0x070: case 0x078:
-                return rsbs(opcode, lli(opcode)); // RSBS Rd,Rn,Rm,LSL #i
-
             case 0x071:
                 return rsbs(opcode, llr(opcode)) + 1; // RSBS Rd,Rn,Rm,LSL Rs
 
@@ -1062,9 +1125,6 @@ int Interpreter::runOpcode()
 
             case 0x077:
                 return rsbs(opcode, rrr(opcode)) + 1; // RSBS Rd,Rn,Rm,ROR Rs
-
-            case 0x080: case 0x088:
-                return add(opcode, lli(opcode)); // ADD Rd,Rn,Rm,LSL #i
 
             case 0x081:
                 return add(opcode, llr(opcode)) + 1; // ADD Rd,Rn,Rm,LSL Rs
@@ -1099,9 +1159,6 @@ int Interpreter::runOpcode()
             case 0x08F: case 0x0AF:
                 return strdPt(opcode, rp(opcode)); // STRD Rd,[Rn],Rm
 
-            case 0x090: case 0x098:
-                return adds(opcode, lli(opcode)); // ADDS Rd,Rn,Rm,LSL #i
-
             case 0x091:
                 return adds(opcode, llr(opcode)) + 1; // ADDS Rd,Rn,Rm,LSL Rs
 
@@ -1135,9 +1192,6 @@ int Interpreter::runOpcode()
             case 0x09F: case 0x0BF:
                 return ldrshPt(opcode, rp(opcode)); // LDRSH Rd,[Rn],Rm
 
-            case 0x0A0: case 0x0A8:
-                return adc(opcode, lli(opcode)); // ADC Rd,Rn,Rm,LSL #i
-
             case 0x0A1:
                 return adc(opcode, llr(opcode)) + 1; // ADC Rd,Rn,Rm,LSL Rs
 
@@ -1162,9 +1216,6 @@ int Interpreter::runOpcode()
             case 0x0A9:
                 return umlal(opcode); // UMLAL RdLo,RdHi,Rm,Rs
 
-            case 0x0B0: case 0x0B8:
-                return adcs(opcode, lli(opcode)); // ADCS Rd,Rn,Rm,LSL #i
-
             case 0x0B1:
                 return adcs(opcode, llr(opcode)) + 1; // ADCS Rd,Rn,Rm,LSL Rs
 
@@ -1188,9 +1239,6 @@ int Interpreter::runOpcode()
 
             case 0x0B9:
                 return umlals(opcode); // UMLALS RdLo,RdHi,Rm,Rs
-
-            case 0x0C0: case 0x0C8:
-                return sbc(opcode, lli(opcode)); // SBC Rd,Rn,Rm,LSL #i
 
             case 0x0C1:
                 return sbc(opcode, llr(opcode)) + 1; // SBC Rd,Rn,Rm,LSL Rs
@@ -1225,9 +1273,6 @@ int Interpreter::runOpcode()
             case 0x0CF: case 0x0EF:
                 return strdPt(opcode, ipH(opcode)); // STRD Rd,[Rn],#i
 
-            case 0x0D0: case 0x0D8:
-                return sbcs(opcode, lli(opcode)); // SBCS Rd,Rn,Rm,LSL #i
-
             case 0x0D1:
                 return sbcs(opcode, llr(opcode)) + 1; // SBCS Rd,Rn,Rm,LSL Rs
 
@@ -1261,9 +1306,6 @@ int Interpreter::runOpcode()
             case 0x0DF: case 0x0FF:
                 return ldrshPt(opcode, ipH(opcode)); // LDRSH Rd,[Rn],#i
 
-            case 0x0E0: case 0x0E8:
-                return rsc(opcode, lli(opcode)); // RSC Rd,Rn,Rm,LSL #i
-
             case 0x0E1:
                 return rsc(opcode, llr(opcode)) + 1; // RSC Rd,Rn,Rm,LSL Rs
 
@@ -1287,9 +1329,6 @@ int Interpreter::runOpcode()
 
             case 0x0E9:
                 return smlal(opcode); // SMLAL RdLo,RdHi,Rm,Rs
-
-            case 0x0F0: case 0x0F8:
-                return rscs(opcode, lli(opcode)); // RSCS Rd,Rn,Rm,LSL #i
 
             case 0x0F1:
                 return rscs(opcode, llr(opcode)) + 1; // RSCS Rd,Rn,Rm,LSL Rs
@@ -1344,9 +1383,6 @@ int Interpreter::runOpcode()
 
             case 0x10F:
                 return strdOf(opcode, -rp(opcode)); // STRD Rd,[Rn,-Rm]
-
-            case 0x110: case 0x118:
-                return tst(opcode, lliS(opcode)); // TST Rn,Rm,LSL #i
 
             case 0x111:
                 return tst(opcode, llrS(opcode)) + 1; // TST Rn,Rm,LSL Rs
@@ -1411,9 +1447,6 @@ int Interpreter::runOpcode()
             case 0x12F:
                 return strdPr(opcode, -rp(opcode)); // STRD Rd,[Rn,-Rm]!
 
-            case 0x130: case 0x138:
-                return teq(opcode, lliS(opcode)); // TEQ Rn,Rm,LSL #i
-
             case 0x131:
                 return teq(opcode, llrS(opcode)) + 1; // TEQ Rn,Rm,LSL Rs
 
@@ -1473,9 +1506,6 @@ int Interpreter::runOpcode()
 
             case 0x14F:
                 return strdOf(opcode, -ipH(opcode)); // STRD Rd,[Rn,-#i]
-
-            case 0x150: case 0x158:
-                return cmp(opcode, lli(opcode)); // CMP Rn,Rm,LSL #i
 
             case 0x151:
                 return cmp(opcode, llr(opcode)) + 1; // CMP Rn,Rm,LSL Rs
@@ -1537,9 +1567,6 @@ int Interpreter::runOpcode()
             case 0x16F:
                 return strdPr(opcode, -ipH(opcode)); // STRD Rd,[Rn,-#i]!
 
-            case 0x170: case 0x178:
-                return cmn(opcode, lli(opcode)); // CMN Rn,Rm,LSL #i
-
             case 0x171:
                 return cmn(opcode, llr(opcode)) + 1; // CMN Rn,Rm,LSL Rs
 
@@ -1569,9 +1596,6 @@ int Interpreter::runOpcode()
 
             case 0x17F:
                 return ldrshPr(opcode, -ipH(opcode)); // LDRSH Rd,[Rn,-#i]!
-
-            case 0x180: case 0x188:
-                return orr(opcode, lli(opcode)); // ORR Rd,Rn,Rm,LSL #i
 
             case 0x181:
                 return orr(opcode, llr(opcode)) + 1; // ORR Rd,Rn,Rm,LSL Rs
@@ -1603,9 +1627,6 @@ int Interpreter::runOpcode()
             case 0x18F:
                 return strdOf(opcode, rp(opcode)); // STRD Rd,[Rn,Rm]
 
-            case 0x190: case 0x198:
-                return orrs(opcode, lliS(opcode)); // ORRS Rd,Rn,Rm,LSL #i
-
             case 0x191:
                 return orrs(opcode, llrS(opcode)) + 1; // ORRS Rd,Rn,Rm,LSL Rs
 
@@ -1635,9 +1656,6 @@ int Interpreter::runOpcode()
 
             case 0x19F:
                 return ldrshOf(opcode, rp(opcode)); // LDRSH Rd,[Rn,Rm]
-
-            case 0x1A0: case 0x1A8:
-                return mov(opcode, lli(opcode)); // MOV Rd,Rm,LSL #i
 
             case 0x1A1:
                 return mov(opcode, llr(opcode)) + 1; // MOV Rd,Rm,LSL Rs
@@ -1669,9 +1687,6 @@ int Interpreter::runOpcode()
             case 0x1AF:
                 return strdPr(opcode, rp(opcode)); // STRD Rd,[Rn,Rm]!
 
-            case 0x1B0: case 0x1B8:
-                return movs(opcode, lliS(opcode)); // MOVS Rd,Rm,LSL #i
-
             case 0x1B1:
                 return movs(opcode, llrS(opcode)) + 1; // MOVS Rd,Rm,LSL Rs
 
@@ -1701,9 +1716,6 @@ int Interpreter::runOpcode()
 
             case 0x1BF:
                 return ldrshPr(opcode, rp(opcode)); // LDRSH Rd,[Rn,Rm]!
-
-            case 0x1C0: case 0x1C8:
-                return bic(opcode, lli(opcode)); // BIC Rd,Rn,Rm,LSL #i
 
             case 0x1C1:
                 return bic(opcode, llr(opcode)) + 1; // BIC Rd,Rn,Rm,LSL Rs
@@ -1735,9 +1747,6 @@ int Interpreter::runOpcode()
             case 0x1CF:
                 return strdOf(opcode, ipH(opcode)); // STRD Rd,[Rn,#i]
 
-            case 0x1D0: case 0x1D8:
-                return bics(opcode, lliS(opcode)); // BICS Rd,Rn,Rm,LSL #i
-
             case 0x1D1:
                 return bics(opcode, llrS(opcode)) + 1; // BICS Rd,Rn,Rm,LSL Rs
 
@@ -1768,9 +1777,6 @@ int Interpreter::runOpcode()
             case 0x1DF:
                 return ldrshOf(opcode, ipH(opcode)); // LDRSH Rd,[Rn,#i]
 
-            case 0x1E0: case 0x1E8:
-                return mvn(opcode, lli(opcode)); // MVN Rd,Rm,LSL #i
-
             case 0x1E1:
                 return mvn(opcode, llr(opcode)) + 1; // MVN Rd,Rm,LSL Rs
 
@@ -1800,9 +1806,6 @@ int Interpreter::runOpcode()
 
             case 0x1EF:
                 return strdPr(opcode, ipH(opcode)); // STRD Rd,[Rn,Rm]!
-
-            case 0x1F0: case 0x1F8:
-                return mvns(opcode, lliS(opcode)); // MVNS Rd,Rm,LSL #i
 
             case 0x1F1:
                 return mvns(opcode, llrS(opcode)) + 1; // MVNS Rd,Rm,LSL Rs
@@ -2298,14 +2301,12 @@ void Interpreter::flushPipeline()
     if (cpsr & BIT(5)) // THUMB mode
     {
         *registers[15] = (*registers[15] & ~1) + 2;
-        pipeline[0] = core->memory.fetch<uint16_t>(cpu, *registers[15] - 2);
-        pipeline[1] = core->memory.fetch<uint16_t>(cpu, *registers[15]);
+        core->memory.fetchPair<uint16_t>(cpu, *registers[15] - 2, pipeline[0], pipeline[1]);
     }
     else // ARM mode
     {
         *registers[15] = (*registers[15] & ~3) + 4;
-        pipeline[0] = core->memory.fetch<uint32_t>(cpu, *registers[15] - 4);
-        pipeline[1] = core->memory.fetch<uint32_t>(cpu, *registers[15]);
+        core->memory.fetchPair<uint32_t>(cpu, *registers[15] - 4, pipeline[0], pipeline[1]);
     }
 }
 

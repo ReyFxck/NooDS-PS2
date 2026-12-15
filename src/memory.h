@@ -255,6 +255,7 @@ class Memory
         // alternate between RAM, TCM and MMIO. Cache the last live mapping
         // independently for each CPU; never cache opcode contents.
         template <typename T> T fetch(bool cpu, uint32_t address);
+        template <typename T> void fetchPair(bool cpu, uint32_t address, uint32_t &first, uint32_t &second);
         template <typename T> void write(bool cpu, uint32_t address, T value);
         // Copy one contiguous, non-aliasing main RAM DMA span. Zero means the
         // ordinary per-transfer path must handle it (MMIO, mirrors, overlap).
@@ -757,6 +758,57 @@ template <typename T> FORCE_INLINE T Memory::fetch(bool cpu, uint32_t address)
     // retain their ordinary read semantics. Never memoize fallback data.
 #endif
     return read<T>(cpu,address);
+}
+
+// Refilling the pipeline usually reads two adjacent opcodes in one page.
+// Share the page lookup, not the instruction bytes. Cross-page and special
+// reads use the regular bus path, in the original order.
+template <typename T> FORCE_INLINE void Memory::fetchPair(bool cpu, uint32_t address,
+    uint32_t &first, uint32_t &second)
+{
+    static_assert(sizeof(T) == 2 || sizeof(T) == 4, "instruction width");
+#ifdef NOODS_PS2
+    const uint32_t aligned = address & ~static_cast<uint32_t>(sizeof(T)-1u);
+    if ((aligned & 4095u) <= 4096u - 2u * sizeof(T))
+    {
+        FetchPage &entry = fetchPage[cpu];
+        const uint32_t tag = (aligned >> 12) + 1u;
+        const bool hit = entry.tag == tag;
+        if (!hit)
+        {
+            entry.page = getDirectReadPageCached(cpu, aligned);
+            entry.tag = tag;
+        }
+        if (entry.page)
+        {
+#ifdef NOODS_PROFILE
+            profileAccess(cpu,address,sizeof(T),false,true,hit);
+            profileAccess(cpu,address+sizeof(T),sizeof(T),false,true,true);
+#endif
+            const uint8_t *data = entry.page + (aligned & 4095u);
+            T a = 0, b = 0;
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+            std::memcpy(&a,data,sizeof(T));
+            std::memcpy(&b,data+sizeof(T),sizeof(T));
+#else
+            for (unsigned i=0;i<sizeof(T);++i)
+            {
+                a |= static_cast<T>(data[i]) << (i*8);
+                b |= static_cast<T>(data[i+sizeof(T)]) << (i*8);
+            }
+#endif
+            first = a;
+            second = b;
+            return;
+        }
+        first = read<T>(cpu,address);
+        second = fetch<T>(cpu,address+sizeof(T));
+        return;
+    }
+#endif
+    first = fetch<T>(cpu,address);
+    second = fetch<T>(cpu,address+sizeof(T));
 }
 
 template void Memory::write(bool cpu, uint32_t address, uint8_t  value);

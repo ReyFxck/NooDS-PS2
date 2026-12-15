@@ -12087,6 +12087,43 @@ int DynarecR5900::runDirectCounterLoop(Interpreter &cpu, uint32_t guestPc,
     return static_cast<int>(cycles);
 }
 
+// The immediate disable/enable and saved-mask restore sequences use
+// only register operations here. MSR, IRQ scheduling and mode switches
+// stay in the interpreter. Both CPUs use the same byte validation.
+int DynarecR5900::runDirectIrqPrefix(Interpreter &cpu, uint32_t guestPc,
+    uint32_t op0, uint32_t op1, uint32_t budget, uint32_t *guestInstructions)
+{
+    const int entry = Arm7IrqPrefix::entryIndex(op0,op1);
+    if (entry < 0 || budget < 2u) return 0;
+    const uint32_t base = guestPc - static_cast<unsigned>(entry)*4u;
+    const uint8_t *page = memory->getDirectReadPageCached(targetCpuId != 0, guestPc);
+    Core *core = CpuBackendAccess::getCore(cpu);
+    if (!page || !core || core->isGbaMode() ||
+        (base >> 12) != (guestPc >> 12) || (base & 4095u) > 4076u) return 0;
+    uint32_t ops[5];
+    std::memcpy(ops,page+(base&4095u),sizeof(ops));
+    const auto d = Arm7IrqPrefix::decode(ops);
+    if (!d.valid || ops[entry]!=op0 || ops[entry+1]!=op1) return 0;
+    uint32_t regs[16];
+    regs[d.mrs] = CpuBackendAccess::readReg(cpu,d.mrs);
+    regs[d.bic] = CpuBackendAccess::readReg(cpu,d.bic);
+    if (!d.immediateOnly) regs[d.rm] = CpuBackendAccess::readReg(cpu,d.rm);
+    const uint32_t cpsr = CpuBackendAccess::readCpsr(cpu);
+    const bool arm9 = CpuBackendAccess::isArm9(cpu);
+    const unsigned extra = arm9 && entry == 0 ? 1u : 0u;
+    if (budget < 2u + extra) return -static_cast<int>(2u+extra);
+    const unsigned n = Arm7IrqPrefix::run(d,regs,cpsr,entry,budget,arm9);
+    const unsigned next = entry+n;
+    const unsigned cycles = n + extra;
+    const uint8_t writes[] = {d.mrs,d.bic};
+    if (!n || !CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
+        regs,writes+(entry!=0),entry?1:2,cpsr,base+next*4u,ops[next],ops[next+1])) return 0;
+    if (guestInstructions) *guestInstructions = n;
+    DYNAREC_PROFILE(profile.activeExecutions++; profile.activeCycles += cycles;
+        profile.activeGuestInstructions += n; profile.activeIrqPrefixes++);
+    return static_cast<int>(cycles);
+}
+
 int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
     uint32_t cycleBudget, uint32_t *guestInstructions)
 {
@@ -12113,47 +12150,9 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
         if (const int direct = runDirectCounterLoop(cpu,guestPc,thumb,fastOp0,fastOp1,cycleBudget,guestInstructions))
             return direct;
 
-    // The hot SDK IRQ-mask prefix is register-only. Keep the final MSR
-    // and all banked-register/IRQ transitions in the interpreter.
-    if (!thumb)
-    {
-        const uint32_t op0 = fastOp0, op1 = fastOp1;
-        const int entry = Arm7IrqPrefix::entryIndex(op0, op1);
-        if (entry >= 0)
-        {
-            const uint32_t base = guestPc - entry * 4u;
-            const uint8_t *page = memory->getDirectReadPageCached(1, guestPc);
-            Core *core = CpuBackendAccess::getCore(cpu);
-            if (page && core && !core->isGbaMode() &&
-                (base >> 12) == (guestPc >> 12) && (base & 4095u) <= 4076u)
-            {
-                uint32_t ops[5];
-                std::memcpy(ops, page + (base & 4095u), sizeof(ops));
-                const auto d = Arm7IrqPrefix::decode(ops);
-                if (d.valid && ops[entry] == op0 && ops[entry+1] == op1)
-                {
-                    uint32_t regs[16];
-                    regs[d.mrs] = CpuBackendAccess::readReg(cpu, d.mrs);
-                    regs[d.bic] = CpuBackendAccess::readReg(cpu, d.bic);
-                    regs[d.rm] = CpuBackendAccess::readReg(cpu, d.rm);
-                    const uint32_t cpsr = CpuBackendAccess::readCpsr(cpu);
-                    const unsigned n = Arm7IrqPrefix::run(d, regs, cpsr, entry, cycleBudget);
-                    const unsigned next = entry + n;
-                    const uint8_t writes[] = {d.mrs, d.bic};
-                    if (n && CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
-                        regs, writes + (entry != 0), entry ? 1 : 2, cpsr,
-                        base + next * 4, ops[next], ops[next+1]))
-                    {
-                        if (guestInstructions) *guestInstructions = n;
-                        DYNAREC_PROFILE(profile.activeExecutions++;
-                            profile.activeCycles += n; profile.activeGuestInstructions += n;
-                            profile.activeIrqPrefixes++);
-                        return static_cast<int>(n);
-                    }
-                }
-            }
-        }
-    }
+    if (!thumb && Arm7IrqPrefix::entryIndex(fastOp0,fastOp1) >= 0)
+        if (const int direct = runDirectIrqPrefix(cpu,guestPc,fastOp0,fastOp1,cycleBudget,guestInstructions))
+            return direct;
     // A very common RAM wait loop is only three opcodes. Handle it before
     // allocating/validating a generic JIT block or creating a write journal.
     // Match the live pipeline and direct code page; only mapped RAM reads
@@ -12850,6 +12849,9 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
     const uint32_t fillOp1 = CpuBackendAccess::pipelineOpcode(cpu, 1);
     if (CounterLoop::isBackBranch(fillOp0,thumb) || CounterLoop::isBackBranch(fillOp1,thumb))
         if (const int direct = runDirectCounterLoop(cpu,guestPc,thumb,fillOp0,fillOp1,cycleBudget,guestInstructions))
+            return direct;
+    if (!thumb && Arm7IrqPrefix::entryIndex(fillOp0,fillOp1) >= 0)
+        if (const int direct = runDirectIrqPrefix(cpu,guestPc,fillOp0,fillOp1,cycleBudget,guestInstructions))
             return direct;
     const int fillEntry = !thumb && (guestPc >> 24) == 2
         ? Arm9FillLoop::entryIndex(fillOp0, fillOp1) : -1;

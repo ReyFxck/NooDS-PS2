@@ -224,3 +224,33 @@ Não declarar 60 FPS nem estabilidade final apenas porque o CI passou.
 - Level 2 distingue polling de 8/32 bits e retomadas do cache de mailbox.
   Itens 13, 16, 19, 21, 23, 33, 48 e 49 permanecem parciais; o ganho na
   intro e a estabilidade do console ainda precisam de comparação real.
+
+### Lote fallback, IRQ, cartucho e 2D — após 8be18fa
+
+- **16, 23, 27, 28:** 28 pares de encodings ARM de ALU com LSL
+  imediato passaram para a tabela compacta. A comparação dos 4096 índices
+  preserva os handlers, incluindo os encodings de sistema e reservados.
+  O perfil continua contando as mesmas classes e amostrando na mesma cadência.
+- **19, 21, 29, 33:** prefixo de máscara IRQ compartilhado por ARM9 e ARM7:
+  MRS/BIC ou MRS/ORR imediato seguido de MSR verificado, além da sequência
+  de restauração existente. O MSR, as trocas de banco e as IRQs continuam
+  no interpretador. MRS custa 2 ciclos no ARM9 e 1 no ARM7; sem ampliação
+  do orçamento de ciclos.
+- **18, 20, 23, 27, 39:** refill ARM e Thumb compartilha a consulta da
+  página para duas instruções contíguas. Dados sempre lidos ao vivo;
+  cruzamentos, remapeamentos, BIOS e MMIO mantêm o fallback original.
+- **33, 42, 44:** AUXSPICNT/DATA estreitos usam os mesmos handlers e
+  byte enables; transações que cruzam registradores permanecem no bus
+  genérico. Não altera protocolo, comandos ou armazenamento de saves.
+- **45, 47, 49, 53:** leitura de linha 8bpp contígua em 64 bits;
+  descarte de pixels BG affine, extended e large já bloqueados por janela
+  antes de consultar VRAM. BG large usa coordenadas incrementais e cache
+  de página local. O avanço dos registradores affine é preservado.
+- **86, 89, 93–96:** contadores dos prefixos IRQ nas duas CPUs mantidos
+  no level 2; testes diferenciais de IRQ, fetch, MMIO e 576 linhas BG
+  affine/bitmap adicionais (duas por caso, nos dois engines). O estado
+  dos itens parciais não muda até haver cobertura e medidas suficientes.
+- **Ainda pendente:** desempenho no PS2, pontos de fallback em slots de
+  um ciclo, cobertura de instruções privilegiadas e transferências, custo
+  de composição mais complexa e validação longa. Itens 56–66 mantidos
+  adiados; nenhum frameskip ou mudança de quantum.
