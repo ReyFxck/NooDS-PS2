@@ -10,6 +10,7 @@
 #include "arm9_poll_loop.h"
 #include "arm9_call_wait.h"
 #include "counter_loop.h"
+#include "live_decode_cache.h"
 #include "jit_compile_throttle.h"
 #include "jit_code_index.h"
 #include "r5900_code_cache.h"
@@ -93,6 +94,7 @@ struct R5900DynarecProfile
     uint64_t activeRomCopyCandidates = 0, activeRomCopyMemoryRejects = 0;
     uint64_t activeCacheWalks = 0, activeCacheWalkGuest = 0;
     uint64_t activePollResumes = 0, activeCacheWalkResumes = 0;
+    uint64_t activePollDecodeReuses = 0, activeCounterDecodeReuses = 0;
     uint64_t activeFillBlocks = 0, activeFillWords = 0, activeFillResumes = 0;
     uint64_t activeSmallRegionWriteChecks = 0, activeIrqPrefixes = 0;
     uint64_t activeDirectPolls = 0, activeDirectPollGuest = 0;
@@ -344,6 +346,8 @@ class DynarecR5900
         R5900DynarecProfile profile;
         JitCompileThrottle compileThrottle;
         Arm9CallWait::Verified bootWait;
+        LiveDecodeCache<Arm9PollLoop::Decoded, 3> pollDecode;
+        LiveDecodeCache<CounterLoop::Decoded, 2> counterDecode;
         bool allowCompileAttempt(uint32_t key);
 
         size_t activeLookupSlot(uint32_t key) const

@@ -2921,7 +2921,7 @@ int main(int argc, char **argv)
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
                             "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu nativeColdDefers=%llu nativeQuotaDefers=%llu nativeCacheDefers=%llu flaggedNative=%llu selectiveRetired=%llu\n"
-                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu romCopyBodyBlocks=%llu cacheWalks=%llu cacheWalkGuest=%llu pollResumes=%llu cacheWalkResumes=%llu callWaitBlocks=%llu callWaitGuest=%llu pollByteBlocks=%llu pollWordBlocks=%llu callWaitReuse=%llu\n"
+                            "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu romCopyBodyBlocks=%llu cacheWalks=%llu cacheWalkGuest=%llu pollResumes=%llu cacheWalkResumes=%llu callWaitBlocks=%llu callWaitGuest=%llu pollByteBlocks=%llu pollWordBlocks=%llu callWaitReuse=%llu pollDecodeReuse=%llu counterDecodeReuse=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
                             (unsigned long long)j.activeAttempts,
@@ -2975,7 +2975,9 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activePollResumes,(unsigned long long)j.activeCacheWalkResumes,
                             (unsigned long long)j.activeCallWaitBlocks,(unsigned long long)j.activeCallWaitGuest,
                             (unsigned long long)j.activePollByteBlocks,(unsigned long long)j.activePollWordBlocks,
-                            (unsigned long long)j.activeCallWaitReuse,name,
+                            (unsigned long long)j.activeCallWaitReuse,
+                            (unsigned long long)j.activePollDecodeReuses,
+                            (unsigned long long)j.activeCounterDecodeReuses,name,
                             ticksToMs(j.activeCompileTicks), (unsigned long long)j.activeCompileTimeDefers,
                             (unsigned long long)j.activeMetadataCompactions, (unsigned long long)j.activeMetadataReclaimed,
                             (unsigned long long)j.activeMetadataColdEvictions,

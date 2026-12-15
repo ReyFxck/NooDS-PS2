@@ -41,6 +41,7 @@
 #include "../src/ps2/arm_word_batch.h"
 #include "r5900_leaf_sim.h"
 #include "../src/ps2/counter_loop.h"
+#include "../src/ps2/live_decode_cache.h"
 #include "../src/ps2/arm_pc_ops.h"
 #include "../src/ps2/arm_extra_mem.h"
 #include "../src/ps2/arm_system_ops.h"
@@ -287,6 +288,129 @@ namespace
                 (uint32_t(cart.readAuxSpiData(arm7))<<16 | 0x2001u));
             cart.writeAuxSpiCnt(arm7,0xFFFFu,old);
         }
+        // The narrow MMIO fast paths must preserve masks, one FIFO
+        // transaction per write, device selection, and IRQ acknowledgement.
+        // Compare with independently calculated masked register state.
+        for (bool arm7 : {false, true})
+        {
+            auto &cpu = core->interpreter[arm7];
+            auto &mem = core->memory;
+            const uint32_t ie = cpu.ie, irf = cpu.irf;
+            const uint8_t ime = cpu.ime;
+            cpu.ime = 0;
+            cpu.ie = 0;
+            cpu.irf = 0xFFFFFFFFu;
+            mem.write<uint32_t>(arm7,0x04000210u,0xFFFFFFFFu);
+            const uint32_t allowed = arm7 ? 0x01FF3FFFu : 0x003F3F7Fu;
+            assert(cpu.readIe() == allowed);
+            mem.write<uint8_t>(arm7,0x04000211u,0);
+            assert(cpu.readIe() == (allowed & ~0xFF00u));
+            mem.write<uint16_t>(arm7,0x04000212u,0xFFFFu);
+            assert(cpu.readIe() == (allowed & ~0xFF00u));
+            mem.write<uint8_t>(arm7,0x04000215u,0x5Au);
+            mem.write<uint16_t>(arm7,0x04000216u,0xCAFEu);
+            assert(cpu.readIrf() == ~0xCAFE5A00u);
+            mem.write<uint32_t>(arm7,0x04000214u,0xFFFFFFFFu);
+            assert(!cpu.readIrf());
+            mem.write<uint8_t>(arm7,0x04000208u,0xFFu);
+            assert(mem.read<uint8_t>(arm7,0x04000208u)==1u);
+            mem.write<uint8_t>(arm7,0x04000208u,0);
+            assert(!mem.read<uint8_t>(arm7,0x04000208u));
+            cpu.ie=ie; cpu.irf=irf; cpu.ime=ime;
+
+            mem.write<uint8_t>(arm7,0x04000181u,0x0Bu);
+            assert((core->ipc.readIpcSync(!arm7)&15u)==11u);
+            mem.write<uint16_t>(arm7,0x04000180u,0);
+            assert((core->ipc.readIpcSync(!arm7)&15u)==0);
+            mem.write<uint16_t>(arm7,0x04000184u,0x8008u);
+            mem.write<uint16_t>(!arm7,0x04000184u,0x8008u);
+            mem.write<uint8_t>(arm7,0x04000189u,0xA5u);
+            mem.write<uint16_t>(arm7,0x0400018Au,0x5AA5u);
+            mem.write<uint32_t>(arm7,0x04000188u,0xAABBCCDDu);
+            assert(mem.read<uint32_t>(!arm7,0x04100000u)==0x0000A500u);
+            assert(mem.read<uint32_t>(!arm7,0x04100000u)==0x5AA50000u);
+            assert(mem.read<uint32_t>(!arm7,0x04100000u)==0xAABBCCDDu);
+            assert(core->ipc.readIpcFifoCnt(arm7)&1);
+            mem.write<uint16_t>(arm7,0x04000184u,0);
+            mem.write<uint16_t>(!arm7,0x04000184u,0);
+            auto &cart = core->cartridgeNds;
+            const uint64_t oldCmd = cart.romCmdOut[arm7];
+            mem.write<uint32_t>(arm7,0x040001A8u,0x01234567u);
+            mem.write<uint32_t>(arm7,0x040001ACu,0x89ABCDEFu);
+            mem.write<uint8_t>(arm7,0x040001A9u,0xAAu);
+            mem.write<uint16_t>(arm7,0x040001AEu,0x55AAu);
+            assert(cart.romCmdOut[arm7]==0x55AACDEF0123AA67ull);
+            cart.romCmdOut[arm7]=oldCmd;
+            const uint32_t oldCtrl=cart.romCtrl[arm7];
+            mem.write<uint8_t>(arm7,0x040001A4u,0x5Au);
+            assert((cart.readRomCtrl(arm7)&255u)==0x5Au);
+            cart.romCtrl[arm7]=oldCtrl;
+        }
+        {
+            auto &mem=core->memory;
+            const uint16_t old=core->spi.readSpiCnt();
+            mem.write<uint16_t>(1,0x040001C0u,0xFFFFu);
+            assert(mem.read<uint16_t>(1,0x040001C0u)==0xCF03u);
+            mem.write<uint8_t>(1,0x040001C1u,0x01u);
+            assert(mem.read<uint8_t>(1,0x040001C1u)==0x01u);
+            mem.write<uint8_t>(1,0x040001C2u,0xA5u); // disabled SPIDATA
+            assert(mem.read<uint8_t>(1,0x040001C2u)==0);
+            assert((mem.read<uint32_t>(1,0x040001C0u)&0xFFFFFFu)==0x0103u);
+            core->spi.writeSpiCnt(0xFFFFu,old);
+            for (unsigned ch=0;ch<16;++ch)
+            {
+                const uint32_t addr=0x04000400u+ch*16u;
+                mem.write<uint32_t>(1,addr,0x4055007Fu);
+                mem.write<uint8_t>(1,addr+1,0xFFu);
+                mem.write<uint16_t>(1,addr+2,0x1234u);
+                assert(core->spu.readSoundCnt(ch)==(0x1234FF7Fu&0xFF7F837Fu));
+                mem.write<uint32_t>(1,addr,0);
+            }
+        }
+        std::puts("MMIO byte enables, IRQ acknowledgements, FIFO, ROM commands, SPI and all sound channels: OK");
+
+        // Cached decoder results may only depend on live opcodes and PC/mode.
+        // Exercise positive hits, negative hits, every changed word, PC
+        // collisions, and Thumb/ARM mode changes. Never retain a page pointer.
+        {
+            LiveDecodeCache<Arm9PollLoop::Decoded,3> cache;
+            uint32_t words[3]={0xE1D123B6u,0xE0122000u,0x1AFFFFFCu};
+            bool hit=false;
+            unsigned calls=0;
+            auto get=[&](uint32_t pc){
+                return cache.get(pc,words,[&](){
+                    ++calls; return Arm9PollLoop::decode(words,3,pc);
+                },hit);
+            };
+            const uint32_t pc=0x02113F18u;
+            assert(get(pc).valid && !hit);
+            for(unsigned i=0;i<1000;++i) assert(get(pc).valid && hit);
+            assert(calls==1);
+            for(unsigned i=0;i<3;++i)
+            {
+                const uint32_t old=words[i];
+                words[i]=0xE1A00000u;
+                assert(!get(pc).valid && !hit);
+                assert(!get(pc).valid && hit);
+                words[i]=old;
+                assert(get(pc).valid && !hit);
+            }
+            assert(get(pc+0x1000u).valid && !hit);
+            assert(get(pc).valid && !hit); // same hash slot
+            LiveDecodeCache<CounterLoop::Decoded,2> counter;
+            uint32_t arm[2]={0xE2500001u,0x1AFFFFFDu};
+            auto decode=[&](){return CounterLoop::decode(arm,2,pc);};
+            assert(counter.get(pc,arm,decode,hit).valid && !hit);
+            assert(counter.get(pc,arm,decode,hit).valid && hit);
+            const uint16_t thumb[2]={0x3801u,0xD1FDu};
+            uint32_t wide[2]={thumb[0],thumb[1]};
+            auto decodeThumb=[&](){return CounterLoop::decode(thumb,2,pc);};
+            assert(counter.get(pc|1u,wide,decodeThumb,hit).valid && !hit);
+            assert(counter.get(pc|1u,wide,decodeThumb,hit).stride==2 && hit);
+            // Even identical bits cannot make a different mode reuse a decode.
+            assert(!counter.get(pc,wide,[&](){return CounterLoop::decode(wide,2,pc);},hit).valid && !hit);
+        }
+        std::puts("Live poll/counter decode signatures, invalidation and ARM/Thumb separation: OK");
         // Sequential instruction fetches must reread live bytes, and the
         // two CPUs must retain independent mappings even on the same tag.
         for (bool arm7 : {false,true})

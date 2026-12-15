@@ -440,6 +440,43 @@ int main()
             }
         }
 
+        // The map-row shortcut must wrap both halves correctly, and must
+        // never treat overlapping VRAM banks as a direct pointer. Re-map
+        // between scenes and compare with independent bus reads.
+        {
+            const uint32_t extraBank = engine ? 0x04000248u : 0x04000244u;
+            for (bool overlap : {false,true,false})
+            {
+                core->memory.write<uint8_t>(0,extraBank,overlap?0x81u:0u);
+                assert((core->memory.getDirectReadPage(0,bgBase)==nullptr)==overlap);
+                for (unsigned depth : {4u,8u})
+                for (bool wide : {false,true})
+                for (unsigned scroll : {0u,1u,247u,248u,255u,256u,511u})
+                {
+                    gpu.writeDispCnt(~0u,0x10100u);
+                    gpu.writeBldCnt(0xFFFF,0);
+                    gpu.writeMasterBright(0xFFFF,0);
+                    gpu.writeBgCnt(0,0xFFFF,0x10u|(wide?0x4000u:0u)|(depth==8?0x80u:0u));
+                    gpu.writeBgHOfs(0,0xFFFF,scroll);
+                    gpu.writeBgVOfs(0,0xFFFF,0);
+                    for(unsigned half=0;half<2;++half)
+                        for(unsigned tile=0;tile<32;++tile)
+                            core->memory.write<uint16_t>(0,bgBase+half*0x800u+tile*2,
+                                static_cast<uint16_t>((tile+half*32u)|((tile&1u)?0x400u:0u)));
+                    uint32_t expected[256], raw[256];
+                    gpu.setReferenceTextRenderer(true);
+                    gpu.drawScanline(0);
+                    std::copy(gpu.getFramebuffer(),gpu.getFramebuffer()+256,expected);
+                    std::copy(gpu.getRawLine(),gpu.getRawLine()+256,raw);
+                    gpu.setReferenceTextRenderer(false);
+                    gpu.drawScanline(0);
+                    assert(!std::memcmp(expected,gpu.getFramebuffer(),sizeof(expected)));
+                    assert(!std::memcmp(raw,gpu.getRawLine(),sizeof(raw)));
+                    ++cases;
+                }
+            }
+        }
+
         for (unsigned n = 0; n < 4096; n++)
         {
             int line = n % 192;

@@ -12052,20 +12052,27 @@ int DynarecR5900::runDirectCounterLoop(Interpreter &cpu, uint32_t guestPc,
     if (!page) return 0;
 
     uint32_t ops[4];
-    CounterLoop::Decoded d;
+    uint16_t narrow[4];
     if (thumb)
     {
-        uint16_t words[4];
-        std::memcpy(words,page+offset,sizeof(words));
-        for (unsigned i=0;i<4;++i) ops[i]=words[i];
-        d=CounterLoop::decode(words,2,base);
+        std::memcpy(narrow,page+offset,sizeof(narrow));
+        for (unsigned i=0;i<4;++i) ops[i]=narrow[i];
     }
     else
-    {
         std::memcpy(ops,page+offset,sizeof(ops));
-        d=CounterLoop::decode(ops,2,base);
-    }
-    if (!d.valid || ops[entry]!=op0 || ops[entry+1]!=op1) return 0;
+    if (ops[entry]!=op0 || ops[entry+1]!=op1) return 0;
+
+    bool reused;
+    const auto &d = counterDecode.get(base | (thumb ? 1u : 0u), ops, [&] {
+        return thumb ? CounterLoop::decode(narrow,2,base) : CounterLoop::decode(ops,2,base);
+    }, reused);
+    if (!d.valid) return 0;
+    DYNAREC_PROFILE(if (reused) profile.activeCounterDecodeReuses++);
+    // A validated, taken suffix may need three cycles. Report that exact
+    // minimum rather than allocating a generic block for an impossible slot.
+    if (entry && budget < 3u &&
+        Ps2ArmAlu::conditionPassed(d.condition,CpuBackendAccess::readCpsr(cpu)))
+        return -3;
     uint32_t regs[16];
     // Counted loops mutate one register; comparisons need only the decoded
     // sources (register shifts and PC operands are excluded by the decoder).
@@ -12176,10 +12183,14 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
                 std::memcpy(ops, page + offset, sizeof(ops));
                 if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
-                    auto d = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
-                    if (!d.valid) d = Arm9PollLoop::decode(ops,3,basePc);
+                    bool reused;
+                    const auto &d = pollDecode.get(basePc, ops, [&] {
+                        auto decoded = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
+                        return decoded.valid ? decoded : Arm9PollLoop::decode(ops,3,basePc);
+                    }, reused);
                     if (d.valid)
                     {
+                        DYNAREC_PROFILE(if (reused) profile.activePollDecodeReuses++);
                         const uint32_t cpsr = CpuBackendAccess::readCpsr(cpu);
                         const unsigned minimum = Arm9PollLoop::minimumEntryCycles<true>(d, entry, cpsr);
                         if (cycleBudget < minimum)
@@ -12936,10 +12947,14 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                 std::memcpy(ops, page + offset, sizeof(ops));
                 if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
-                    auto d = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
-                    if (!d.valid) d = Arm9PollLoop::decode(ops,3,basePc);
+                    bool reused;
+                    const auto &d = pollDecode.get(basePc, ops, [&] {
+                        auto decoded = Arm9PollLoop::decodeSimpleAnd(ops[0], ops[1], ops[2]);
+                        return decoded.valid ? decoded : Arm9PollLoop::decode(ops,3,basePc);
+                    }, reused);
                     if (d.valid)
                     {
+                        DYNAREC_PROFILE(if (reused) profile.activePollDecodeReuses++);
                         const uint32_t cpsr = CpuBackendAccess::readCpsr(cpu);
                         const unsigned minimum = Arm9PollLoop::minimumEntryCycles<false>(d, entry, cpsr);
                         if (cycleBudget < minimum)

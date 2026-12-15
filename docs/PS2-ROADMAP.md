@@ -286,3 +286,33 @@ Não declarar 60 FPS nem estabilidade final apenas porque o CI passou.
   e avaliar regressões reais, principalmente para slots de um ciclo,
   cobertura privilegiada, OBJ e composição. Itens 56–66 continuam
   adiados; não há frameskip, alteração de quantum ou desativação de 3D.
+
+### Lote decode vivo, MMIO e mapa de texto — após 7319a0c
+
+- **7, 8, 11, 13, 17, 21:** cada backend mantém dois caches de quatro
+  assinaturas puras, um para polling de RAM e outro para loops de contagem
+  ARM/Thumb. Reutilizam apenas o resultado do decoder, inclusive rejeições,
+  após verificar pipeline, endereço, modo e palavras de código atuais.
+  Não guardam ponteiros de páginas, valores de RAM, flags, orçamentos nem
+  permissões. Um branch tomado de loop de contagem que não cabe retorna
+  seu mínimo de três ciclos sem compilar outro bloco.
+- **29, 30, 32, 33, 42, 44, 72:** caminhos de escrita estreita/word para
+  IPCSYNC, IPCFIFOCNT/SEND, AUX SPI, ROMCTRL e ROMCMDOUT, IME/IE/IF e
+  SPI interno do ARM7. Leituras estreitas de SPI/IME e escritas de
+  SOUNDCNT dos 16 canais usam os handlers originais (inclusive catchUp,
+  IRQ e FIFO). Transações abrangendo mais de um registrador conservam
+  a implementação geral.
+- **45, 47, 49, 53, 55:** mapa de tiles 4/8bpp com até duas linhas
+  lógicas de 64 bytes por scanline. Consulta de mapeamento só depois
+  do culling, leitura direta das entradas sem tag/hash por tile,
+  fallback em VRAM sobreposta ou indisponível. Referência portátil
+  lê as entradas pelo bus sem utilizar esse cache.
+- **86, 89, 93–96:** level 2 registra pollDecodeReuse e
+  counterDecodeReuse. Cobertura de alterações em todos os words da
+  assinatura, colisões de PC, ARM/Thumb, máscaras IPC/IRQ/cartucho/SPI
+  e os 16 canais de som; casos de mapa estreito/largo, scroll cruzando
+  as duas metades e remapeamentos com VRAM sobreposta.
+- Não se alteram os estados de conclusão global dos itens acima:
+  os ganhos em FPS, o boot e a estabilidade de uma sessão longa no PS2
+  precisam de medidas. 3D/VU, quantum, frameskip e compatibilidade de
+  ROMs grandes continuam inalterados.

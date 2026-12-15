@@ -1644,7 +1644,6 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             blendBits[1][x] = bg;
         }
     };
-    Gpu2DDirectPageCache tilePageCache;
     Gpu2DDirectPageCache indexPageCache;
     // Only reuse row contents during synchronous rendering. Threaded mode
     // retains live memory reads, and no cache persists across scanlines.
@@ -1656,6 +1655,37 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
     // wrapped pixel coordinate for every tile.
     const int firstTileX = (bgHOfs[bg] >> 3) & 0x3F;
     const bool wide = (bgCnt[bg] & BIT(14)) != 0;
+
+    // One 32-tile map row is 64-byte aligned, so all entries fit in
+    // a single direct page. Wide backgrounds have at most two such
+    // rows. Resolve a row lazily after tile culling; no hash/tag lookup
+    // is necessary for subsequent entries in the same half.
+    const uint8_t *mapRows[2] = {};
+    bool resolvedRows[2] = {};
+    auto readTile = [&](unsigned tileX) -> uint16_t {
+        const unsigned half = wide ? (tileX >> 5) : 0;
+        const unsigned column = (tileX & 31u) * 2u;
+        const uint32_t address = tileBase + half * 0x800u;
+#ifdef NOODS_PS2_PORTABLE_TEST
+        if (referenceTextRenderer)
+            return core->memory.read<uint16_t>(gba, address + column);
+#endif
+        if (!resolvedRows[half])
+        {
+            const uint8_t *page = core->memory.getDirectReadPage(gba, address);
+            if (page)
+                mapRows[half] = page + (address & 0xFFFu);
+            // Threaded rendering retains the previous retry policy for
+            // unavailable mappings; synchronous maps cannot change here.
+            resolvedRows[half] = page || cacheRows;
+            if (page) GPU2D_DETAIL_INC(textDetail, tilePageMaps, 1);
+        }
+        else if (mapRows[half])
+            GPU2D_DETAIL_INC(textDetail, tilePageHits, 1);
+        if (mapRows[half]) return gpu2dLoad16(mapRows[half], column);
+        GPU2D_DETAIL_INC(textDetail, tileFallbackReads, 1);
+        return core->memory.read<uint16_t>(gba, address + column);
+    };
 
     uint8_t *extendedPalette = nullptr;
     if ((bgCnt[bg] & BIT(7)) && (dispCnt & BIT(30)))
@@ -1685,32 +1715,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             }
             const int i = tileIndex << 3;
             const int tileX = (firstTileX + tileIndex) & 0x3F;
-            uint32_t tileAddr = tileBase + ((tileX & 0x1F) << 1);
-
-            // If the X-offset exceeds 256 and the background is 512 pixels wide, move to the next 256x256 section
-            if ((tileX & 0x20) && wide)
-                tileAddr += 0x800;
-
-            // Get the current tile. Text backgrounds repeatedly touch the
-            // same tile-map page, so retain its direct mapping for this scanline.
+            const uint16_t tile = readTile(tileX);
             uint8_t *page = nullptr;
-            uint16_t tile;
-            if (tilePageCache.lookup(tileAddr, page))
-            {
-                GPU2D_DETAIL_INC(textDetail, tilePageHits, 1);
-                tile = gpu2dLoad16(page, tileAddr & 0xFFFu);
-            }
-            else if ((page = core->memory.getDirectReadPage(gba, tileAddr)))
-            {
-                GPU2D_DETAIL_INC(textDetail, tilePageMaps, 1);
-                tilePageCache.store(tileAddr, page);
-                tile = gpu2dLoad16(page, tileAddr & 0xFFFu);
-            }
-            else
-            {
-                GPU2D_DETAIL_INC(textDetail, tileFallbackReads, 1);
-                tile = core->memory.read<uint16_t>(gba, tileAddr);
-            }
 
             GPU2D_DETAIL_INC(textDetail, hFlipTiles, (tile & BIT(10)) ? 1 : 0);
             GPU2D_DETAIL_INC(textDetail, vFlipTiles, (tile & BIT(11)) ? 1 : 0);
@@ -1836,32 +1842,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             }
             const int i = tileIndex << 3;
             const int tileX = (firstTileX + tileIndex) & 0x3F;
-            uint32_t tileAddr = tileBase + ((tileX & 0x1F) << 1);
-
-            // If the X-offset exceeds 256 and the background is 512 pixels wide, move to the next 256x256 section
-            if ((tileX & 0x20) && wide)
-                tileAddr += 0x800;
-
-            // Get the current tile. Text backgrounds repeatedly touch the
-            // same tile-map page, so retain its direct mapping for this scanline.
+            const uint16_t tile = readTile(tileX);
             uint8_t *page = nullptr;
-            uint16_t tile;
-            if (tilePageCache.lookup(tileAddr, page))
-            {
-                GPU2D_DETAIL_INC(textDetail, tilePageHits, 1);
-                tile = gpu2dLoad16(page, tileAddr & 0xFFFu);
-            }
-            else if ((page = core->memory.getDirectReadPage(gba, tileAddr)))
-            {
-                GPU2D_DETAIL_INC(textDetail, tilePageMaps, 1);
-                tilePageCache.store(tileAddr, page);
-                tile = gpu2dLoad16(page, tileAddr & 0xFFFu);
-            }
-            else
-            {
-                GPU2D_DETAIL_INC(textDetail, tileFallbackReads, 1);
-                tile = core->memory.read<uint16_t>(gba, tileAddr);
-            }
 
             GPU2D_DETAIL_INC(textDetail, hFlipTiles, (tile & BIT(10)) ? 1 : 0);
             GPU2D_DETAIL_INC(textDetail, vFlipTiles, (tile & BIT(11)) ? 1 : 0);

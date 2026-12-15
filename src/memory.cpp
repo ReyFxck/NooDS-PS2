@@ -838,6 +838,19 @@ template <typename T> static FORCE_INLINE bool readDsHotRegister(Core *core, boo
             else
                 return false;
             break;
+        case 0x040001C0:
+            if (!cpu) return false;
+            if (byte + sizeof(T) <= 2u)
+                data = core->spi.readSpiCnt();
+            else if (byte == 2u && sizeof(T) == 1u)
+                data = uint32_t(core->spi.readSpiData()) << 16;
+            else
+                return false;
+            break;
+        case 0x04000208:
+            if (byte || sizeof(T) != 1u) return false;
+            data = core->interpreter[cpu].readIme();
+            break;
         case 0x040001A4: data = core->cartridgeNds.readRomCtrl(cpu); break;
         case 0x04100010: data = core->cartridgeNds.readRomDataIn(cpu); break;
         case 0x04100000: data = core->ipc.readIpcFifoRecv(cpu); break;
@@ -862,6 +875,54 @@ template <typename T> static FORCE_INLINE bool readDsHotRegister(Core *core, boo
     value = static_cast<T>(data >> (byte * 8u));
     return true;
 }
+// Same register handlers and masks as the generic bus. Only accesses
+// wholly contained in one register are handled; mixed CNT/DATA or
+// mapped/unmapped writes still traverse the original bus cases.
+template <typename T> static FORCE_INLINE bool writeDsHotRegister(Core *core, bool cpu,
+    uint32_t address, T value)
+{
+    const unsigned byte = address & 3u;
+    const unsigned shift = byte * 8u;
+    const uint32_t mask = static_cast<uint32_t>((uint64_t(1) << (sizeof(T) * 8u)) - 1u) << shift;
+    const uint32_t data = uint32_t(value) << shift;
+    switch (address & ~3u)
+    {
+        case 0x04000180:
+            if (byte + sizeof(T) > 2u) return false;
+            core->ipc.writeIpcSync(cpu, mask, data); return true;
+        case 0x04000184:
+            if (byte + sizeof(T) > 2u) return false;
+            core->ipc.writeIpcFifoCnt(cpu, mask, data); return true;
+        case 0x04000188: core->ipc.writeIpcFifoSend(cpu, mask, data); return true;
+        case 0x040001A0:
+            if (byte + sizeof(T) <= 2u)
+                core->cartridgeNds.writeAuxSpiCnt(cpu, mask, data);
+            else if (byte == 2u && sizeof(T) == 1u)
+                core->cartridgeNds.writeAuxSpiData(cpu, value);
+            else
+                return false;
+            return true;
+        case 0x040001A4: core->cartridgeNds.writeRomCtrl(cpu, mask, data); return true;
+        case 0x040001A8: core->cartridgeNds.writeRomCmdOutL(cpu, mask, data); return true;
+        case 0x040001AC: core->cartridgeNds.writeRomCmdOutH(cpu, mask, data); return true;
+        case 0x040001C0:
+            if (!cpu) return false;
+            if (byte + sizeof(T) <= 2u)
+                core->spi.writeSpiCnt(mask, data);
+            else if (byte == 2u && sizeof(T) == 1u)
+                core->spi.writeSpiData(value);
+            else
+                return false;
+            return true;
+        case 0x04000208:
+            if (byte || sizeof(T) != 1u) return false;
+            core->interpreter[cpu].writeIme(value); return true;
+        case 0x04000210: core->interpreter[cpu].writeIe(mask, data); return true;
+        case 0x04000214: core->interpreter[cpu].writeIrf(mask, data); return true;
+        default: return false;
+    }
+}
+
 #endif
 
 template <typename T> T Memory::ioRead9(uint32_t address)
@@ -1796,6 +1857,9 @@ template <typename T> T Memory::ioReadGba(uint32_t address)
 
 template <typename T> void Memory::ioWrite9(uint32_t address, T value)
 {
+#ifdef NOODS_PS2
+    if (writeDsHotRegister(core, 0, address, value)) return;
+#endif
     unsigned int i = 0;
 
     // Write a value to one or more ARM9 I/O registers
@@ -2523,19 +2587,12 @@ template <typename T> void Memory::ioWrite9(uint32_t address, T value)
 template <typename T> void Memory::ioWrite7(uint32_t address, T value)
 {
 #ifdef NOODS_PS2
-    // Boot-time AUX SPI transactions: preserve one device call per bus
-    // write and original little-endian byte enables. Wider writes retain
-    // their original register-by-register traversal.
-    if (sizeof(T) <= 2 && (address & ~1u) == 0x040001A0u)
+    if (writeDsHotRegister(core, 1, address, value)) return;
+    if ((address & 0xFFFFFF0Cu) == 0x04000400u)
     {
-        const unsigned shift = (address & 1u) * 8;
-        const uint32_t mask = ((uint64_t(1) << (sizeof(T) * 8)) - 1u) << shift;
-        core->cartridgeNds.writeAuxSpiCnt(1, mask, uint32_t(value) << shift);
-        return;
-    }
-    if (sizeof(T) == 1 && address == 0x040001A2u)
-    {
-        core->cartridgeNds.writeAuxSpiData(1, value);
+        const unsigned shift = (address & 3u) * 8u;
+        const uint32_t mask = static_cast<uint32_t>((uint64_t(1) << (sizeof(T) * 8u)) - 1u) << shift;
+        core->spu.writeSoundCnt((address >> 4) & 15u, mask, uint32_t(value) << shift);
         return;
     }
 #endif
