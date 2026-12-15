@@ -72,11 +72,24 @@ uma avaliação conservadora da árvore, não uma porcentagem de conclusão.
 | 37 | Mapas esparsos e memória mapeada diretamente | I |
 | 38 | Cache de páginas por CPU e invalidação por remapeamento | I |
 | 39 | Fetch independente, pipeline e código automodificável | I |
-| 40 | RAM em lote, cópias ARM e DMA sem cruzar eventos | P |
-| 41 | VRAM, WRAM, TCM, aliases e regiões especiais | P |
-| 42 | Menos acessos a MMIO sem perder efeitos colaterais | P |
-| 43 | Orçamento de RAM, ROMs grandes e comportamento em memória baixa | P |
+| 40 | RAM em lote, cópias ARM e DMA sem cruzar eventos | I |
+| 41 | VRAM, WRAM, TCM, aliases e regiões especiais | I |
+| 42 | Menos acessos a MMIO sem perder efeitos colaterais | I |
+| 43 | Orçamento de RAM, ROMs grandes e comportamento em memória baixa | I |
 | 44 | Compatibilidade de saves, cartucho, streaming e SD/USB/HDD | P |
+
+**Lote 40–44 (memória e armazenamento):** código e testes portáteis para
+DMA direto de RAM/WRAM/VRAM/paleta/OAM, preenchimentos de 16/32 bits,
+remapeamento por CPU/faixa com liberação de tabelas vazias, MMIO de
+cartucho/FIFO/IRQ/teclas, carregamento inicial em blocos de 16 KiB e cache
+de ROM limitado e adaptável (até 2 MiB). ROMs sintéticas de 200 e 512 MiB,
+inicialização de binários grandes, aliases, IRQ e falhas de gravação
+fazem parte dos testes. Os itens 40–43 passam a I segundo a legenda (não
+uma garantia de FPS nem de compatibilidade completa). O item 44 permanece
+P: caminho de save explícito, gravação periódica de dados alterados, detecção
+de falhas e caminhos relativos ao dispositivo já existem; protocolos
+EEPROM/FLASH completos, escrita transacional tolerante a interrupção e
+validação nos dispositivos físicos/HostFS ainda são pendentes.
 
 ## GPU 2D — 45–55
 

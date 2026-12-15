@@ -112,8 +112,24 @@ class SparsePageTable
             if (table->pages[l2] == data)
                 return false;
 
+            if (!table->pages[l2]) ++table->used;
+            else if (!data) --table->used;
             table->pages[l2] = data;
             return true;
+        }
+
+        void releaseEmpty(uint32_t start, uint32_t end)
+        {
+            if (start >= end) return;
+            // Reclaim empty tables after the entire remap, not between page
+            // writes, to avoid allocation churn when banks are relocated.
+            for (uint32_t i = start >> 20; i <= ((end - 1u) >> 20); ++i)
+                if (level1[i] && !level1[i]->used)
+                {
+                    delete level1[i];
+                    level1[i] = nullptr;
+                    --allocatedTables;
+                }
         }
 
         size_t allocatedBytes() const
@@ -125,6 +141,7 @@ class SparsePageTable
         struct Level2
         {
             uint8_t *pages[0x100] = {};
+            unsigned used = 0;
         };
 
         Level2 *level1[0x1000] = {};
@@ -160,6 +177,15 @@ class MemoryPageCache
         {
             for (size_t i = 0; i < 32; i++)
                 entries[i].tag = 0;
+        }
+
+        void invalidateRange(uint32_t start, uint32_t end)
+        {
+            if (start >= end) return;
+            const uint32_t first = (start >> 12) + 1u;
+            const uint32_t last = ((end - 1u) >> 12) + 1u;
+            for (auto &entry : entries)
+                if (entry.tag >= first && entry.tag <= last) entry.tag = 0;
         }
 
     private:
@@ -234,6 +260,16 @@ class Memory
         // ordinary per-transfer path must handle it (MMIO, mirrors, overlap).
         unsigned copyMainRamDma(bool cpu, uint32_t src, uint32_t dst,
             unsigned words, unsigned width);
+        // A side-effect-free DS DMA span; never crosses a live mapping or
+        // a physical alias. A zero result requires the scalar transfer.
+        static bool isDirectDmaRegion(bool cpu, uint32_t address)
+        {
+            const unsigned region = address >> 24;
+            return region == 2 || region == 3 || region == 6 ||
+                (!cpu && (region == 5 || region == 7));
+        }
+        unsigned copyDirectDma(bool cpu, uint32_t src, uint32_t dst,
+            unsigned words, unsigned width, bool fixedSource);
 
         uint8_t  *getPalette()    { return palette;    }
         uint8_t  *getOam()        { return oam;        }
@@ -381,14 +417,14 @@ class Memory
         } fetchPage[2];
         MemoryWriteJournal *activeWriteJournal = nullptr;
 
-        void invalidatePageCaches()
+        void invalidatePageCaches(bool cpu, uint32_t start, uint32_t end)
         {
-            for (int cpu = 0; cpu < 2; cpu++)
-            {
-                readPageCache[cpu].invalidate();
-                writePageCache[cpu].invalidate();
+            readPageCache[cpu].invalidateRange(start, end);
+            writePageCache[cpu].invalidateRange(start, end);
+            const uint32_t tag = fetchPage[cpu].tag;
+            if (tag && start < end && tag >= (start >> 12) + 1u &&
+                tag <= ((end - 1u) >> 12) + 1u)
                 fetchPage[cpu].tag = 0;
-            }
         }
 #endif
 

@@ -21,6 +21,8 @@
 #include <ctime>
 #include <new>
 #include <algorithm>
+#include <climits>
+#include <memory>
 
 #include "cartridge.h"
 #include "core.h"
@@ -82,14 +84,15 @@ void Cartridge::loadRom(std::string path)
     {
         romFileFd = Ps2File::openRead(romName.c_str());
         if (romFileFd < 0) throw 2;
-        romSize = static_cast<int>(Ps2File::size(romFileFd));
-        if (romSize < 0)
+        const long length = Ps2File::size(romFileFd);
+        if (length <= 0 || length > INT_MAX ||
+            Ps2File::seek(romFileFd, 0, SEEK_SET) != 0)
         {
             Ps2File::close(romFileFd);
             romFileFd = -1;
             throw 2;
         }
-        Ps2File::seek(romFileFd, 0, SEEK_SET);
+        romSize = static_cast<int>(length);
         romFilePosition = 0;
     }
     else
@@ -97,34 +100,52 @@ void Cartridge::loadRom(std::string path)
     {
         romFile = fopen(romName.c_str(), "rb");
         if (!romFile) throw 2;
-        seekRomFile(0, SEEK_END);
-        romSize = ftell(romFile);
-        seekRomFile(0, SEEK_SET);
+        const bool atEnd = seekRomFile(0, SEEK_END) == 0;
+        const long length = atEnd ? ftell(romFile) : -1;
+        if (length <= 0 || length > INT_MAX || seekRomFile(0, SEEK_SET) != 0)
+        {
+            fclose(romFile);
+            romFile = nullptr;
+            throw 2;
+        }
+        romSize = static_cast<int>(length);
         romFilePosition = 0;
     }
 
-    // Attempt to load the ROM's save into memory
-    saveName = path.substr(0, path.rfind(".")) + ".sav";
+    // A dot in a directory/device name is not a ROM extension.
+    const size_t slash = path.find_last_of("/\\:");
+    const size_t dot = path.rfind('.');
+    if (saveName.empty())
+        saveName = (dot != std::string::npos &&
+            (slash == std::string::npos || dot > slash) ? path.substr(0, dot) : path) + ".sav";
+
+    // Never treat an incomplete existing save as a new blank save. Close
+    // the handle even on allocation/seek failure, and report a load error.
+    // Largest save type supported by the DS cartridge implementation: 8 MiB.
 #ifdef NOODS_PS2
     if (Ps2File::isHostPath(saveName.c_str()))
     {
         int saveFd = Ps2File::openRead(saveName.c_str());
         if (saveFd >= 0)
         {
-            saveSize = static_cast<int>(Ps2File::size(saveFd));
-            if (saveSize > 0)
+            const long length = Ps2File::size(saveFd);
+            if (length < 0 || length > 0x800000 ||
+                Ps2File::seek(saveFd, 0, SEEK_SET) != 0)
             {
-                Ps2File::seek(saveFd, 0, SEEK_SET);
-                save = new uint8_t[saveSize];
-                int got = Ps2File::read(saveFd, save, saveSize);
-                if (got != saveSize)
-                {
-                    delete[] save;
-                    save = nullptr;
-                    saveSize = 0;
-                }
+                Ps2File::close(saveFd);
+                throw 2;
             }
+            std::unique_ptr<uint8_t[]> data(length ? new (std::nothrow) uint8_t[length] : nullptr);
+            if (length && !data)
+            {
+                Ps2File::close(saveFd);
+                throw std::bad_alloc();
+            }
+            const bool complete = !length || Ps2File::read(saveFd, data.get(), length) == length;
             Ps2File::close(saveFd);
+            if (!complete) throw 2;
+            save = data.release();
+            saveSize = static_cast<int>(length);
         }
     }
     else
@@ -133,12 +154,30 @@ void Cartridge::loadRom(std::string path)
         FILE *saveFile = fopen(saveName.c_str(), "rb");
         if (saveFile)
         {
-            fseek(saveFile, 0, SEEK_END);
-            saveSize = ftell(saveFile);
-            fseek(saveFile, 0, SEEK_SET);
-            save = new uint8_t[saveSize];
-            fread(save, sizeof(uint8_t), saveSize, saveFile);
+            const long length = fseek(saveFile, 0, SEEK_END) == 0 ? ftell(saveFile) : -1;
+            if (length < 0 ||
+#ifdef NOODS_PS2
+                length > 0x800000 ||
+#else
+                length > INT_MAX ||
+#endif
+                fseek(saveFile, 0, SEEK_SET) != 0)
+            {
+                fclose(saveFile);
+                throw 2;
+            }
+            std::unique_ptr<uint8_t[]> data(length ? new (std::nothrow) uint8_t[length] : nullptr);
+            if (length && !data)
+            {
+                fclose(saveFile);
+                throw std::bad_alloc();
+            }
+            const bool complete = !length ||
+                fread(data.get(), 1, length, saveFile) == static_cast<size_t>(length);
             fclose(saveFile);
+            if (!complete) throw 2;
+            save = data.release();
+            saveSize = static_cast<int>(length);
         }
     }
 }
@@ -253,17 +292,30 @@ void Cartridge::configureRomCache(uint32_t bytes)
     if (!bytes)
         return;
 
-    uint32_t pages = bytes / romCachePageSize;
-    uint8_t *data = new (std::nothrow) uint8_t[bytes];
-    RomCacheEntry *entries = new (std::nothrow) RomCacheEntry[pages];
-
-    int32_t *heads = new (std::nothrow) int32_t[pages];
-    if (!data || !entries || !heads)
+#ifdef NOODS_PS2
+    bytes = std::min(bytes, 2u * 1024u * 1024u);
+#endif
+    uint32_t pages;
+    uint8_t *data;
+    RomCacheEntry *entries;
+    int32_t *heads;
+    for (;;)
     {
+        pages = bytes / romCachePageSize;
+        data = new (std::nothrow) uint8_t[bytes];
+        entries = data ? new (std::nothrow) RomCacheEntry[pages] : nullptr;
+        heads = entries ? new (std::nothrow) int32_t[pages] : nullptr;
+        if (data && entries && heads) break;
         delete[] data;
         delete[] entries;
         delete[] heads;
+#ifdef NOODS_PS2
+        // Cache is optional; try a smaller set of pages before disabling it.
+        bytes = (pages / 2u) * romCachePageSize;
+        if (!bytes) return;
+#else
         return;
+#endif
     }
 
     romCache = data;
@@ -294,19 +346,29 @@ void Cartridge::touchRomCache(int32_t slot)
     romCacheNewest = slot;
 }
 
-void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
+bool Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
     RomIoCaller caller)
 {
-    // Reuse the transfer buffer to avoid heap churn during cartridge traffic.
-    if (static_cast<int>(size) > romCapacity)
+    // Do not leave a dangling buffer if a larger allocation fails.
+    if (size > static_cast<uint32_t>(INT_MAX)) throw 2;
+    if (size > static_cast<uint32_t>(romCapacity))
     {
+        auto *replacement = new uint8_t[size];
         delete[] rom;
-        rom = new uint8_t[size];
+        rom = replacement;
         romCapacity = size;
     }
+    romSectionBytes = size;
+    if (!size) return true;
 
-    if (!size)
-        return;
+    bool complete = true;
+    // Offset is unsigned on the DS but PS2 file positions are signed 32-bit.
+    // Entirely out-of-range reads return filler without seeking/wrapping.
+    if (offset >= static_cast<uint32_t>(romSize))
+    {
+        std::memset(rom, 0xFF, size);
+        return false;
+    }
 
     if (!useCache || !romCache || !romCachePageCount)
     {
@@ -320,7 +382,7 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
             {
                 romFilePosition = -1;
                 std::memset(rom, 0xFF, size);
-                return;
+                return false;
             }
             romFilePosition = offset;
         }
@@ -329,16 +391,24 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
 #else
         uint64_t seekTicks = 0;
 #endif
-        size_t got = readRomFile(rom, size, caller, seekNeeded, seekTicks, false);
-        romFilePosition += static_cast<long>(got);
+        const size_t expected = std::min(size, static_cast<uint32_t>(romSize) - offset);
+        size_t got = readRomFile(rom, expected, caller, seekNeeded, seekTicks, false);
+        if (got == expected) romFilePosition += static_cast<long>(got);
+        else romFilePosition = -1; // force a fresh seek on retry
         if (got < size) std::memset(rom + got, 0xFF, size - got);
-        return;
+        return got == size;
     }
 
     uint32_t copied = 0;
     while (copied < size)
     {
-        uint32_t absolute = offset + copied;
+        const uint64_t absolute64 = uint64_t(offset) + copied;
+        if (absolute64 >= static_cast<uint32_t>(romSize))
+        {
+            std::memset(rom + copied, 0xFF, size - copied);
+            return false;
+        }
+        uint32_t absolute = static_cast<uint32_t>(absolute64);
         uint32_t tag = absolute / romCachePageSize;
         uint32_t inPage = absolute % romCachePageSize;
         uint32_t chunk = std::min(size - copied, romCachePageSize - inPage);
@@ -406,7 +476,8 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
                 size_t got = romFilePosition >= 0
                     ? readRomFile(page, readable, caller, seekNeeded, seekTicks, true) : 0;
                 romCacheReadBytes += got;
-                if (romFilePosition >= 0) romFilePosition += static_cast<long>(got);
+                if (got == expected && romFilePosition >= 0) romFilePosition += static_cast<long>(got);
+                else romFilePosition = -1;
                 readable = static_cast<uint32_t>(got);
             }
             if (readable < romCachePageSize)
@@ -423,10 +494,13 @@ void Cartridge::loadRomSection(uint32_t offset, uint32_t size, bool useCache,
         }
 
         if (romCacheEntries[slot].valid) touchRomCache(slot);
+        else complete = false;
+        if (uint64_t(absolute) + chunk > static_cast<uint32_t>(romSize)) complete = false;
         memcpy(rom + copied,
             &romCache[slot * romCachePageSize + inPage], chunk);
         copied += chunk;
     }
+    return complete;
 }
 
 void Cartridge::writeSave()
@@ -441,8 +515,8 @@ void Cartridge::writeSave()
             if (saveFd >= 0)
             {
                 int wrote = saveSize > 0 ? Ps2File::write(saveFd, save, saveSize) : 0;
-                Ps2File::close(saveFd);
-                if (saveSize == 0 || wrote == saveSize)
+                const bool closed = Ps2File::close(saveFd) >= 0;
+                if (closed && (saveSize == 0 || wrote == saveSize))
                     saveDirty = false;
             }
             return;
@@ -451,16 +525,19 @@ void Cartridge::writeSave()
         FILE *saveFile = fopen(saveName.c_str(), "wb");
         if (saveFile)
         {
-            if (saveSize > 0)
-                fwrite(save, sizeof(uint8_t), saveSize, saveFile);
-            fclose(saveFile);
-            saveDirty = false;
+            const bool complete = saveSize <= 0 ||
+                fwrite(save, 1, saveSize, saveFile) == static_cast<size_t>(saveSize);
+            const bool flushed = fflush(saveFile) == 0;
+            const bool closed = fclose(saveFile) == 0;
+            if (complete && flushed && closed) saveDirty = false;
         }
     }
 }
 
 void Cartridge::trimRom()
 {
+    if (isRomFileBacked() || !rom || romSectionBytes < static_cast<uint32_t>(romSize))
+        return;
     // Starting from the end, reduce the ROM size until a non-filler word is found
     int newSize;
     for (newSize = romSize & ~3; newSize > 0; newSize -= 4)
@@ -478,6 +555,7 @@ void Cartridge::trimRom()
         delete[] rom;
         rom = newRom;
         romCapacity = newSize;
+        romSectionBytes = newSize;
 
         // Update the ROM file
 #ifdef NOODS_PS2
@@ -516,19 +594,24 @@ void Cartridge::resizeSave(int newSize, bool dirty)
         {
             // Copy all of the old save and fill the rest with 0xFF
             if (saveSize < 0) saveSize = 0;
-            memcpy(newSave, save, saveSize * sizeof(uint8_t));
+            if (saveSize && save) memcpy(newSave, save, saveSize * sizeof(uint8_t));
             memset(&newSave[saveSize], 0xFF, (newSize - saveSize) * sizeof(uint8_t));
         }
         else // New save is smaller
         {
             // Copy as much of the old save as possible
-            memcpy(newSave, save, newSize * sizeof(uint8_t));
+            if (save) memcpy(newSave, save, newSize * sizeof(uint8_t));
         }
 
         delete[] save;
         save = newSave;
     }
 
+    else
+    {
+        delete[] save;
+        save = nullptr;
+    }
     saveSize = newSize;
     if (dirty)
         saveDirty = true;
@@ -537,21 +620,23 @@ void Cartridge::resizeSave(int newSize, bool dirty)
 void CartridgeNds::loadRom(std::string path)
 {
     Cartridge::loadRom(path);
+    if (romSize < 0x170) throw 2;
 
 #ifdef NOODS_PS2
     // The PS2 only has 32MB of main RAM. Keep NDS ROMs file-backed, but cache
     // recently used 16 KiB pages. Profiling showed 64 KiB CDVD reads were
     // substantially slower per byte on the PS2 path.
-    configureRomCache(2 * 1024 * 1024);
-    loadRomSection(0, (romSize < 0x5000) ? romSize : 0x5000, true,
-        ROM_IO_HEADER);
+    configureRomCache(std::min(2u * 1024u * 1024u,
+        (static_cast<uint32_t>(romSize) + 0x3FFFu) & ~0x3FFFu));
+    if (!loadRomSection(0, std::min(romSize, 0x5000), true, ROM_IO_HEADER))
+        throw 2;
 #else
     // If the ROM is 512MB or smaller, try to load it into memory; otherwise fall back to file-based loading
     if (romSize <= 0x20000000) // 512MB
     {
         try
         {
-            loadRomSection(0, romSize, true, ROM_IO_HEADER);
+            if (!loadRomSection(0, romSize, true, ROM_IO_HEADER)) throw 2;
             fclose(romFile);
             romFile = nullptr;
         }
@@ -595,8 +680,8 @@ void CartridgeNds::loadRom(std::string path)
 void CartridgeNds::directBoot()
 {
     // Load the ROM header from file if needed
-    if (isRomFileBacked())
-        loadRomSection(0, 0x170, true, ROM_IO_HEADER);
+    if (isRomFileBacked() && !loadRomSection(0, 0x170, true, ROM_IO_HEADER))
+        throw 2;
 
     // Extract some information about the initial ARM9 code from the header
     uint32_t offset9    = U8TO32(rom, 0x20);
@@ -622,76 +707,138 @@ void CartridgeNds::directBoot()
     for (uint32_t i = 0; i < 0x170; i += 4)
         core->memory.write<uint32_t>(0, 0x27FFE00 + i, U8TO32(rom, i));
 
-    uint32_t offset;
-
-    // Load the initial ARM9 code from file if needed
+#ifdef NOODS_PS2
     if (isRomFileBacked())
     {
-        loadRomSection(offset9, size9, false, ROM_IO_DIRECT_ARM9);
-        offset = 0;
+        auto loadBinary = [&](bool cpu, uint32_t fileOffset, uint32_t destination, uint32_t size)
+        {
+            // Normal DS binaries are word-aligned. Reject invalid headers
+            // rather than allocating or writing unchecked guest ranges.
+            if ((fileOffset | destination | size) & 3u ||
+                uint64_t(fileOffset) + size > static_cast<uint32_t>(romSize) ||
+                uint64_t(destination) + size > 0x100000000ull)
+                throw 2;
+            for (uint32_t done = 0; done < size;)
+            {
+                const uint32_t count = std::min(0x4000u, size - done);
+                if (!loadRomSection(fileOffset + done, count, false,
+                    cpu ? ROM_IO_DIRECT_ARM7 : ROM_IO_DIRECT_ARM9)) throw 2;
+                const bool secure = romEncrypted && fileOffset + done < 0x4800 &&
+                    uint64_t(fileOffset) + done + count > 0x4000;
+                for (uint32_t i = 0; i < count;)
+                {
+                    const uint32_t address = destination + done + i;
+                    // At boot no CPU or event is running; direct writable
+                    // pages have the same semantics as individual writes.
+                    // Keep the secure-area decryption and special MMIO paths scalar.
+                    if (!secure)
+                        if (uint8_t *page = core->memory.getDirectWritePage(cpu, address))
+                        {
+                            const unsigned span = std::min(count - i, 4096u - (address & 4095u));
+                            std::memcpy(page + (address & 4095u), rom + i, span);
+                            i += span;
+                            continue;
+                        }
+                    const uint32_t absolute = fileOffset + done + i;
+                    uint32_t word = U8TO32(rom, i);
+                    if (romEncrypted && absolute >= 0x4000 && absolute < 0x4800)
+                    {
+                        if (absolute < 0x4008) word = 0xE7FFDEFF;
+                        else
+                        {
+                            // The original secure-area code uses 8-byte blocks
+                            // relative to the segment start. Chunk sizes are
+                            // multiples of eight except the final tail.
+                            if ((i & ~7u) + 8u > count) throw 2;
+                            initKeycode(3);
+                            uint64_t data = decrypt64(U8TO64(rom, i & ~7u));
+                            word = static_cast<uint32_t>(data >> ((i & 4u) ? 32 : 0));
+                        }
+                    }
+                    core->memory.write<uint32_t>(cpu, address, word);
+                    i += 4;
+                }
+                done += count;
+            }
+        };
+        loadBinary(0, offset9, ramAddr9, size9);
+        loadBinary(1, offset7, ramAddr7, size7);
     }
     else
+#endif
     {
-        offset = offset9;
-    }
+        uint32_t offset;
 
-    // Load the initial ARM9 code into memory
-    for (uint32_t i = 0; i < size9; i += 4)
-    {
-        if (romEncrypted && offset9 + i >= 0x4000 && offset9 + i < 0x4800)
+        // Load the initial ARM9 code from file if needed
+        if (isRomFileBacked())
         {
-            if (offset9 + i < 0x4008)
-            {
-                // Overwrite the 'encryObj' string
-                core->memory.write<uint32_t>(0, ramAddr9 + i, 0xE7FFDEFF);
-            }
-            else
-            {
-                // Decrypt the first 2KB of the secure area
-                initKeycode(3);
-                uint64_t data = decrypt64(U8TO64(rom, (offset + i) & ~7));
-                core->memory.write<uint32_t>(0, ramAddr9 + i, data >> (((offset + i) & 4) ? 32 : 0));
-            }
+            loadRomSection(offset9, size9, false, ROM_IO_DIRECT_ARM9);
+            offset = 0;
         }
         else
         {
-            core->memory.write<uint32_t>(0, ramAddr9 + i, U8TO32(rom, offset + i));
+            offset = offset9;
         }
-    }
 
-    // Load the initial ARM7 code from file if needed
-    if (isRomFileBacked())
-    {
-        loadRomSection(offset7, size7, false, ROM_IO_DIRECT_ARM7);
-        offset = 0;
-    }
-    else
-    {
-        offset = offset7;
-    }
-
-    // Load the initial ARM7 code into memory
-    for (uint32_t i = 0; i < size7; i += 4)
-    {
-        if (romEncrypted && offset7 + i >= 0x4000 && offset7 + i < 0x4800)
+        // Load the initial ARM9 code into memory
+        for (uint32_t i = 0; i < size9; i += 4)
         {
-            if (offset7 + i < 0x4008)
+            if (romEncrypted && offset9 + i >= 0x4000 && offset9 + i < 0x4800)
             {
-                // Overwrite the 'encryObj' string
-                core->memory.write<uint32_t>(1, ramAddr7 + i, 0xE7FFDEFF);
+                if (offset9 + i < 0x4008)
+                {
+                    // Overwrite the 'encryObj' string
+                    core->memory.write<uint32_t>(0, ramAddr9 + i, 0xE7FFDEFF);
+                }
+                else
+                {
+                    // Decrypt the first 2KB of the secure area
+                    initKeycode(3);
+                    uint64_t data = decrypt64(U8TO64(rom, (offset + i) & ~7));
+                    core->memory.write<uint32_t>(0, ramAddr9 + i, data >> (((offset + i) & 4) ? 32 : 0));
+                }
             }
             else
             {
-                // Decrypt the first 2KB of the secure area
-                initKeycode(3);
-                uint64_t data = decrypt64(U8TO64(rom, (offset + i) & ~7));
-                core->memory.write<uint32_t>(1, ramAddr7 + i, data >> (((offset + i) & 4) ? 32 : 0));
+                core->memory.write<uint32_t>(0, ramAddr9 + i, U8TO32(rom, offset + i));
             }
+        }
+
+        // Load the initial ARM7 code from file if needed
+        if (isRomFileBacked())
+        {
+            loadRomSection(offset7, size7, false, ROM_IO_DIRECT_ARM7);
+            offset = 0;
         }
         else
         {
-            core->memory.write<uint32_t>(1, ramAddr7 + i, U8TO32(rom, offset + i));
+            offset = offset7;
         }
+
+        // Load the initial ARM7 code into memory
+        for (uint32_t i = 0; i < size7; i += 4)
+        {
+            if (romEncrypted && offset7 + i >= 0x4000 && offset7 + i < 0x4800)
+            {
+                if (offset7 + i < 0x4008)
+                {
+                    // Overwrite the 'encryObj' string
+                    core->memory.write<uint32_t>(1, ramAddr7 + i, 0xE7FFDEFF);
+                }
+                else
+                {
+                    // Decrypt the first 2KB of the secure area
+                    initKeycode(3);
+                    uint64_t data = decrypt64(U8TO64(rom, (offset + i) & ~7));
+                    core->memory.write<uint32_t>(1, ramAddr7 + i, data >> (((offset + i) & 4) ? 32 : 0));
+                }
+            }
+            else
+            {
+                core->memory.write<uint32_t>(1, ramAddr7 + i, U8TO32(rom, offset + i));
+            }
+        }
+
     }
 
     // Scan the initial ARM9 binary for a DLDI header and patch the driver if found
@@ -917,8 +1064,11 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value)
                             // On writes 3+, write data to the save
                             if (auxAddress[cpu] < 0x200)
                             {
-                                save[auxAddress[cpu]] = value;
-                                saveDirty = true;
+                                if (save[auxAddress[cpu]] != value)
+                                {
+                                    save[auxAddress[cpu]] = value;
+                                    saveDirty = true;
+                                }
                             }
 
                             auxAddress[cpu]++;
@@ -940,8 +1090,11 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value)
                             // On writes 3+, write data to the save
                             if (auxAddress[cpu] < 0x200)
                             {
-                                save[auxAddress[cpu]] = value;
-                                saveDirty = true;
+                                if (save[auxAddress[cpu]] != value)
+                                {
+                                    save[auxAddress[cpu]] = value;
+                                    saveDirty = true;
+                                }
                             }
 
                             auxAddress[cpu]++;
@@ -996,8 +1149,11 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value)
                             // On writes 4+, write data to the save
                             if (auxAddress[cpu] < saveSize)
                             {
-                                save[auxAddress[cpu]] = value;
-                                saveDirty = true;
+                                if (save[auxAddress[cpu]] != value)
+                                {
+                                    save[auxAddress[cpu]] = value;
+                                    saveDirty = true;
+                                }
                             }
 
                             auxAddress[cpu]++;
@@ -1059,8 +1215,11 @@ void CartridgeNds::writeAuxSpiData(bool cpu, uint8_t value)
                             // On writes 5+, write data to the save
                             if (auxAddress[cpu] < saveSize)
                             {
-                                save[auxAddress[cpu]] = value;
-                                saveDirty = true;
+                                if (save[auxAddress[cpu]] != value)
+                                {
+                                    save[auxAddress[cpu]] = value;
+                                    saveDirty = true;
+                                }
                             }
 
                             auxAddress[cpu]++;
@@ -1279,10 +1438,10 @@ unsigned CartridgeNds::copyDataWordsNoEvents(bool cpu, uint8_t *destination, uns
     const unsigned remaining = (blockSize[cpu] - readCount[cpu]) / 4u;
     if (remaining <= 1) return 0;
     const uint64_t address = uint64_t(romAddrVirt[cpu]) + readCount[cpu];
-    if (address >= static_cast<uint64_t>(romCapacity) ||
+    if (address >= static_cast<uint64_t>(romSectionBytes) ||
         address >= static_cast<uint64_t>(romSize)) return 0;
     words = std::min(words, remaining - 1u);
-    words = std::min<uint64_t>(words, (static_cast<uint64_t>(romCapacity) - address) / 4u);
+    words = std::min<uint64_t>(words, (static_cast<uint64_t>(romSectionBytes) - address) / 4u);
     words = std::min<uint64_t>(words, (static_cast<uint64_t>(romSize) - address) / 4u);
     if (!words) return 0;
     if (destination) std::memcpy(destination, rom + address, words * 4u);
@@ -1319,7 +1478,7 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu)
         case CMD_HEADER:
         {
             // Read the ROM header, repeated every 0x1000 bytes
-            return cardReadWord(rom, romCapacity, (readCount[cpu] - 4) & 0xFFF);
+            return cardReadWord(rom, romSectionBytes, (readCount[cpu] - 4) & 0xFFF);
         }
 
         case CMD_CHIP:
@@ -1335,8 +1494,10 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu)
             if (!romEncrypted && romAddrReal[cpu] == 0x4000 && readCount[cpu] <= 0x800)
             {
                 // Supply the 'encryObj' string for the first 8 bytes (overwritten during decryption)
+                const uint32_t offset = (romAddrVirt[cpu] + readCount[cpu] - 4) & ~7u;
                 uint64_t data = (readCount[cpu] <= 8) ? 0x6A624F7972636E65 :
-                    U8TO64(rom, (romAddrVirt[cpu] + readCount[cpu] - 4) & ~7);
+                    (uint64_t(cardReadWord(rom, romSectionBytes, offset + 4)) << 32) |
+                        cardReadWord(rom, romSectionBytes, offset);
 
                 // Encrypt the data
                 initKeycode(3);
@@ -1353,7 +1514,7 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu)
             }
 
             // Read data from the selected secure area block
-            return cardReadWord(rom, romCapacity, romAddrVirt[cpu] + readCount[cpu] - 4);
+            return cardReadWord(rom, romSectionBytes, romAddrVirt[cpu] + readCount[cpu] - 4);
         }
 
         case CMD_DATA:
@@ -1363,7 +1524,7 @@ uint32_t CartridgeNds::readRomDataIn(bool cpu)
             // Some games verify that the first 32KB are unreadable as an anti-piracy measure
             uint32_t address = romAddrVirt[cpu] + readCount[cpu] - 4;
             if (romAddrReal[cpu] + readCount[cpu] <= 0x8000) address = 0x8000 + (address & 0x1FF);
-            if (address < romSize) return cardReadWord(rom, romCapacity, address);
+            if (address < romSize) return cardReadWord(rom, romSectionBytes, address);
         }
     }
 
@@ -1376,7 +1537,7 @@ void CartridgeGba::loadRom(std::string path)
     Cartridge::loadRom(path);
 
     // Load the ROM into memory
-    loadRomSection(0, romSize);
+    if (!loadRomSection(0, romSize)) throw 2;
 #ifdef NOODS_PS2
     if (romFileFd >= 0)
     {

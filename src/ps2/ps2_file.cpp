@@ -171,7 +171,7 @@ int close(int fd)
 
 int read(int fd, void *buffer, size_t size)
 {
-    if (fd < 0 || !buffer)
+    if (fd < 0 || (!buffer && size) || size > static_cast<size_t>(INT_MAX))
         return -1;
 
     size_t total = 0;
@@ -184,16 +184,15 @@ int read(int fd, void *buffer, size_t size)
         int got = fileXioRead(fd, out + total, chunk);
         if (got <= 0)
             return total ? static_cast<int>(total) : got;
+        if (got > chunk) return -1;
         total += static_cast<size_t>(got);
-        if (got < chunk)
-            break;
     }
     return static_cast<int>(total);
 }
 
 int write(int fd, const void *buffer, size_t size)
 {
-    if (fd < 0 || (!buffer && size))
+    if (fd < 0 || (!buffer && size) || size > static_cast<size_t>(INT_MAX))
         return -1;
 
     size_t total = 0;
@@ -206,9 +205,8 @@ int write(int fd, const void *buffer, size_t size)
         int wrote = fileXioWrite(fd, in + total, chunk);
         if (wrote <= 0)
             return total ? static_cast<int>(total) : wrote;
+        if (wrote > chunk) return -1;
         total += static_cast<size_t>(wrote);
-        if (wrote < chunk)
-            break;
     }
     return static_cast<int>(total);
 }
@@ -231,11 +229,11 @@ long size(int fd)
         return -1;
 
     long current = tell(fd);
-    if (current < 0)
-        current = 0;
-    long end = seek(fd, 0, SEEK_END);
-    if (end >= 0)
-        seek(fd, current, SEEK_SET);
+    // Some HostFS drivers support SET/END but not CUR. Size probes are
+    // made on newly opened files; retain the existing zero-position fallback.
+    if (current < 0) current = 0;
+    const long end = seek(fd, 0, SEEK_END);
+    if (seek(fd, current, SEEK_SET) != current) return -1;
     return end;
 }
 

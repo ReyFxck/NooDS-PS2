@@ -232,6 +232,27 @@ host:firmware.bin
 
 A ROM também pode ser passada explicitamente como primeiro argumento, por exemplo `host:roms/test.nds`. BIOS e firmware são verificados e, quando os três arquivos obrigatórios estão presentes, o bootstrap tenta construir o `Core`. Nenhum frame é executado ainda: isso fica isolado para o M3.
 
+**Armazenamento e saves:** quando o ELF é iniciado de um dispositivo já
+montado (por exemplo, `mass:/Apps/NooDS.elf`), o bootstrap também procura
+`game.nds`, `bios9.bin`, `bios7.bin` e `firmware.bin` ao lado dele.
+Argumentos relativos são resolvidos nessa pasta, e caminhos com prefixo
+de dispositivo são preservados. HostFS e a opção de disco continuam
+disponíveis. É possível indicar um segundo argumento com o caminho para
+um arquivo `.sav` em um dispositivo gravável, por exemplo
+`mass:/roms/game.nds mass:/saves/game.sav`; sem ele, o save fica junto
+à ROM. O diretório deve existir e o loader precisa montar o dispositivo.
+Dados alterados são gravados a cada 120 frames, fora da execução do core;
+falhas deixam o save marcado para nova tentativa. Não há garantia de
+escrita atômica contra desligamento, nem validação em todos os drivers
+físicos; mantenha cópias dos saves importantes.
+
+O boot direto usa um buffer reutilizável de até 20 KiB para cabeçalho e
+blocos de 16 KiB dos binários ARM9/ARM7, sem reservar o executável inteiro.
+ROMs DS permanecem file-backed e o cache de páginas é limitado a 2 MiB,
+podendo encolher se a alocação falhar. O buffer para comandos de cartucho
+pode crescer depois do boot de acordo com o bloco solicitado.
+
+
 **Não marque M0/M1 como concluídos só porque o CI gerou um ELF.** M0 exige executar o ELF e ver o log no PS2/PCSX2; M1 exige confirmar uma leitura real via `host:`.
 
 

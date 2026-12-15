@@ -26,7 +26,7 @@
 #include "cpu_backend.h"
 #include "settings.h"
 
-Core::Core(std::string ndsPath, std::string gbaPath):
+Core::Core(std::string ndsPath, std::string gbaPath, std::string ndsSavePath):
     cartridgeNds(this),
     cartridgeGba(this),
     cp15(this),
@@ -85,7 +85,8 @@ Core::Core(std::string ndsPath, std::string gbaPath):
 
     if (ndsPath != "")
     {
-        // Load an NDS ROM
+        // Load an NDS ROM, optionally keeping its save on a writable device.
+        cartridgeNds.setSavePath(ndsSavePath);
         cartridgeNds.loadRom(ndsPath);
 
         // Prepare to boot the NDS ROM directly if direct boot is enabled

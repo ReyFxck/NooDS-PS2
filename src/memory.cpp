@@ -29,31 +29,65 @@
 unsigned Memory::copyMainRamDma(bool cpu, uint32_t src, uint32_t dst,
     unsigned words, unsigned width)
 {
+    if ((src >> 24) != 2 || (dst >> 24) != 2) return 0;
+    return copyDirectDma(cpu, src, dst, words, width, false);
+}
+
+unsigned Memory::copyDirectDma(bool cpu, uint32_t src, uint32_t dst,
+    unsigned words, unsigned width, bool fixedSource)
+{
     if (!words || (width != 2 && width != 4) ||
-        ((src | dst) & (width - 1)) ||
-        (src >> 24) != 2 || (dst >> 24) != 2) return 0;
+        ((src | dst) & (width - 1)) || core->isGbaMode() ||
+        !isDirectDmaRegion(cpu, src) || !isDirectDmaRegion(cpu, dst)) return 0;
 #ifdef NOODS_PS2
     if (activeWriteJournal) return 0;
 #endif
-    unsigned span = std::min(4096u - (src & 4095u), 4096u - (dst & 4095u));
-    unsigned count = std::min(words, span / width);
-    if (!count) return 0;
-    const auto *from = getDirectReadPageCached(cpu, src);
-    auto *to = getDirectWritePageCached(cpu, dst);
+#ifdef NOODS_PROFILE
+    if (profileEnabled && profileCpuContext >= 0) return 0;
+#endif
+    unsigned srcSpan = 4096u - (src & 4095u);
+    unsigned dstSpan = 4096u - (dst & 4095u);
+    const uint8_t *from = getDirectReadPageCached(cpu, src);
+    uint8_t *to = getDirectWritePageCached(cpu, dst);
+    if (from) from += src & 4095u;
+    if (to) to += dst & 4095u;
+#ifdef NOODS_PS2
+    // Palette/OAM are 2 KiB mirrored regions, not 4 KiB pages. TCM
+    // mappings take precedence, as they do in Memory::read/write.
+    if (!from && !cpu)
+    {
+        from = getArm9SmallRegion(src, width);
+        srcSpan = 2048u - (src & 2047u);
+    }
+    if (!to && !cpu)
+    {
+        to = getArm9SmallRegion(dst, width, true);
+        dstSpan = 2048u - (dst & 2047u);
+    }
+#endif
+    // Unmapped and multiply-mapped VRAM must retain the OR/broadcast path.
     if (!from || !to) return 0;
-    from += src & 4095u;
-    to += dst & 4095u;
+    const unsigned count = std::min(words,
+        (fixedSource ? dstSpan : std::min(srcSpan, dstSpan)) / width);
+    if (!count) return 0;
     const uintptr_t a = reinterpret_cast<uintptr_t>(from);
     const uintptr_t b = reinterpret_cast<uintptr_t>(to);
     const size_t bytes = count * width;
-    // Mirrored addresses may point to the same storage. A forward
-    // overlapping DMA has different semantics from memmove, so fall back.
-    if (a < b + bytes && b < a + bytes) return 0;
-#ifdef NOODS_PROFILE
-    // CPU-attributed sampled accesses retain their existing semantics.
-    if (profileEnabled && profileCpuContext >= 0) return 0;
-#endif
-    std::memcpy(to, from, bytes);
+    const size_t readBytes = fixedSource ? width : bytes;
+    if (a < b + bytes && b < a + readBytes) return 0;
+    if (!fixedSource)
+        std::memcpy(to, from, bytes);
+    else
+    {
+        // Repeat the original 16/32-bit pattern, not just its low byte.
+        std::memcpy(to, from, width);
+        for (size_t filled = width; filled < bytes;)
+        {
+            const size_t chunk = std::min(filled, bytes - filled);
+            std::memcpy(to + filled, to, chunk);
+            filled += chunk;
+        }
+    }
     return count;
 }
 
@@ -299,9 +333,11 @@ void Memory::updateMap9(uint32_t start, uint32_t end)
     }
     if (changed)
     {
+        readMap9.releaseEmpty(start, end);
+        writeMap9.releaseEmpty(start, end);
         noteMapChange(start, end);
 #ifdef NOODS_PS2
-        invalidatePageCaches();
+        invalidatePageCaches(0, start, end);
 #endif
     }
 }
@@ -420,9 +456,6 @@ void Memory::updateMap7(uint32_t start, uint32_t end)
                     data = &vramC[address & ((address & 0x10000) ? 0x17FFF : 0xFFFF)];
                     break;
 
-                case 0x07000000: // OAM
-                    data = &oam[address & 0x3FF];
-                    break;
             }
         }
         else // ARM7
@@ -470,9 +503,11 @@ void Memory::updateMap7(uint32_t start, uint32_t end)
     }
     if (changed)
     {
+        readMap7.releaseEmpty(start, end);
+        writeMap7.releaseEmpty(start, end);
         noteMapChange(start, end);
 #ifdef NOODS_PS2
-        invalidatePageCaches();
+        invalidatePageCaches(1, start, end);
 #endif
     }
 }
@@ -786,8 +821,46 @@ template <typename T> void Memory::writeFallback(bool cpu, uint32_t address, T v
         LOG("Unmapped ARM%d memory write: 0x%X\n", ((cpu == 0) ? 9 : 7), address);
 }
 
+#ifdef NOODS_PS2
+template <typename T> static FORCE_INLINE bool readDsHotRegister(Core *core, bool cpu,
+    uint32_t address, T &value)
+{
+    const unsigned byte = address & 3u;
+    uint32_t data;
+    switch (address & ~3u)
+    {
+        case 0x040001A4: data = core->cartridgeNds.readRomCtrl(cpu); break;
+        case 0x04100010: data = core->cartridgeNds.readRomDataIn(cpu); break;
+        case 0x04100000: data = core->ipc.readIpcFifoRecv(cpu); break;
+        case 0x04000210: data = core->interpreter[cpu].readIe(); break;
+        case 0x04000214: data = core->interpreter[cpu].readIrf(); break;
+        case 0x04000130:
+            if (byte >= 2) return false;
+            data = core->input.readKeyInput();
+            break;
+        case 0x04000180:
+            if (byte >= 2) return false;
+            data = core->ipc.readIpcSync(cpu);
+            break;
+        case 0x04000184:
+            if (byte >= 2) return false;
+            data = core->ipc.readIpcFifoCnt(cpu);
+            break;
+        default: return false;
+    }
+    // Aligned bus accesses never straddle these four-byte slots. Reading
+    // a narrow FIFO/cart value still consumes exactly one word.
+    value = static_cast<T>(data >> (byte * 8u));
+    return true;
+}
+#endif
+
 template <typename T> T Memory::ioRead9(uint32_t address)
 {
+#ifdef NOODS_PS2
+    T hot;
+    if (readDsHotRegister(core, 0, address, hot)) return hot;
+#endif
     T value = 0;
     unsigned int i = 0;
 
@@ -925,11 +998,6 @@ template <typename T> T Memory::ioRead9(uint32_t address)
             case 0x40001A5:
             case 0x40001A6:
             case 0x40001A7:
-#ifdef NOODS_PS2
-                // The common aligned word needs no subregister assembly. Keep
-                // the normal path for narrow/mixed reads and MMIO profiling.
-                if (sizeof(T) == 4 && i == 0) return core->cartridgeNds.readRomCtrl(0);
-#endif
                 base -= 0x40001A4; size = 4; data = core->cartridgeNds.readRomCtrl(0); break; // ROMCTRL (ARM9)
             case 0x4000208: base -= 0x4000208; size = 1; data = core->interpreter[0].readIme();       break; // IME (ARM9)
             case 0x4000210:
@@ -1163,11 +1231,6 @@ template <typename T> T Memory::ioRead9(uint32_t address)
             case 0x4100011:
             case 0x4100012:
             case 0x4100013:
-#ifdef NOODS_PS2
-                // The common aligned word needs no subregister assembly. Keep
-                // the normal path for narrow/mixed reads and MMIO profiling.
-                if (sizeof(T) == 4 && i == 0) return core->cartridgeNds.readRomDataIn(0);
-#endif
                 base -= 0x4100010; size = 4; data = core->cartridgeNds.readRomDataIn(0); break; // ROMDATAIN (ARM9)
 
             default:
@@ -1221,6 +1284,10 @@ template <typename T> T Memory::ioRead9(uint32_t address)
 
 template <typename T> T Memory::ioRead7(uint32_t address)
 {
+#ifdef NOODS_PS2
+    T hot;
+    if (readDsHotRegister(core, 1, address, hot)) return hot;
+#endif
     // SOUNDxCNT is often polled bytewise. Bypass the large MMIO switch
     // only for reads wholly contained in a single register. Keep catchUp().
     if (address >= 0x04000400u && address < 0x04000500u &&
@@ -1329,11 +1396,6 @@ template <typename T> T Memory::ioRead7(uint32_t address)
             case 0x40001A5:
             case 0x40001A6:
             case 0x40001A7:
-#ifdef NOODS_PS2
-                // The common aligned word needs no subregister assembly. Keep
-                // the normal path for narrow/mixed reads and MMIO profiling.
-                if (sizeof(T) == 4 && i == 0) return core->cartridgeNds.readRomCtrl(1);
-#endif
                 base -= 0x40001A4; size = 4; data = core->cartridgeNds.readRomCtrl(1); break; // ROMCTRL (ARM7)
             case 0x40001C0:
             case 0x40001C1: base -= 0x40001C0; size = 2; data = core->spi.readSpiCnt();               break; // SPICNT
@@ -1437,11 +1499,6 @@ template <typename T> T Memory::ioRead7(uint32_t address)
             case 0x4100011:
             case 0x4100012:
             case 0x4100013:
-#ifdef NOODS_PS2
-                // The common aligned word needs no subregister assembly. Keep
-                // the normal path for narrow/mixed reads and MMIO profiling.
-                if (sizeof(T) == 4 && i == 0) return core->cartridgeNds.readRomDataIn(1);
-#endif
                 base -= 0x4100010; size = 4; data = core->cartridgeNds.readRomDataIn(1); break; // ROMDATAIN (ARM7)
             case 0x4800006:
             case 0x4800007: base -= 0x4800006; size = 2; data = core->wifi.readWModeWep();            break; // W_MODE_WEP

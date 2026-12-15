@@ -89,6 +89,11 @@ class Cartridge
 
         virtual void loadRom(std::string path);
         void writeSave();
+        bool hasDirtySave() const { return saveDirty; }
+        // Optional explicit writable file path (set before loadRom).
+        void setSavePath(const std::string &path) { saveName = path; }
+        const std::string &getSavePath() const { return saveName; }
+        unsigned getRomBufferBytes() const { return romCapacity; }
 
         void trimRom();
         void resizeSave(int newSize, bool dirty = true);
@@ -122,6 +127,7 @@ class Cartridge
         int romSize = 0, saveSize = 0;
         long romFilePosition = -1;
         int romCapacity = 0;
+        uint32_t romSectionBytes = 0;
         bool saveDirty = false;
 
         bool isRomFileBacked() const
@@ -173,7 +179,7 @@ class Cartridge
 #endif
 
         void configureRomCache(uint32_t bytes);
-        void loadRomSection(uint32_t offset, uint32_t size, bool useCache = true,
+        bool loadRomSection(uint32_t offset, uint32_t size, bool useCache = true,
             RomIoCaller caller = ROM_IO_CACHE_MISS);
         int seekRomFile(long offset, int origin);
         size_t readRomFile(void *buffer, size_t size, RomIoCaller caller,

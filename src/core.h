@@ -126,7 +126,7 @@ struct CoreRunProfile
 class Core
 {
     public:
-        Core(std::string ndsPath = "", std::string gbaPath = "");
+        Core(std::string ndsPath = "", std::string gbaPath = "", std::string ndsSavePath = "");
 
         void runFrame() { (this->*runFunc)(); }
 

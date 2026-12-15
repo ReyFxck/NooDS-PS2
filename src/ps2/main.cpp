@@ -27,6 +27,7 @@
 #include "../cpu_backend.h"
 #include "dynarec_r5900.h"
 #include "ps2_file.h"
+#include "storage_path.h"
 #ifdef NOODS_VU1
 #include "vu1_g3d.h"
 #endif
@@ -207,17 +208,6 @@ bool hasNdsExtension(const char *name)
     return std::tolower(static_cast<unsigned char>(name[length - 3])) == 'n' &&
         std::tolower(static_cast<unsigned char>(name[length - 2])) == 'd' &&
         std::tolower(static_cast<unsigned char>(name[length - 1])) == 's';
-}
-
-std::string normalizeRomArgument(const char *argument)
-{
-    if (!argument || !argument[0])
-        return HOST_ROM;
-
-    std::string path(argument);
-    if (path.find(':') == std::string::npos)
-        return makeHostFilePath(argument);
-    return path;
 }
 
 std::string findHostFile(const char *preferredLeaf, bool allowAnyNds)
@@ -1403,21 +1393,31 @@ int main(int argc, char **argv)
     if (argc > 0 && argv[0] && argv[0][0])
         PS2_LOG("[PS2][HOSTFS] ELF argv[0]: %s\n", argv[0]);
 
+    const std::string bootDirectory = Ps2StoragePath::bootDirectory(launchPath);
+    auto findBootFile = [&](const char *leaf, bool allowAnyNds)
+    {
+        if (!bootDirectory.empty())
+        {
+            std::string candidate = bootDirectory + leaf;
+            if (pathReadable(candidate.c_str())) return candidate;
+        }
+        return findHostFile(leaf, allowAnyNds);
+    };
     std::string requestedRom;
     if (argc > 1 && argv[1] && argv[1][0])
     {
-        requestedRom = normalizeRomArgument(argv[1]);
+        requestedRom = Ps2StoragePath::resolveArgument(argv[1], bootDirectory);
         PS2_LOG("[PS2][HOSTFS] ROM argument: %s -> %s\n",
             argv[1], requestedRom.c_str());
     }
     else
     {
-        requestedRom = findHostRomPath();
+        requestedRom = bootDirectory.empty() ? findHostRomPath() : findBootFile("game.nds", true);
     }
 
-    std::string resolvedBios9 = findHostFile("bios9.bin", false);
-    std::string resolvedBios7 = findHostFile("bios7.bin", false);
-    std::string resolvedFirmware = findHostFile("firmware.bin", false);
+    std::string resolvedBios9 = findBootFile("bios9.bin", false);
+    std::string resolvedBios7 = findBootFile("bios7.bin", false);
+    std::string resolvedFirmware = findBootFile("firmware.bin", false);
 
     std::string romPath = chooseReadablePath("NDS ROM", requestedRom.c_str(), DISC_ROM);
     std::string bios9Path = chooseReadablePath("ARM9 BIOS", resolvedBios9.c_str(), DISC_BIOS9);
@@ -1476,6 +1476,21 @@ int main(int argc, char **argv)
     Settings::setBios7Path(bios7Path);
     Settings::setFirmwarePath(firmwarePath);
 
+    // Optional second argument: explicit writable .sav path. Useful when
+    // the ROM resides on a read-only disc or on a different mounted device.
+    std::string savePath;
+    if (argc > 2 && argv[2] && argv[2][0])
+    {
+        savePath = Ps2StoragePath::resolveArgument(argv[2], bootDirectory);
+        if (savePath.size() < 4 ||
+            !equalsIgnoreCase(savePath.c_str() + savePath.size() - 4, ".sav") ||
+            savePath == romPath)
+        {
+            PS2_LOG("[PS2][ERROR] Second argument must name a writable .sav file.\n");
+            return 2;
+        }
+    }
+
     PS2_LOG("[PS2] Constructing NooDS core (no frame execution yet)...\n");
     fflush(stdout);
 
@@ -1484,7 +1499,11 @@ int main(int argc, char **argv)
 #ifdef NOODS_PROFILE
         clock_t coreConstructStart = clock();
 #endif
-        Core *core = new Core(romPath, "");
+        Core *core = new Core(romPath, "", savePath);
+        PS2_LOG("[PS2] Save path: %s; ROM buffer=%u bytes, cache=%u bytes\n",
+            core->cartridgeNds.getSavePath().c_str(),
+            core->cartridgeNds.getRomBufferBytes(),
+            core->cartridgeNds.getRomCacheBytes());
         core->gpu.enableFrameOutput16();
 #ifdef NOODS_PROFILE
         clock_t coreConstructTicks = clock() - coreConstructStart;
@@ -3175,8 +3194,21 @@ int main(int argc, char **argv)
             profPresentTicks += clock() - profTick;
 #endif
 
+            // No file I/O on clean frames. A dirty save is flushed at most
+            // once every 120 frames, outside the emulated CPU/event window.
+            if (frameNo % 120 == 0 && core->cartridgeNds.hasDirtySave())
+            {
+                core->cartridgeNds.writeSave();
+                if (core->cartridgeNds.hasDirtySave())
+                    PS2_LOG("[PS2][SAVE] write failed; data remains dirty for retry: %s\n",
+                        core->cartridgeNds.getSavePath().c_str());
+                else
+                    PS2_LOG("[PS2][SAVE] saved %d bytes\n", core->cartridgeNds.getSaveSize());
+            }
             frameNo++;
         }
+        // The display loop can end before the next periodic save.
+        core->cartridgeNds.writeSave();
     }
     catch (const std::bad_alloc &)
     {

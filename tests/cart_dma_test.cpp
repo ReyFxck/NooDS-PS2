@@ -235,6 +235,136 @@ int main()
             assert(core->memory.read<uint32_t>(cpu, 0x02004000 + i * 4) == 0x12345678u + i);
     }
 
+    // RAM -> mapped VRAM, ARM7 WRAM, constant source and mirrored
+    // palette/OAM. Compare with scalar writes at page/mirror boundaries.
+    {
+        auto &mem = core->memory;
+        mem.write<uint8_t>(0,0x04000240,0x81); // bank A to main BG VRAM
+        for (unsigned width : {2u,4u})
+        for (bool fixed : {false,true})
+        {
+            const uint32_t src = 0x02004FF0;
+            for (unsigned i=0;i<40;i++)
+                mem.write<uint32_t>(0,src+i*4,0xA1B20000u+i*0x1234u);
+            for (const uint32_t dst : {0x06001FF0u,0x02007FF0u,0x03801FF0u,
+                    0x050007F0u,0x070007F0u})
+            {
+                const bool cpu = dst == 0x03801FF0u;
+                unsigned done = 0;
+                while (done < 24)
+                {
+                    unsigned count = mem.copyDirectDma(cpu,src+(fixed?0:done*width),
+                        dst+done*width,24-done,width,fixed);
+#ifndef NOODS_PS2
+                    // Small mirrored regions use scalar fallback on portable builds.
+                    if ((dst>>24)==5 || (dst>>24)==7) assert(count==0);
+#endif
+#ifdef NOODS_PS2
+                    assert(count > 0);
+#else
+                    if ((dst>>24)!=5 && (dst>>24)!=7) assert(count>0);
+#endif
+                    if (!count)
+                    {
+                        const uint32_t at = src+(fixed?0:done*width);
+                        if (width==4) mem.write<uint32_t>(cpu,dst+done*width,mem.read<uint32_t>(cpu,at));
+                        else mem.write<uint16_t>(cpu,dst+done*width,mem.read<uint16_t>(cpu,at));
+                        count=1;
+                    }
+                    done+=count;
+                }
+                for (unsigned i=0;i<24;i++)
+                {
+                    const uint32_t at = src+(fixed?0:i*width);
+                    if (width==4) assert(mem.read<uint32_t>(cpu,dst+i*width)==mem.read<uint32_t>(cpu,at));
+                    else assert(mem.read<uint16_t>(cpu,dst+i*width)==mem.read<uint16_t>(cpu,at));
+                }
+            }
+        }
+        assert(!mem.copyDirectDma(0,0x02000000,0x04000000,8,4,false));
+        assert(!mem.copyDirectDma(0,0x02000000,0x02400000,8,4,true));
+        // Overlapping banks must broadcast writes, never use a single pointer.
+        mem.write<uint8_t>(0,0x04000241,0x81);
+        assert(!mem.copyDirectDma(0,0x02000000,0x06000000,8,4,false));
+        mem.write<uint8_t>(0,0x04000241,0);
+        // Scheduled fixed-source DMA with an IRQ, not just the memory helper.
+        for (bool cpu : {false,true})
+        {
+            const uint32_t dst = cpu ? 0x03801FF0u : 0x06001FF0u;
+            mem.write<uint32_t>(cpu,0x02000000,0xABCDFEDCu);
+            core->dma[cpu].writeDmaSad(0,~0u,0x02000000);
+            core->dma[cpu].writeDmaDad(0,~0u,dst);
+            core->dma[cpu].writeDmaCnt(0,~0u,0xC5000018u);
+            core->runFrame();
+            for (unsigned i=0;i<24;++i) assert(mem.read<uint32_t>(cpu,dst+i*4)==0xABCDFEDCu);
+            assert(core->interpreter[cpu].readIrf() & (1u<<8));
+        }
+        // Cached null/live VRAM mapping and shared WRAM remapping.
+        mem.write<uint8_t>(0,0x04000240,0);
+        assert(mem.getDirectReadPageCached(0,0x06000000)==nullptr);
+        mem.write<uint8_t>(0,0x04000240,0x81);
+        assert(mem.getDirectReadPageCached(0,0x06000000)!=nullptr);
+        mem.write<uint8_t>(0,0x04000247,0);
+        mem.write<uint32_t>(0,0x03000000,0x11223344);
+        assert(mem.getDirectReadPageCached(0,0x03000000));
+        mem.write<uint8_t>(0,0x04000247,3);
+        assert(mem.getDirectReadPageCached(0,0x03000000)==nullptr);
+        assert(mem.read<uint32_t>(1,0x03000000)==0x11223344);
+        mem.write<uint8_t>(0,0x04000247,0);
+        assert(mem.fetch<uint32_t>(0,0x03000000)==0x11223344);
+    }
+
+    // Narrow FIFO reads consume exactly one word and update status/IRQ.
+    for (bool cpu : {false,true})
+    {
+        auto &mem = core->memory;
+        core->ipc.writeIpcFifoCnt(cpu,0xffff,0x8000);
+        core->ipc.writeIpcFifoCnt(!cpu,0xffff,0x8004);
+        core->interpreter[!cpu].writeIrf(~0u,~0u);
+        core->ipc.writeIpcFifoSend(!cpu,~0u,0x11223344);
+        core->ipc.writeIpcFifoSend(!cpu,~0u,0xAABBCCDD);
+        core->ipc.writeIpcFifoSend(!cpu,~0u,0x12345678);
+        assert(mem.read<uint8_t>(cpu,0x04100001)==0x33);
+        assert(mem.read<uint16_t>(cpu,0x04100002)==0xAABB);
+        assert(!(core->ipc.readIpcFifoCnt(cpu)&0x100));
+        assert(mem.read<uint32_t>(cpu,0x04100000)==0x12345678);
+        assert(core->ipc.readIpcFifoCnt(cpu)&0x100);
+        assert(core->interpreter[!cpu].readIrf() & (1u<<17));
+        assert(mem.read<uint32_t>(cpu,0x04000184)==core->ipc.readIpcFifoCnt(cpu));
+        assert(mem.read<uint32_t>(cpu,0x04000214)==core->interpreter[cpu].readIrf());
+        assert(mem.read<uint32_t>(cpu,0x04000130)==core->input.readKeyInput());
+    }
+
+#ifdef NOODS_PS2
+    // Synthetic large ARM9/ARM7 binaries start at non-page-aligned file
+    // and guest offsets. Boot must reproduce every byte with a <=20KiB
+    // transfer buffer rather than retaining the full executable.
+    {
+        auto bootCore = makeCore();
+        std::string path = fixture(0x200000);
+        const uint32_t off9=0x8010, dest9=0x02003100, size9=0x160004;
+        const uint32_t off7=0x180004, dest7=0x03800C10, size7=0x7000;
+        std::vector<uint8_t> image(0x200000,0);
+        auto word = [&](unsigned offset,uint32_t v) {
+            for(unsigned i=0;i<4;i++) image[offset+i]=v>>(8*i);
+        };
+        word(0x20,off9); word(0x24,dest9); word(0x28,dest9); word(0x2c,size9);
+        word(0x30,off7); word(0x34,dest7); word(0x38,dest7); word(0x3c,size7);
+        for (unsigned i=0;i<size9;i++) image[off9+i]=(i*17+(i>>12))&255;
+        for (unsigned i=0;i<size7;i++) image[off7+i]=(i*23+(i>>8))&255;
+        FILE *f=fopen(path.c_str(),"wb"); assert(f);
+        assert(fwrite(image.data(),1,image.size(),f)==image.size()); assert(fclose(f)==0);
+        bootCore->cartridgeNds.loadRom(path);
+        bootCore->cartridgeNds.directBoot();
+        assert(bootCore->cartridgeNds.getRomBufferBytes()<=0x5000);
+        for(unsigned i=0;i<size9;i+=4)
+            assert(bootCore->memory.read<uint32_t>(0,dest9+i)==static_cast<uint32_t>(U8TO32(image,off9+i)));
+        for(unsigned i=0;i<size7;i+=4)
+            assert(bootCore->memory.read<uint32_t>(1,dest7+i)==static_cast<uint32_t>(U8TO32(image,off7+i)));
+        unlink(path.c_str());
+    }
+#endif
+
     // Oracle uses readable register state, independent of the cached masks.
     uint32_t rng = 0x12345678;
     for (int cpu = 0; cpu < 2; cpu++)
@@ -319,4 +449,11 @@ int main()
     assert(!(core->dma[0].readDmaCnt(0) & (1u << 31)));
     assert(scheduled(*core, 0, 3, 1) == 0);
     assert(scheduled(*core, 0, 4, 1) == 0);
+    // GBA OAM is 1 KiB, not one full directly-mapped 4 KiB page.
+    core = makeCore();
+    core->enterGbaMode();
+    core->memory.write<uint32_t>(1,0x07000400,0xCAFED00Du);
+    assert(core->memory.read<uint32_t>(1,0x07000000)==0xCAFED00Du);
+    assert(core->memory.read<uint32_t>(1,0x07000C00)==0xCAFED00Du);
+
 }

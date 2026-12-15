@@ -50,22 +50,26 @@ void Dma::transfer(int channel)
                 srcAddrs[channel] -= 4;
         }
     }
-    else if (!core->isGbaMode() && mode != 7 && srcAddrCnt == 0 &&
+    else if (!core->isGbaMode() && mode != 7 &&
+        (srcAddrCnt == 0 || srcAddrCnt >= 2) &&
         (dstAddrCnt == 0 || dstAddrCnt == 3) &&
-        (srcAddrs[channel] >> 24) == 2 && (dstAddrs[channel] >> 24) == 2 &&
-        static_cast<uint64_t>(srcAddrs[channel]) + static_cast<uint64_t>(wordCounts[channel]) *
-            ((dmaCnt[channel] & BIT(26)) ? 4 : 2) <= 0x03000000u &&
-        static_cast<uint64_t>(dstAddrs[channel]) + static_cast<uint64_t>(wordCounts[channel]) *
-            ((dmaCnt[channel] & BIT(26)) ? 4 : 2) <= 0x03000000u)
+        Memory::isDirectDmaRegion(cpu, srcAddrs[channel]) &&
+        Memory::isDirectDmaRegion(cpu, dstAddrs[channel]) &&
+        (srcAddrCnt >= 2 ||
+            uint64_t(srcAddrs[channel] & 0xFFFFFFu) + uint64_t(wordCounts[channel]) *
+                ((dmaCnt[channel] & BIT(26)) ? 4 : 2) <= 0x1000000u) &&
+        uint64_t(dstAddrs[channel] & 0xFFFFFFu) + uint64_t(wordCounts[channel]) *
+            ((dmaCnt[channel] & BIT(26)) ? 4 : 2) <= 0x1000000u)
     {
-        // Restrict bulk copies to ordinary incrementing main RAM. No
-        // change to scheduling, repeat/reload, interrupt or FIFO behavior.
+        // Only ordinary memory can enter this path. Keep the same DMA event,
+        // word count, source/destination reload and end-of-transfer IRQ.
         const unsigned width = (dmaCnt[channel] & BIT(26)) ? 4 : 2;
+        const bool fixedSource = srcAddrCnt >= 2; // includes existing mode-3 behavior
         unsigned remaining = wordCounts[channel];
         while (remaining)
         {
-            unsigned copied = core->memory.copyMainRamDma(cpu,
-                srcAddrs[channel], dstAddrs[channel], remaining, width);
+            unsigned copied = core->memory.copyDirectDma(cpu,
+                srcAddrs[channel], dstAddrs[channel], remaining, width, fixedSource);
             if (!copied)
             {
                 if (width == 4)
@@ -76,7 +80,7 @@ void Dma::transfer(int channel)
                         core->memory.read<uint16_t>(cpu, srcAddrs[channel]));
                 copied = 1;
             }
-            srcAddrs[channel] += copied * width;
+            if (!fixedSource) srcAddrs[channel] += copied * width;
             dstAddrs[channel] += copied * width;
             remaining -= copied;
         }

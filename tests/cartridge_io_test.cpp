@@ -10,8 +10,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <vector>
+#include <string>
+#include <unistd.h>
+#include <cstdlib>
 
 #include "cartridge.h"
+#include "ps2/storage_path.h"
 
 class TestCartridge: public Cartridge
 {
@@ -19,12 +23,22 @@ class TestCartridge: public Cartridge
         TestCartridge(): Cartridge(nullptr) {}
 
         void configure(uint32_t bytes) { configureRomCache(bytes); }
-        void read(uint32_t offset, uint32_t size) { loadRomSection(offset, size); }
+        bool read(uint32_t offset, uint32_t size) { return loadRomSection(offset, size); }
         const uint8_t *data() const { return rom; }
+        uint8_t *saveData() { return save; }
 };
 
 int main()
 {
+    using namespace Ps2StoragePath;
+    assert(bootDirectory("host:content://document/test.elf").empty());
+    assert(bootDirectory("cdrom0:\\NOODS.ELF;1").empty());
+    assert(bootDirectory("mass:/Apps/NooDS.elf")=="mass:/Apps/");
+    assert(bootDirectory("pfs0:/emu/noods.elf")=="pfs0:/emu/");
+    assert(bootDirectory("mc0:noods.elf")=="mc0:");
+    assert(resolveArgument("game.nds","mass:/Apps/")=="mass:/Apps/game.nds");
+    assert(resolveArgument("mass:/saves/game.sav","pfs0:/emu/")=="mass:/saves/game.sav");
+    assert(resolveArgument("game.nds","")=="host:game.nds");
     static const char *path = "cartridge_io_test.nds";
     static const uint32_t pageSize = 0x4000;
 
@@ -154,6 +168,78 @@ int main()
         cartridge.read(size-32,sizeof(marker));
         assert(std::memcmp(cartridge.data(),marker,sizeof(marker))==0);
         assert(cartridge.getRomCacheMisses()==misses);
+    }
+
+    // End-of-ROM reads pad with FF without wrapping unsigned offsets.
+    {
+        TestCartridge cartridge;
+        cartridge.loadRom(path);
+        cartridge.configure(pageSize);
+        const uint32_t length=cartridge.getRomSize();
+        assert(!cartridge.read(length-4,32));
+        for(unsigned i=4;i<32;i++) assert(cartridge.data()[i]==0xff);
+        assert(!cartridge.read(0xFFFFFFF8u,32));
+        for(unsigned i=0;i<32;i++) assert(cartridge.data()[i]==0xff);
+    }
+    // A truncated backend read is not cached as a valid ROM page.
+    {
+        TestCartridge cartridge;
+        cartridge.loadRom(path);
+        cartridge.configure(pageSize);
+        const unsigned length=cartridge.getRomSize();
+        assert(truncate(path,length-pageSize)==0);
+        assert(!cartridge.read(length-32,32));
+        const auto misses=cartridge.getRomCacheMisses();
+        assert(!cartridge.read(length-32,32));
+        assert(cartridge.getRomCacheMisses()==misses+1);
+    }
+    // Explicit .sav path on another directory and retry after a buffered
+    // write failure (fwrite may succeed, but fflush/fclose fails).
+    {
+        char directory[]="/tmp/noods-save.XXXXXX";
+        assert(mkdtemp(directory));
+        const std::string file=std::string(directory)+"/custom.sav";
+        assert(symlink("/dev/full",file.c_str())==0);
+        {
+            TestCartridge cartridge;
+            // Load before installing a failing output; /dev/full is not a
+            // real input save and must not be interpreted as one.
+            assert(unlink(file.c_str())==0);
+            cartridge.setSavePath(file);
+            cartridge.loadRom(path);
+            assert(cartridge.getSavePath()==file);
+            cartridge.resizeSave(512);
+            for(unsigned i=0;i<512;i++) cartridge.saveData()[i]=i^0x5A;
+            assert(symlink("/dev/full",file.c_str())==0);
+            cartridge.writeSave();
+            assert(cartridge.hasDirtySave());
+            assert(unlink(file.c_str())==0);
+            cartridge.writeSave();
+            assert(!cartridge.hasDirtySave());
+        }
+        {
+            TestCartridge cartridge;
+            cartridge.setSavePath(file);
+            cartridge.loadRom(path);
+            assert(cartridge.getSaveSize()==512);
+            for(unsigned i=0;i<512;i++) assert(cartridge.saveData()[i]==static_cast<uint8_t>(i^0x5A));
+        }
+#ifdef NOODS_PS2
+        assert(truncate(file.c_str(),0x800001)==0);
+        bool rejected=false;
+        try
+        {
+            TestCartridge cartridge;
+            cartridge.setSavePath(file);
+            cartridge.loadRom(path);
+        }
+        catch(int code) { rejected=code==2; }
+        assert(rejected);
+        FILE *f=fopen(file.c_str(),"rb"); assert(f);
+        assert(fseek(f,0,SEEK_END)==0 && ftell(f)==0x800001); fclose(f);
+#endif
+        unlink(file.c_str());
+        rmdir(directory);
     }
 
     std::remove(path);
