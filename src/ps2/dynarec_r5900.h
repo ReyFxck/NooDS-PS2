@@ -98,6 +98,9 @@ struct R5900DynarecProfile
     uint64_t activeNativeTraces = 0;
     uint64_t activeNativePrefixes = 0;
     uint64_t activeNativeVariants = 0;
+    uint64_t activeNativeColdDefers = 0;
+    uint64_t activeNativeQuotaDefers = 0;
+    uint64_t activeNativeCacheDefers = 0;
     uint64_t activeFlaggedNativeExecutions = 0;
     uint64_t activeSelectiveRetired = 0;
     uint64_t activeMetadataCompactions = 0;
@@ -161,6 +164,7 @@ struct R5900NativeVariant
     uint16_t inputs = 0, writes = 0;
     uint8_t count = 0;
     uint8_t maxCycles = 0;
+    uint8_t requests = 0; // saturating, per variant identity
     bool rejected = false;
     bool usesFlags = false;
     bool usesSpsr = false;

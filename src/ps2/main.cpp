@@ -2898,7 +2898,7 @@ int main(int argc, char **argv)
                             "%s cacheBytes=%lu/%lu blocks=%lu resets=%llu mapReset=%llu vramRefresh=%llu "
                             "vramInvalid=%llu entryInvalid=%llu codeWriteInv=%llu collisions=%llu promotions=%llu\n"
                             "%s writeChecks=%llu writeProbes=%llu writeHits=%llu committedWrites=%llu selfReuse=%llu codeStops=%llu copyPrefixes=%llu\n"
-                            "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu flaggedNative=%llu selectiveRetired=%llu\n"
+                            "%s nativeTraces=%llu nativePrefixes=%llu nativeVariants=%llu nativeColdDefers=%llu nativeQuotaDefers=%llu nativeCacheDefers=%llu flaggedNative=%llu selectiveRetired=%llu\n"
                             "%s counterLoops=%llu counterGuest=%llu pollLoops=%llu pollGuest=%llu romPolls=%llu romPollGuest=%llu directPolls=%llu directPollGuest=%llu romCopyBlocks=%llu romCopyWords=%llu romCopyCandidates=%llu romCopyMemReject=%llu romCopyBodyBlocks=%llu cacheWalks=%llu cacheWalkGuest=%llu pollResumes=%llu cacheWalkResumes=%llu callWaitBlocks=%llu callWaitGuest=%llu\n"
                             "%s compileMs=%.2f timeDefers=%llu metadataCompactions=%llu metadataReclaimed=%llu coldEvictions=%llu metadataResets=%llu codeCapacityResets=%llu\n",
                             name,
@@ -2937,6 +2937,9 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeNativeTraces,
                             (unsigned long long)j.activeNativePrefixes,
                             (unsigned long long)j.activeNativeVariants,
+                            (unsigned long long)j.activeNativeColdDefers,
+                            (unsigned long long)j.activeNativeQuotaDefers,
+                            (unsigned long long)j.activeNativeCacheDefers,
                             (unsigned long long)j.activeFlaggedNativeExecutions,
                             (unsigned long long)j.activeSelectiveRetired, name,
                             (unsigned long long)j.activeCounterLoops,(unsigned long long)j.activeCounterGuest,

@@ -11862,13 +11862,34 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
     }
     uint32_t *successor = next ? next->hostCode : nullptr;
     const unsigned compiledCount = budgeted ? firstCount : count;
-    if (variant->rejected && variant->count == compiledCount && variant->successor == successor)
-        return 0;
-    if (!variant->code || variant->count != compiledCount || variant->successor != successor)
+    // Keep the warm-up and rejection state attached to the exact source
+    // and successor identity. Cache recycling/invalidation clears it along
+    // with the owning block; no stale executable pointer is ever reused.
+    if (variant->count != compiledCount || variant->successor != successor)
     {
-        if (!compileThrottle.acquire())
+        *variant=R5900NativeVariant();
+        variant->count=compiledCount;
+        variant->successor=successor;
+    }
+    if (variant->rejected) return 0;
+    if (!variant->code)
+    {
+        if (!NativeAluTrace::warmVariant(variant->requests,budgeted))
         {
-            DYNAREC_PROFILE(if (compileThrottle.timeLimited()) profile.activeCompileTimeDefers++);
+            DYNAREC_PROFILE(profile.activeNativeColdDefers++);
+            return 0;
+        }
+        const unsigned reserve = budgeted ? NativeAluTrace::reservePrefixWords(compiledCount) :
+            NativeAluTrace::reserveWords(compiledCount);
+        if (!NativeAluTrace::variantFitsCache(cache.usedBytes(),cache.capacity(),reserve))
+        {
+            DYNAREC_PROFILE(profile.activeNativeCacheDefers++);
+            return 0;
+        }
+        if (!compileThrottle.acquireOptional())
+        {
+            DYNAREC_PROFILE(profile.activeNativeQuotaDefers++;
+                if (compileThrottle.timeLimited()) profile.activeCompileTimeDefers++);
             return 0;
         }
         CompileWorkScope work(compileThrottle, profile);
@@ -11898,8 +11919,6 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
             variant->successor=successor; variant->count=compiledCount; variant->rejected=true;
             return 0;
         }
-        const unsigned reserve = budgeted ? NativeAluTrace::reservePrefixWords(compiledCount) :
-            NativeAluTrace::reserveWords(compiledCount);
         uint32_t *code = cache.reserveWords(reserve);
         if (!code) return 0;
         unsigned words = NativeAluTrace::emit(plan,block->guestPc,stride,code,budgeted);

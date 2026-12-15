@@ -13,6 +13,9 @@ public:
     {
         ++frame;
         remaining = limit;
+        // Optional trace/prefix compilation must never consume more than
+        // a quarter of the primary block admission quota.
+        optionalRemaining = limit / 4u;
         budget = tickBudget;
         spent = 0;
     }
@@ -26,6 +29,16 @@ public:
     {
         if (!remaining || timeLimited()) return false;
         --remaining;
+        return true;
+    }
+    bool acquireOptional()
+    {
+        // Also preserve half the time allowance for the ordinary block path.
+        // An atomic validation may run past that point; the next offer defers.
+        if (!optionalRemaining || (budget && spent >= budget / 2u + budget % 2u))
+            return false;
+        if (!acquire()) return false;
+        --optionalRemaining;
         return true;
     }
     // A single validation is atomic; defer subsequent offers rather than
@@ -56,7 +69,7 @@ private:
     };
     Slot failed[1024] = {};
     uint32_t frame = 0;
-    unsigned remaining = 0;
+    unsigned remaining = 0, optionalRemaining = 0;
     uint64_t budget = 0;
     uint64_t spent = 0;
 };

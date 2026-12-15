@@ -447,6 +447,52 @@ int main()
 
     // Model the pathological boot: thousands of failed compiler offers per
     // frame and repeated cache resets. The quota never exceeds 16 attempts.
+    // Cold optional variants cannot starve primary blocks during loads;
+    // hot variants keep admission across deferral without unbounded counts.
+    {
+        for (bool budgeted : {false,true})
+        {
+            uint8_t requests=0;
+            const unsigned threshold=budgeted?2:4;
+            for (unsigned i=1;i<threshold;++i)
+                assert(!NativeAluTrace::warmVariant(requests,budgeted));
+            for (unsigned i=0;i<1024;++i)
+                assert(NativeAluTrace::warmVariant(requests,budgeted));
+            assert(requests==threshold);
+        }
+        for (unsigned capacity : {0u,1u,786432u,2097152u})
+        {
+            const unsigned highWater=capacity-capacity/8;
+            assert(NativeAluTrace::variantFitsCache(highWater,capacity,0));
+            assert(!NativeAluTrace::variantFitsCache(highWater,capacity,1));
+            assert(!NativeAluTrace::variantFitsCache(highWater+1,capacity,0));
+            if (highWater>=4)
+                assert(NativeAluTrace::variantFitsCache(highWater-4,capacity,1));
+        }
+        JitCompileThrottle priority;
+        for (unsigned limit : {0u,1u,3u,4u,16u,32u})
+        {
+            priority.beginFrame(limit);
+            unsigned opt=0,normal=0;
+            while(priority.acquireOptional()) ++opt;
+            while(priority.acquire()) ++normal;
+            assert(opt==limit/4 && normal==limit-opt);
+            priority.beginFrame(limit,101);
+            priority.chargeTicks(51);
+            assert(!priority.acquireOptional());
+            assert(priority.acquire()==(limit!=0)); // ordinary work still fits
+            priority.chargeTicks(50);
+            assert(!priority.acquire() && !priority.acquireOptional());
+        }
+        priority.beginFrame(16,UINT64_MAX);
+        priority.chargeTicks(UINT64_MAX/2+1);
+        assert(!priority.acquireOptional() && priority.acquire());
+        priority.beginFrame(16);
+        for (unsigned i=0;i<3;++i) assert(priority.acquire());
+        for (unsigned i=0;i<4;++i) assert(priority.acquireOptional());
+        for (unsigned i=0;i<9;++i) assert(priority.acquire());
+        assert(!priority.acquire() && !priority.acquireOptional());
+    }
     JitCompileThrottle throttle;
     constexpr uint32_t failedPc = 0x03803150u;
     throttle.beginFrame(16);

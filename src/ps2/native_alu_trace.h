@@ -1,5 +1,6 @@
 #ifndef NOODS_NATIVE_ALU_TRACE_H
 #define NOODS_NATIVE_ALU_TRACE_H
+#include <cstddef>
 #include "arm_alu.h"
 #include "arm_system_ops.h"
 #include "r5900_emitter.h"
@@ -17,6 +18,22 @@ constexpr unsigned MAX_WORDS = reserveWords(MAX_OPS);
 // fifteen register stores, a few state stores and a four-word guard.
 constexpr unsigned reservePrefixWords(unsigned count) { return count * (WORDS_PER_OP + 32) + 48; }
 constexpr unsigned MAX_PREFIX_WORDS = reservePrefixWords(MAX_OPS);
+// Do not compile a speculative leaf on its first encounter. The counter
+// belongs to the exact immutable variant identity and saturates, so a
+// hot site deferred by the quota is immediately eligible next frame.
+inline bool warmVariant(uint8_t &requests, bool budgeted)
+{
+    const unsigned threshold = budgeted ? 2u : 4u;
+    if (requests < threshold) ++requests;
+    return requests >= threshold;
+}
+// Leave room for normal blocks rather than forcing a whole-cache recycle
+// solely to admit an optional leaf. Use the emitter's worst-case reservation.
+inline bool variantFitsCache(size_t used, size_t capacity, unsigned words)
+{
+    const size_t highWater=capacity-capacity/8u;
+    return used<=highWater && words<=(highWater-used)/sizeof(uint32_t);
+}
 enum Kind : uint8_t { ALU, PSR, SAVED_PSR, CACHE_NOP };
 struct Plan
 {
