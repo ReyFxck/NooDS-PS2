@@ -18,7 +18,7 @@ constexpr uint32_t innerOps[] = {
 struct Decoded
 {
     bool valid = false;
-    uint32_t outer = 0, inner = 0, literal = 0;
+    uint32_t outer = 0, inner = 0, literal = 0, branch = 0;
     unsigned entry = 0;
 };
 
@@ -93,6 +93,7 @@ Decoded decodeSpan(uint32_t pc, uint32_t op, uint32_t next, uint32_t lr, ReadWor
     }
     if (current!=op || following!=next) return {};
     d.literal=inner[9];
+    d.branch=branch;
     d.valid = true;
     return d;
 }
@@ -105,6 +106,30 @@ Decoded decode(uint32_t pc, uint32_t op, uint32_t next, uint32_t lr, Read read)
             if (!read(address+i*4u,out[i])) return false;
         return true;
     });
+}
+
+// These instructions were fetched and checked at entry. The loop has
+// no stores or events, so the same snapshot supplies a resumed pipeline.
+// A fall-through outside the validated span still requires live reads.
+inline bool knownPipeline(const Decoded &d, uint32_t pc, uint32_t &op0, uint32_t &op1)
+{
+    if (!d.valid || (pc & 3u)) return false;
+    const uint32_t outerOffset=pc-d.outer, innerOffset=pc-d.inner;
+    if (outerOffset<16u)
+    {
+        const unsigned i=outerOffset/4u;
+        op0=i==2?d.branch:outerOps[i];
+        op1=i==1?d.branch:outerOps[i+1];
+        return true;
+    }
+    if (innerOffset<36u)
+    {
+        const unsigned i=innerOffset/4u;
+        op0=innerOps[i];
+        op1=i==8?d.literal:innerOps[i+1];
+        return true;
+    }
+    return false;
 }
 
 template<class Read>

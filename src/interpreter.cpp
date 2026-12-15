@@ -249,7 +249,7 @@ int Interpreter::runOpcode()
     if (cpsr & BIT(5)) // THUMB mode
     {
         // Fill the pipeline, incrementing the program counter
-        pipeline[1] = core->memory.read<uint16_t>(cpu, *registers[15] += 2);
+        pipeline[1] = core->memory.fetch<uint16_t>(cpu, *registers[15] += 2);
 
         // THUMB lookup table, based on the map found at http://imrannazar.com/ARM-Opcode-Map
         // Uses bits 15-8 of an opcode to find the appropriate instruction
@@ -506,10 +506,13 @@ int Interpreter::runOpcode()
     else // ARM mode
     {
         // Fill the pipeline, incrementing the program counter
-        pipeline[1] = core->memory.read<uint32_t>(cpu, *registers[15] += 4);
+        pipeline[1] = core->memory.fetch<uint32_t>(cpu, *registers[15] += 4);
 
         // Evaluate the current opcode's condition
-        switch (condition[((opcode >> 24) & 0xF0) | (cpsr >> 28)])
+        // AL is the overwhelmingly common condition. The table is still
+        // authoritative for all conditional and reserved encodings.
+        switch ((opcode >> 28) == 14u ? 1u :
+            condition[((opcode >> 24) & 0xF0) | (cpsr >> 28)])
         {
             case 0: // False
                 return 1;
@@ -2635,14 +2638,14 @@ void Interpreter::flushPipeline()
     if (cpsr & BIT(5)) // THUMB mode
     {
         *registers[15] = (*registers[15] & ~1) + 2;
-        pipeline[0] = core->memory.read<uint16_t>(cpu, *registers[15] - 2);
-        pipeline[1] = core->memory.read<uint16_t>(cpu, *registers[15]);
+        pipeline[0] = core->memory.fetch<uint16_t>(cpu, *registers[15] - 2);
+        pipeline[1] = core->memory.fetch<uint16_t>(cpu, *registers[15]);
     }
     else // ARM mode
     {
         *registers[15] = (*registers[15] & ~3) + 4;
-        pipeline[0] = core->memory.read<uint32_t>(cpu, *registers[15] - 4);
-        pipeline[1] = core->memory.read<uint32_t>(cpu, *registers[15]);
+        pipeline[0] = core->memory.fetch<uint32_t>(cpu, *registers[15] - 4);
+        pipeline[1] = core->memory.fetch<uint32_t>(cpu, *registers[15]);
     }
 }
 

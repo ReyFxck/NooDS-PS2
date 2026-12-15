@@ -251,6 +251,51 @@ namespace
             t.writeTmCntH(0,0x80,0);
             std::puts("Timer masked source transitions and disabled cascades: OK");
         }
+        // Sequential instruction fetches must reread live bytes, and the
+        // two CPUs must retain independent mappings even on the same tag.
+        for (bool arm7 : {false,true})
+        {
+            const uint32_t edge=0x023FAFFCu;
+            auto &target=core->interpreter[arm7];
+            core->memory.write<uint32_t>(arm7,edge,0xE3A00001u);
+            core->memory.write<uint32_t>(arm7,edge+4,0xE3A01002u);
+            core->memory.write<uint32_t>(arm7,edge+8,0xE3A02003u);
+            assert(core->memory.fetch<uint32_t>(arm7,edge)==0xE3A00001u);
+            assert(core->memory.fetch<uint32_t>(arm7,edge+4)==0xE3A01002u);
+            assert(core->memory.fetch<uint16_t>(arm7,edge+5)==0x1002u);
+            core->memory.write<uint32_t>(arm7,edge+4,0xE3A01004u);
+            assert(core->memory.fetch<uint32_t>(arm7,edge+4)==0xE3A01004u);
+            const uint32_t oldFlags=CpuBackendAccess::readCpsr(target);
+            CpuBackendAccess::writeCpsr(target,0x1Fu);
+            CpuBackendAccess::branchTo(target,edge,false);
+            assert(target.runOpcode()==1);
+            // A previously prefetched instruction remains in the pipeline;
+            // only the next fetch observes the backing memory update.
+            core->memory.write<uint32_t>(arm7,edge+4,0xE3A01005u);
+            assert(target.runOpcode()==1 && CpuBackendAccess::readReg(target,1)==4u);
+            assert(target.runOpcode()==1 && CpuBackendAccess::readReg(target,2)==3u);
+            core->memory.write<uint16_t>(arm7,edge+2,0x2007u);
+            core->memory.write<uint16_t>(arm7,edge+4,0x2108u);
+            CpuBackendAccess::branchTo(target,edge+2,true);
+            assert(target.runOpcode()==1 && CpuBackendAccess::readReg(target,0)==7u);
+            assert(target.runOpcode()==1 && CpuBackendAccess::readReg(target,1)==8u);
+            CpuBackendAccess::writeCpsr(target,oldFlags);
+        }
+        // Remapping shared WRAM between CPUs must evict the instruction
+        // cache for both processors even if the virtual address is unchanged.
+        for (unsigned mode : {0u,1u,2u,3u,0u})
+        {
+            core->memory.writeWramCnt(mode);
+            for (bool arm7 : {false,true})
+            {
+                const uint32_t addr=0x03000100u;
+                if (core->memory.getDirectWritePage(arm7,addr))
+                    core->memory.write<uint32_t>(arm7,addr,0x12345670u+mode+8u*arm7);
+                assert(core->memory.fetch<uint32_t>(arm7,addr)==core->memory.read<uint32_t>(arm7,addr));
+                assert(core->memory.fetch<uint16_t>(arm7,addr+2)==core->memory.read<uint16_t>(arm7,addr+2));
+            }
+        }
+        std::puts("ARM9/ARM7 live instruction fetch, page crossing and WRAM remap: OK");
         // Video bank changes invalidate cached data pointers but not code
         // mapped outside VRAM. WRAM changes still invalidate all JIT code.
         const uint32_t staticEpoch = core->memory.getJitMapGeneration();
@@ -694,6 +739,12 @@ namespace
                 for (unsigned i=0;i<n;++i) actual+=cpu.runOpcode();
                 assert(actual==cycles && cycles<=budget);
                 assert(next==CpuBackendAccess::nextInstructionAddress(cpu));
+                uint32_t op0,op1;
+                if (Arm9CallWait::knownPipeline(d,next,op0,op1))
+                {
+                    assert(op0==CpuBackendAccess::pipelineOpcode(cpu,0));
+                    assert(op1==CpuBackendAccess::pipelineOpcode(cpu,1));
+                }
                 assert(flags==CpuBackendAccess::readCpsr(cpu));
                 for (unsigned i=0;i<15;++i) assert(r[i]==CpuBackendAccess::readReg(cpu,i));
             }
@@ -730,6 +781,9 @@ namespace
                     crossOuter+12,spanRead);
                 assert(d.valid && d.entry==entry && d.literal==literal);
                 assert(spanCalls==(entry==4?3u:2u));
+                uint32_t op0,op1;
+                assert(Arm9CallWait::knownPipeline(d,livePc,op0,op1)==(entry!=4));
+                if (entry!=4) assert(op0==ops[index] && op1==ops[index+1]);
                 assert(!Arm9CallWait::decodeSpan(livePc,ops[index],ops[index+1]^1,
                     crossOuter+12,spanRead).valid);
             }
@@ -1156,10 +1210,12 @@ namespace
             assert(!core->memory.getArm9SmallRegion(addr,4,true));
             core->memory.write<uint32_t>(0,addr,0xCAFEBABEu);
             assert(core->memory.read<uint32_t>(0,addr)==0xCAFEBABEu);
+            assert(core->memory.fetch<uint32_t>(0,addr)==0xCAFEBABEu);
             core->cp15.write(1,0,0,oldCtrl|(3u<<16));
             assert(core->memory.getArm9SmallRegion(addr,4));
             assert(!core->memory.getArm9SmallRegion(addr,4,true));
             assert(core->memory.read<uint32_t>(0,addr)==0x12345678u);
+            assert(core->memory.fetch<uint32_t>(0,addr)==0x12345678u);
             MemoryWriteJournal journal;
             core->memory.beginWriteJournal(&journal,false);
             core->memory.write<uint32_t>(0,addr,0x55667788u);
@@ -1167,8 +1223,10 @@ namespace
             core->memory.rollbackWriteJournal(journal);
             core->cp15.write(1,0,0,(oldCtrl|(1u<<16))&~(1u<<17));
             assert(core->memory.read<uint32_t>(0,addr)==0xCAFEBABEu);
+            assert(core->memory.fetch<uint32_t>(0,addr)==0xCAFEBABEu);
             core->cp15.write(1,0,0,oldCtrl&~(1u<<16));
             assert(core->memory.read<uint32_t>(0,addr)==0x12345678u);
+            assert(core->memory.fetch<uint32_t>(0,addr)==0x12345678u);
             core->cp15.write(9,1,0,oldDtcm);
             core->cp15.write(1,0,0,oldCtrl);
         }

@@ -361,7 +361,15 @@ void Gpu2D::drawScanline(int line)
     // priority is retained until a BG replaces it.
     const bool has3D = (dispCnt & (BIT(3) | BIT(8))) == (BIT(3) | BIT(8));
     const bool plainTextMode = (dispCnt & 7) == 0;
-    textTopOnly = plainTextMode && bldCnt == 0;
+    // Normal alpha needs two layers. Brightness/no-effect modes only
+    // need the strongest pixel when neither semi-transparent OBJ nor 3D
+    // can override the selected blend mode. Missing targets also make
+    // normal alpha unobservable. Keep the usual compose path for brightness.
+    const unsigned textEffectMode = (bldCnt >> 6) & 3u;
+    const bool noSpecialAlpha = !has3D && !(dispCnt & BIT(12));
+    const bool topOnlyEffects = noSpecialAlpha &&
+        (textEffectMode != 1 || !(bldCnt & 0x3Fu) || !(bldCnt & 0x3F00u));
+    textTopOnly = plainTextMode && (bldCnt == 0 || topOnlyEffects);
     textBlendFast = plainTextMode && bldCnt != 0;
 #ifdef NOODS_PS2_PORTABLE_TEST
     if (referenceTextRenderer) textTopOnly = textBlendFast = false;
@@ -480,6 +488,17 @@ void Gpu2D::drawScanline(int line)
         drawObjects(line, (dispCnt & BIT(15)) != 0);
     if ((dispCnt & 0x0000E000u) && !windowMaskReady)
         buildWindowMask(line);
+
+    // A window can disable every color effect on this line. No 3D alpha
+    // override then survives, even with semi-transparent OBJ enabled.
+    // OBJ priorities have already been prepared by the normal clear.
+    if (plainTextMode && !has3D && !(windowAnyMask & BIT(5)))
+    {
+#ifdef NOODS_PS2_PORTABLE_TEST
+        if (!referenceTextRenderer)
+#endif
+            textTopOnly = true;
+    }
 
     // Draw the background layers depending on the BG mode
     switch (dispCnt & 0x7)

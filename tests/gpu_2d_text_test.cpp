@@ -294,6 +294,43 @@ int main()
             }
         }
 
+        // Top-layer-only brightness and window-masked effects must not
+        // change the composed raw line, including competing text priorities.
+        for (unsigned n=0;n<256;++n)
+        {
+            const int line=n%192;
+            const unsigned mode=n&3u;
+            const bool objects=(n&16u)!=0;
+            const bool maskEffects=(n&32u)!=0;
+            gpu.writeDispCnt(~0u,0x10F00u | (objects?0x1000u:0u) |
+                (maskEffects?0x2000u:0u));
+            gpu.writeBldCnt(0xFFFF,(mode<<6)|((n&8u)?0x3Fu:0u)|
+                ((n&4u)?0x3F00u:0u));
+            gpu.writeBldAlpha(0xFFFF,0x0808u);
+            gpu.writeBldY(n%17u);
+            gpu.writeMasterBright(0xFFFF,0);
+            gpu.writeWinH(0,0xFFFF,0x10A8);
+            gpu.writeWinV(0,0xFFFF,0x00C0);
+            gpu.writeWinIn(0xFFFF,0x1F1Fu);
+            gpu.writeWinOut(0xFFFF,0x1F1Fu);
+            for (unsigned bg=0;bg<4;++bg)
+            {
+                gpu.writeBgCnt(bg,0xFFFF,((24u+bg)<<8)|((bg&3u)<<2)|((n+bg)&3u));
+                gpu.writeBgHOfs(bg,0xFFFF,n&7u);
+                gpu.writeBgVOfs(bg,0xFFFF,(n>>3)&7u);
+            }
+            auto *frame=gpu.getFramebuffer()+line*256;
+            uint32_t ref[256],raw[256];
+            gpu.setReferenceTextRenderer(true);
+            gpu.drawScanline(line);
+            std::copy(frame,frame+256,ref);
+            std::copy(gpu.getRawLine(),gpu.getRawLine()+256,raw);
+            gpu.setReferenceTextRenderer(false);
+            gpu.drawScanline(line);
+            assert(!std::memcmp(ref,frame,sizeof(ref)));
+            assert(!std::memcmp(raw,gpu.getRawLine(),sizeof(raw)));
+        }
+
         for (unsigned n = 0; n < 4096; n++)
         {
             int line = n % 192;

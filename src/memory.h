@@ -225,6 +225,10 @@ class Memory
         void updateMap9(uint32_t start, uint32_t end);
 
         template <typename T> T read(bool cpu, uint32_t address);
+        // Instruction fetches are sequential even when the data accesses
+        // alternate between RAM, TCM and MMIO. Cache the last live mapping
+        // independently for each CPU; never cache opcode contents.
+        template <typename T> T fetch(bool cpu, uint32_t address);
         template <typename T> void write(bool cpu, uint32_t address, T value);
         // Copy one contiguous, non-aliasing main RAM DMA span. Zero means the
         // ordinary per-transfer path must handle it (MMIO, mirrors, overlap).
@@ -371,6 +375,10 @@ class Memory
 #ifdef NOODS_PS2
         MemoryPageCache readPageCache[2];
         MemoryPageCache writePageCache[2];
+        struct FetchPage {
+            uint32_t tag = 0;
+            uint8_t *page = nullptr;
+        } fetchPage[2];
         MemoryWriteJournal *activeWriteJournal = nullptr;
 
         void invalidatePageCaches()
@@ -379,6 +387,7 @@ class Memory
             {
                 readPageCache[cpu].invalidate();
                 writePageCache[cpu].invalidate();
+                fetchPage[cpu].tag = 0;
             }
         }
 #endif
@@ -677,6 +686,41 @@ template <typename T> FORCE_INLINE T Memory::read(bool cpu, uint32_t address)
     }
 
     return readFallback<T>(cpu, address);
+}
+
+template <typename T> FORCE_INLINE T Memory::fetch(bool cpu, uint32_t address)
+{
+#ifdef NOODS_PS2
+    static_assert(sizeof(T) == 2 || sizeof(T) == 4, "instruction width");
+    const uint32_t aligned = address & ~static_cast<uint32_t>(sizeof(T)-1u);
+    FetchPage &entry = fetchPage[cpu];
+    const uint32_t tag = (aligned >> 12) + 1u;
+    const bool hit = entry.tag == tag;
+    if (!hit)
+    {
+        entry.page = getDirectReadPageCached(cpu,aligned);
+        entry.tag = tag;
+    }
+    if (entry.page)
+    {
+#ifdef NOODS_PROFILE
+        profileAccess(cpu,address,sizeof(T),false,true,hit);
+#endif
+        const uint8_t *data = entry.page + (aligned & 4095u);
+        T value = 0;
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+        std::memcpy(&value,data,sizeof(T));
+#else
+        for (unsigned i=0;i<sizeof(T);++i)
+            value |= static_cast<T>(data[i]) << (i*8);
+#endif
+        return value;
+    }
+    // MMIO, BIOS restrictions, mirrors and overlapping/unmapped VRAM
+    // retain their ordinary read semantics. Never memoize fallback data.
+#endif
+    return read<T>(cpu,address);
 }
 
 template void Memory::write(bool cpu, uint32_t address, uint8_t  value);

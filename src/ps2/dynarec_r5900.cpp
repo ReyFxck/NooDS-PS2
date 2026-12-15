@@ -12177,7 +12177,7 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             const uint32_t offset = basePc & 0xFFFu;
             if ((basePc >> 12) == (guestPc >> 12) && offset <= 0xFE8u)
             {
-                uint32_t ops[4];
+                uint32_t ops[5];
                 std::memcpy(ops, page + offset, sizeof(ops));
                 if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
@@ -12199,10 +12199,9 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
                             });
                         if (n)
                         {
-                            uint32_t nextOps[2];
-                            std::memcpy(nextOps, page + (nextPc & 0xFFFu), sizeof(nextOps));
-                            if (CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
-                                    &d.result, 1, flags, nextPc, nextOps[0], nextOps[1]))
+                            const unsigned index = (nextPc - basePc) / 4u;
+                            if (index <= 3 && CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
+                                    &d.result, 1, flags, nextPc, ops[index], ops[index+1]))
                             {
                                 if (guestInstructions) *guestInstructions = n;
                                 DYNAREC_PROFILE(profile.activeExecutions++;
@@ -12918,7 +12917,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
             const uint32_t offset = basePc & 0xFFFu;
             if ((basePc >> 12) == (guestPc >> 12) && offset <= 0xFE8u)
             {
-                uint32_t ops[4];
+                uint32_t ops[5];
                 std::memcpy(ops, page + offset, sizeof(ops));
                 if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
@@ -12940,10 +12939,9 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                             });
                         if (n)
                         {
-                            uint32_t nextOps[2];
-                            std::memcpy(nextOps, page + (nextPc & 0xFFFu), sizeof(nextOps));
-                            if (CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
-                                    &d.result, 1, flags, nextPc, nextOps[0], nextOps[1]))
+                            const unsigned index = (nextPc - basePc) / 4u;
+                            if (index <= 3 && CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
+                                    &d.result, 1, flags, nextPc, ops[index], ops[index+1]))
                             {
                                 if (guestInstructions) *guestInstructions = n;
                                 DYNAREC_PROFILE(profile.activeExecutions++;
@@ -12962,7 +12960,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     // Startup mailbox wait: exact call and leaf-function signatures,
     // with direct, aligned RAM reads only. Never skip MMIO or an event.
-    if (!thumb && cycleBudget >= 4 && (guestPc >> 24) == 2 &&
+    if (!thumb && cycleBudget >= 2 && (guestPc >> 24) == 2 &&
         Arm9CallWait::candidate(fastOp0, fastOp1))
     {
         Core *core = CpuBackendAccess::getCore(cpu);
@@ -13004,7 +13002,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                 {
                     uint32_t op0,op1;
                     const uint8_t writes[]={0,1,2,3,14};
-                    if (read(next,op0) && read(next+4u,op1) &&
+                    if ((Arm9CallWait::knownPipeline(d,next,op0,op1) ||
+                        (read(next,op0) && read(next+4u,op1))) &&
                         CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,regs,writes,5,
                             flags,next,op0,op1))
                     {
@@ -13036,7 +13035,7 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
             const uint32_t basePc = guestPc - entry * 4u;
             if ((basePc >> 12) == (guestPc >> 12) && (basePc & 0xFFFu) <= 0xFE8u)
             {
-                uint32_t ops[5];
+                uint32_t ops[6];
                 std::memcpy(ops, page + (basePc & 0xFFFu), sizeof(ops));
                 if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
@@ -13048,10 +13047,9 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                         regs[d.limit] = CpuBackendAccess::readReg(cpu, d.limit);
                         uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
                         unsigned n = Arm9CacheLoop::runFrom(d, regs, flags, basePc, entry, nextPc, cycles, cycleBudget);
-                        uint32_t nextOps[2];
-                        std::memcpy(nextOps, page + (nextPc & 0xFFFu), sizeof(nextOps));
-                        if (n && CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
-                                &d.counter, 1, flags, nextPc, nextOps[0], nextOps[1]))
+                        const unsigned index = (nextPc - basePc) / 4u;
+                        if (n && index <= 4 && CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
+                                &d.counter, 1, flags, nextPc, ops[index], ops[index+1]))
                         {
                             if (guestInstructions) *guestInstructions = n;
                             DYNAREC_PROFILE(profile.activeExecutions++;
