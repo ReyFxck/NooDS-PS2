@@ -264,6 +264,7 @@ struct Gpu2DAlpha5Cache
     uint32_t valid = 0;
     unsigned coefficientKey = ~0u;
     uint32_t lastKey=~0u, lastValue=0;
+    uint32_t colorKeyMask=0x3FFFFFFFu;
     unsigned misses=0;
     bool tableReady=false, allowTable=true;
     Gpu2DAlpha5Table table;
@@ -272,13 +273,17 @@ struct Gpu2DAlpha5Cache
         if (coefficientKey != key || persistent!=allowTable)
         {
             coefficientKey=key; valid=0; lastKey=~0u;
+            // A zero coefficient makes that source color irrelevant.
+            // Keep cache keys stable across changes in an invisible layer.
+            colorKeyMask = ((key & 0xFFu) ? 0x7FFFu : 0u) |
+                ((key & 0xFF00u) ? 0x3FFF8000u : 0u);
             misses=0; tableReady=false; allowTable=persistent;
         }
     }
     inline uint32_t blend(uint32_t top, uint32_t lower,
         const uint8_t *a, const uint8_t *b, bool &hit)
     {
-        const uint32_t key = (top & 0x7FFFu) | ((lower & 0x7FFFu) << 15);
+        const uint32_t key = ((top & 0x7FFFu) | ((lower & 0x7FFFu) << 15)) & colorKeyMask;
         if (lastKey==key)
         {
             hit=true;

@@ -1136,7 +1136,12 @@ FORCE_INLINE void Gpu2D::buildWindowMask(int line)
     const uint8_t outsideMask = static_cast<uint8_t>(winOut);
     const uint32_t *frameLine = &framebuffer[line * 256];
 
-    if (!win0Y && !win1Y && !objWindow)
+    // A uniform effective window does not need to inspect OBJ pixels
+    // or horizontal boundaries (common during fades and menu transitions).
+    if ((!win0Y && !win1Y && !objWindow) ||
+        (!referenceTextRenderer && (!win0Y || win0Mask == outsideMask) &&
+        (!win1Y || win1Mask == outsideMask) &&
+        (!objWindow || objMask == outsideMask)))
     {
         std::memset(windowMask, outsideMask, sizeof(windowMask));
         windowAllMask = windowAnyMask = outsideMask & 0x3F;

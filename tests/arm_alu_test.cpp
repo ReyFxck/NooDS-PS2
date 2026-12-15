@@ -528,6 +528,10 @@ int main()
     assert(!throttle.timeLimited() && throttle.acquire());
     throttle.chargeTicks(1);
     assert(throttle.acquire() && !throttle.acquire());
+    throttle.beginFrame(2, 100);
+    assert(throttle.acquire(2));
+    assert(!throttle.acquire(2)); // Keep a slot for validation.
+    assert(throttle.acquire() && !throttle.acquire());
     throttle.beginFrame(1, 100);
     assert(throttle.acquire());
     throttle.chargeTicks(150); // Atomic validation may cross the allowance.

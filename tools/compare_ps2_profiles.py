@@ -16,6 +16,12 @@ METRICS = (
     "fps", "windowFps", "coreMs", "romIoMs", "gpu2dAMs", "gpu2dBMs",
     "gpu3dMs", "spuMs", "schedulerMs", "getFrameMs", "gsUploadMs",
     "presentMs", "arm9JitPct", "arm7JitPct",
+    "arm9Instr", "arm7Instr", "gpu3d.polygonCalls",
+    "arm9.quota", "arm7.quota", "arm9.compileMs", "arm7.compileMs",
+    "arm9.codeCapacityResets", "arm7.codeCapacityResets",
+    "arm9.reclaims", "arm7.reclaims", "arm9.largestFree", "arm7.largestFree",
+    "hitch.coreMs", "hitch.jitMs", "hitch.arm9Quota", "hitch.arm7Quota",
+
 )
 
 
@@ -37,6 +43,16 @@ def parse(path):
             records[key] = current
         elif current is not None and line.startswith(("coreMs=", "arm9Instr=")):
             current.update(fields)
+        elif current is not None and line.startswith(("ARM9 ", "ARM7 ")):
+            if any(line.startswith(cpu + " " + prefix) for cpu in ("ARM9", "ARM7")
+                   for prefix in ("attempts=", "cacheBytes=", "compileMs=", "codeArena ")):
+                cpu = line.split()[0].lower()
+                current.update({f"{cpu}.{k}": v for k, v in fields.items()})
+        elif current is not None and line.startswith("GPU3D polygonCalls="):
+            current.update({f"gpu3d.{k}": v for k, v in fields.items()})
+        elif (current is not None and line.startswith(("hitch ", "hitchDetail "))
+              and fields.get("scope") == "window" and fields.get("rank") == "1"):
+            current.update({f"hitch.{k}": v for k, v in fields.items()})
     if not records:
         raise ValueError(f"{path}: no profile records")
     if len({v["revision"] for v in records.values()}) != 1:
@@ -81,7 +97,18 @@ def compare(before, after):
     for key in common:
         print(f"\nFrame {key[1]}")
         for metric in METRICS:
-            print(f"  {metric:16s} {delta(before[key], after[key], metric)}")
+            if metric in before[key] or metric in after[key]:
+                print(f"  {metric:24s} {delta(before[key], after[key], metric)}")
+        # Matching guest frame numbers do not guarantee equal gameplay.
+        # Flag large workload differences rather than presenting a speedup
+        # as an apples-to-apples benchmark.
+        different = []
+        for metric in ("arm9Instr", "arm7Instr", "gpu3d.polygonCalls"):
+            a, b = number(before[key], metric), number(after[key], metric)
+            if a is not None and b is not None and max(a, b) > 0 and abs(a-b) > 0.2*max(a,b):
+                different.append(metric)
+        if different:
+            print("  WARNING: workload differs (>20% of larger count): " + ", ".join(different))
     print("\nFPS refers to the DS core, not the outer PS2 emulator.")
     print("JIT changes are percentage points; sampled subsystem times are estimates.")
 

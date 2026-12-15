@@ -1,7 +1,7 @@
 CXX ?= g++
 
 TARGETS := cartridge_io_test cartridge_io_ps2_test arm_alu_test scheduler_queue_test gpu_2d_math_test \
-	gpu_3d_math_test thumb_alu_math_test thumb_dynarec_test gpu_color_test memory_page_cache_test r5900_carry_flags_test gpu_2d_capture_test cart_dma_test cart_dma_ps2_test gpu_3d_alpha_test spu_state_test core_budget_test spu_batch_test gpu_color_convert_test gpu_obj_order_test gpu_geometry_test gpu_geometry_ps2_test gpu_2d_text_test gpu_3d_render_test
+	gpu_3d_math_test thumb_alu_math_test thumb_dynarec_test gpu_color_test memory_page_cache_test r5900_carry_flags_test gpu_2d_capture_test cart_dma_test cart_dma_ps2_test gpu_3d_alpha_test spu_state_test core_budget_test spu_batch_test gpu_color_convert_test gpu_obj_order_test gpu_geometry_test gpu_geometry_ps2_test gpu_2d_text_test gpu_3d_render_test jit_code_arena_test
 
 PROFILE_LEVEL ?= 2
 CXXFLAGS := -O2 -Wall -Wextra -std=gnu++11 -fno-rtti \
@@ -88,10 +88,14 @@ gpu_2d_text_test: gpu_2d_text_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/arm_a
 gpu_3d_render_test: gpu_3d_render_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/arm_alu.cpp
 	$(CXX) $(CXXFLAGS) -DNOODS_PS2 $(filter %.cpp,$^) $(LDFLAGS) -pthread -o $@
 
+jit_code_arena_test: jit_code_arena_test.cpp ../src/ps2/r5900_code_cache.cpp
+	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
+
 test: $(TARGETS)
 	./cartridge_io_test
 	./cartridge_io_ps2_test
 	./arm_alu_test
+	./jit_code_arena_test
 	./r5900_carry_flags_test
 	./scheduler_queue_test
 	./gpu_2d_math_test

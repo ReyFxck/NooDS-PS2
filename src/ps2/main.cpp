@@ -2170,6 +2170,7 @@ int main(int argc, char **argv)
             uint64_t jitCompiles = 0;
             uint64_t jitResets = 0;
             uint64_t jitTimeDefers = 0;
+            uint64_t jitQuota[2] = {}, jitReclaims[2] = {};
             uint64_t romTicks = 0;
             uint64_t gpuTicks = 0;
             uint64_t gpu2dACalls = 0;
@@ -2192,6 +2193,7 @@ int main(int argc, char **argv)
         SlowFrameSample profSessionSlowFrames[3] = {};
         uint64_t profPrevJitTicks = 0, profPrevJitCompiles = 0;
         uint64_t profPrevJitResets = 0, profPrevJitTimeDefers = 0;
+        uint64_t profPrevJitQuota[2] = {}, profPrevJitReclaims[2] = {};
         uint64_t profPrevRomTicks = 0, profPrevGpuTicks = 0;
         uint64_t profPrevArm9Instr = 0;
         uint64_t profPrevArm7Instr = 0;
@@ -2321,6 +2323,15 @@ int main(int argc, char **argv)
                     jitCompiles += j.activeCompileMisses;
                     jitResets += j.activeCacheResets;
                     jitTimeDefers += j.activeCompileTimeDefers;
+                }
+                for (unsigned cpu=0; cpu<2; ++cpu)
+                {
+                    if (cpu && (!arm7ShadowDynarec || !arm7ActiveExecutorEnabled)) continue;
+                    const auto &j = cpu ? arm7ShadowDynarec->getProfile() : frameArm9Jit;
+                    sample.jitQuota[cpu] = j.activeCompileThrottled - profPrevJitQuota[cpu];
+                    sample.jitReclaims[cpu] = j.activeCodeReclaims - profPrevJitReclaims[cpu];
+                    profPrevJitQuota[cpu] = j.activeCompileThrottled;
+                    profPrevJitReclaims[cpu] = j.activeCodeReclaims;
                 }
                 const auto &rom = core->cartridgeNds.getRomIoProfile();
                 uint64_t romTicks = rom.seekTicks + rom.readTicks;
@@ -2716,7 +2727,7 @@ int main(int argc, char **argv)
                 // latest-window snapshot without doing file I/O every frame.
                 if (frameNo == 60 || (frameNo % 300) == 0)
                 {
-                    static char report[12288];
+                    static char report[16384];
 #ifdef NOODS_VU1
                     const auto vu = VU1G3D::stats();
                     const auto vuMatrix = VU1G3D::matrixStats();
@@ -2874,6 +2885,12 @@ int main(int argc, char **argv)
                             (unsigned long)slow.arm7Pc,
                             (unsigned)slow.arm9Thumb,(unsigned long)slow.arm9Op[0],(unsigned long)slow.arm9Op[1],
                             (unsigned)slow.arm7Thumb,(unsigned long)slow.arm7Op[0],(unsigned long)slow.arm7Op[1]);
+                        appendReport("hitchDetail scope=%s rank=%d frame=%d arm9Quota=%llu arm7Quota=%llu arm9Reclaims=%llu arm7Reclaims=%llu dispA=%08lX dispB=%08lX bldA=%04X bldB=%04X polygons=%u\n",
+                            rank < 3 ? "session" : "window", rank % 3 + 1, slow.frame,
+                            (unsigned long long)slow.jitQuota[0], (unsigned long long)slow.jitQuota[1],
+                            (unsigned long long)slow.jitReclaims[0], (unsigned long long)slow.jitReclaims[1],
+                            (unsigned long)slow.dispCntA, (unsigned long)slow.dispCntB,
+                            (unsigned)slow.bldCntA, (unsigned)slow.bldCntB, (unsigned)slow.polygonCount);
                         if (slow.arm9Context)
                             appendReport("hitch9ctx scope=%s frame=%d preceding=%08lX/%08lX/%08lX/%08lX following=%08lX/%08lX/%08lX/%08lX cpsr=%08lX r0=%08lX r1=%08lX r2=%08lX r3=%08lX r4=%08lX lr=%08lX\n",
                                 rank < 3 ? "session" : "window", slow.frame,
@@ -2988,6 +3005,14 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeCodeCapacityResets);
                         if (n < 0) { length = -1; return; }
                         length += n;
+                        appendReport("%s codeArena largestFree=%lu reclaims=%llu reclaimedBytes=%llu retiredBlocks=%llu retiredVariants=%llu reclaimFailures=%llu pressureEvictions=%llu\n",
+                            name, (unsigned long)backend.codeCacheLargestFree(),
+                            (unsigned long long)j.activeCodeReclaims,
+                            (unsigned long long)j.activeCodeReclaimedBytes,
+                            (unsigned long long)j.activeCodeRetiredBlocks,
+                            (unsigned long long)j.activeCodeRetiredVariants,
+                            (unsigned long long)j.activeCodeReclaimFailures,
+                            (unsigned long long)j.activeMetadataPressureEvictions);
                         for (unsigned i = 0; i < 16; ++i)
                         {
                             const auto &entry = j.topActiveFallback[i];
@@ -3130,6 +3155,7 @@ int main(int argc, char **argv)
                     profSlowFrames[i] = SlowFrameSample();
                 profPrevJitTicks = profPrevJitCompiles = 0;
                 profPrevJitResets = profPrevJitTimeDefers = 0;
+                for (unsigned c=0;c<2;++c) profPrevJitQuota[c] = profPrevJitReclaims[c] = 0;
                 profPrevRomTicks = profPrevGpuTicks = 0;
                 profPrevArm9Instr = 0;
                 profPrevArm7Instr = 0;

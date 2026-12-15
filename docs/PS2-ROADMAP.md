@@ -365,3 +365,42 @@ bytes. A VU1 passou no autoteste, mas o EE foi mais rápido.
 Nenhuma mudança em rasterização 3D/VU, quantum, frameskip ou qualidade.
 Os estados I/P/F/A da lista mestre continuam conservadores: falta medir
 o ganho no PS2/ARMSX2 e verificar sessões longas e novos títulos.
+
+### Lote seguinte — pressão de cache e transições de tela
+
+Logs da revisão 46f2114, janela terminada no frame 1500 (nível 2):
+6,95 FPS contra 5,63 na revisão anterior, mas com 8.512 contra
+17.282 polígonos; portanto não é um benchmark de cena equivalente.
+ARM7 caiu de 68,97% para 42,20% de cobertura JIT, com 14.245
+recusas por quota, zero deferrals por tempo e um reset por capacidade.
+Upload GS permaneceu em 0,11 ms/frame.
+
+- **Retenção JIT:** arena de intervalos livres não move código válido.
+  Reservas são tentativas, commits usam apenas as palavras emitidas.
+  Metadados aposentados, temporários de autoteste e variantes substituídas
+  deixam de consumir espaço permanentemente; no limite, uma janela de
+  128 KiB é selecionada pelo menor custo de recência dos blocos que cruza.
+  A sonda de inicialização fica protegida; variantes fundidas são invalidadas
+  antes de reutilizar endereços, e prefixos ainda válidos são preservados.
+  Reconstrução de diretório/indexação precede nova emissão. Reset integral
+  permanece como fallback de invariantes de propriedade/capacidade e de mapa.
+- **Quota:** 24 admissões ARM7 (antes 16), preservando 6 ms; ARM9 permanece
+  em 32/12 ms. Admissão inicial exige dois slots livres para emissão e
+  validação, mas uma validação atômica ainda pode ultrapassar a janela
+  temporal. Variantes opcionais verificam também espaço contíguo.
+- **2D:** normalização da chave de alpha RGB5 quando a contribuição de
+  uma camada é zero; máscaras de janela efetivamente uniformes dispensam
+  inspeção horizontal/OBJ por pixel. A referência continua independente.
+- **Diagnóstico:** codeArena registra maior intervalo contíguo, bytes
+  recuperados, blocos/prefixos aposentados, falhas e pressão de metadados.
+  hitchDetail registra quotas/reclaims por CPU, DISPCNT, BLDCNT e polígonos.
+  Comparador distingue carga divergente (>20%), quotas, tempo de compilação,
+  resets por capacidade e pior frame da janela.
+- **Validação:** teste portátil da arena verifica endereços e sentinelas
+  preservados, rejeição de intervalos inválidos e 10.000 operações
+  aleatórias contra bitmap; testes de alpha, quota, renderer e parser.
+  Execução das instruções R5900 e latência real de recolhimento ainda
+  precisam ser verificadas no PS2/ARMSX2.
+
+Sem frameskip, quantum alterado, mudança de capacidade nominal do cache,
+redução de qualidade, nem alteração em 3D/VU.

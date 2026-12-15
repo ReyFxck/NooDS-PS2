@@ -25,9 +25,11 @@ public:
         return s.key != key || !s.valid ||
             static_cast<uint32_t>(frame - s.frame) >= 60u;
     }
-    bool acquire()
+    // Cold emission normally needs a second admission token for its
+    // interpreter gate. Do not strand fresh code on the last token.
+    bool acquire(unsigned minRemaining = 1)
     {
-        if (!remaining || timeLimited()) return false;
+        if (!minRemaining || remaining < minRemaining || timeLimited()) return false;
         --remaining;
         return true;
     }

@@ -115,6 +115,9 @@ struct R5900DynarecProfile
     uint64_t activeMetadataReclaimed = 0;
     uint64_t activeMetadataColdEvictions = 0;
     uint64_t activeMetadataResets = 0, activeCodeCapacityResets = 0;
+    uint64_t activeCodeReclaims = 0, activeCodeReclaimedBytes = 0;
+    uint64_t activeCodeRetiredBlocks = 0, activeCodeRetiredVariants = 0;
+    uint64_t activeCodeReclaimFailures = 0, activeMetadataPressureEvictions = 0;
     uint64_t longMultiplyRejects = 0;
     uint64_t signedLoadRejects = 0;
 
@@ -169,6 +172,7 @@ struct R5900NativeVariant
 {
     uint32_t *code = nullptr;
     uint32_t *successor = nullptr;
+    uint32_t hostWords = 0;
     uint16_t inputs = 0, writes = 0;
     uint8_t count = 0;
     uint8_t maxCycles = 0;
@@ -315,6 +319,7 @@ class DynarecR5900
 
         size_t codeCacheUsed() const { return cache.usedBytes(); }
         size_t codeCacheCapacity() const { return cache.capacity(); }
+        size_t codeCacheLargestFree() const { return cache.largestFreeBytes(); }
         size_t blockCount() const { return blocks.size(); }
 
     private:
@@ -355,7 +360,7 @@ class DynarecR5900
         LiveDecodeCache<Arm7IrqPrefix::Decoded, 4> irqDecode;
         LiveDecodeCache<Arm9FillLoop::Decoded, 3> fillDecode;
         LiveDecodeCache<Arm9CacheLoop::Decoded, 4> cacheWalkDecode;
-        bool allowCompileAttempt(uint32_t key);
+        bool allowCompileAttempt(uint32_t key, unsigned minRemaining = 1);
 
         size_t activeLookupSlot(uint32_t key) const
         {
@@ -375,6 +380,9 @@ class DynarecR5900
         bool blockCodeMatches(const R5900CompiledBlock *candidate) const;
         void rememberCompiledCodePages(const R5900CompiledBlock &block, uint32_t id);
         bool compactRetiredBlocks();
+        void removeRetiredBlocks();
+        bool prepareCompileSpace();
+        bool rebuildLiveCodeArena(std::vector<JitCodeArena::WeightedSpan> *weighted = nullptr);
         bool writeOverlapsCompiledCode(uint32_t address, uint8_t size);
         bool writeRangeOverlapsCode(uint32_t address, uint32_t size, const uint8_t *page);
         void retireWrittenCode(uint32_t address, uint8_t size);

@@ -513,3 +513,19 @@ decodes de assinaturas verificadas com código vivo. O nível 2 registra
 ativa de ARM9/ARM7 continua guardada pelo interpreter e pelos prazos
 originais do scheduler; MSR, exceções e trocas de banco permanecem no
 interpreter. Ganhos neste lote ainda precisam de medição no hardware.
+
+### Retenção seletiva de código e diagnose das transições
+
+Quando o cache JIT se aproxima do limite, a arena reaproveita intervalos
+sem código vivo, sem deslocar blocos. Se o espaço estiver fragmentado,
+a região menos quente de 128 KiB é aposentada seletivamente. A troca
+de mapa e falhas de invariantes ainda podem provocar reset integral.
+O ARM7 tem 24 admissões por frame (mesma meta temporal de 6 ms), e
+a emissão primária preserva um slot para a validação posterior.
+
+O relatório inclui `codeArena` (fragmentação, bytes recuperados, blocos
+aposentados e falhas) e `hitchDetail` (quotas/reclaims por CPU e estado
+das janelas gráficas nos piores frames). O comparador avisa quando as
+cargas de instruções ou geometria divergem; não trate essa diferença de
+FPS como um ganho isolado da revisão. As otimizações 2D de janela
+uniforme e cache de alpha preservam o cálculo exato de cores.

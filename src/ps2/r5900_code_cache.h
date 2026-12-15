@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
+#include "jit_code_arena.h"
 
 class R5900CodeCache
 {
@@ -22,16 +24,18 @@ class R5900CodeCache
         void syncExecutable(uint32_t *start, uint32_t *end);
 
         uint8_t *base() const { return memory; }
-        uint8_t *current() const { return memory ? memory + used : nullptr; }
         size_t capacity() const { return size; }
-        size_t usedBytes() const { return used; }
-        size_t freeBytes() const { return size - used; }
+        size_t usedBytes() const { return arena.usedBytes(); }
+        size_t freeBytes() const { return arena.freeBytes(); }
+        size_t largestFreeBytes() const { return arena.largestFreeBytes(); }
+        bool spanFor(const uint32_t *code, size_t words, JitCodeArena::Span &out) const;
+        bool rebuild(std::vector<JitCodeArena::Span> live) { return arena.rebuild(std::move(live)); }
         bool ready() const { return memory != nullptr; }
 
     private:
         uint8_t *memory = nullptr;
         size_t size = 0;
-        size_t used = 0;
+        JitCodeArena arena;
 };
 
 #endif

@@ -186,18 +186,20 @@ void DynarecR5900::beginFrame()
     // ARM9 was hitting the count quota thousands of times while cold
     // compilation remained well below its time allowance. Admit more hot
     // entries without relaxing the existing 12 ms hard work budget.
-    compileThrottle.beginFrame(targetCpuId ? 16u : 32u,
+    // ARM7 transitions can churn many distinct hot PCs. Permit more count
+    // slots but retain the original 6 ms hard work allowance.
+    compileThrottle.beginFrame(targetCpuId ? 24u : 32u,
         std::max<uint64_t>(1, ticks));
 }
 
-bool DynarecR5900::allowCompileAttempt(uint32_t key)
+bool DynarecR5900::allowCompileAttempt(uint32_t key, unsigned minRemaining)
 {
     if (!compileThrottle.canRetry(key))
     {
         DYNAREC_PROFILE(profile.activeCompileCooldown++);
         return false;
     }
-    if (!compileThrottle.acquire())
+    if (!compileThrottle.acquire(minRemaining))
     {
         DYNAREC_PROFILE(profile.activeCompileThrottled++;
             if (compileThrottle.timeLimited()) profile.activeCompileTimeDefers++);
@@ -357,7 +359,17 @@ bool DynarecR5900::compactRetiredBlocks()
         count += evicted;
         DYNAREC_PROFILE(profile.activeMetadataColdEvictions += evicted);
     }
-    blocks.erase(std::remove_if(blocks.begin(), blocks.end(), retired), blocks.end());
+    removeRetiredBlocks();
+    return true;
+}
+
+void DynarecR5900::removeRetiredBlocks()
+{
+    const size_t oldCount = blocks.size();
+    blocks.erase(std::remove_if(blocks.begin(), blocks.end(), [&](const R5900CompiledBlock &b) {
+        return b.mapGeneration != mappedGeneration;
+    }), blocks.end());
+    if (blocks.size() == oldCount) return;
     blockDirectory.clear();
     codePageIndex.clear();
     for (size_t i = 0; i < blocks.size(); ++i)
@@ -368,7 +380,127 @@ bool DynarecR5900::compactRetiredBlocks()
         rememberCompiledCodePages(b, static_cast<uint32_t>(i));
     }
     DYNAREC_PROFILE(profile.activeMetadataCompactions++;
-        profile.activeMetadataReclaimed += count);
+        profile.activeMetadataReclaimed += oldCount - blocks.size());
+}
+
+// Collect the complete executable ownership set at a cold scheduler boundary.
+// No native function or block pointer may be in use during reclamation.
+// Ordinary block code and live prefix leaves remain at their original address.
+bool DynarecR5900::rebuildLiveCodeArena(std::vector<JitCodeArena::WeightedSpan> *weighted)
+{
+    std::vector<JitCodeArena::Span> live;
+    live.reserve(blocks.size() * 2u + 1u);
+    if (weighted) { weighted->clear(); weighted->reserve(blocks.size()*2u); }
+    JitCodeArena::Span span;
+    if (probeCode)
+    {
+        if (!cache.spanFor(probeCode, 4, span)) return false;
+        live.push_back(span);
+    }
+    for (const auto &b : blocks)
+    {
+        if (b.mapGeneration != mappedGeneration) continue;
+        const uint32_t age = usageFrame - b.lastUseFrame;
+        const unsigned cost = !b.activeReady ? 1u :
+            (age < 2u ? 64u : age < 15u ? 16u : age < 60u ? 4u : 1u);
+        if (!cache.spanFor(b.hostCode,b.hostWords,span)) return false;
+        live.push_back(span);
+        if (weighted) weighted->push_back({span,cost});
+        if (b.nativePrefix.code)
+        {
+            if (!cache.spanFor(b.nativePrefix.code,b.nativePrefix.hostWords,span)) return false;
+            live.push_back(span);
+            if (weighted) weighted->push_back({span,std::max(1u,cost/4u)});
+        }
+        // Fused leaves use successor pointer identity. They are all dropped
+        // before addresses can be reused; an old trace can never match a
+        // different block subsequently emitted into the same allocation.
+        if (b.nativeTrace.code) return false;
+    }
+    return cache.rebuild(std::move(live));
+}
+
+bool DynarecR5900::prepareCompileSpace()
+{
+    // Worst-case generic emitter: 32 guest ops, plus self-loop setup.
+    constexpr size_t maxReservation =
+        (R5900_ANALYSIS_MAX_INSTRUCTIONS * 384u + 128u) * sizeof(uint32_t);
+    const size_t margin = std::max(maxReservation,
+        cache.capacity() / (targetCpuId ? 8u : 16u));
+    auto enough = [&] {
+        return cache.freeBytes() >= margin && cache.largestFreeBytes() >= maxReservation;
+    };
+    if (blocks.size() < 2048 && enough()) return true;
+    const size_t oldBytes = cache.usedBytes();
+
+    // Metadata-only pressure: retain the previous conservative age-based
+    // eviction policy first. If everything is hot, retire only the least
+    // recent 128 entries instead of throwing away the entire code cache.
+    if (blocks.size() >= 2048 && !compactRetiredBlocks())
+    {
+        std::vector<size_t> oldest;
+        oldest.reserve(blocks.size());
+        for (size_t i=0;i<blocks.size();++i)
+            if (blocks[i].mapGeneration == mappedGeneration) oldest.push_back(i);
+        const size_t count = std::min<size_t>(128, oldest.size());
+        if (count < oldest.size())
+            std::nth_element(oldest.begin(),oldest.begin()+count,oldest.end(),
+                [&](size_t a,size_t b) {
+                    const uint32_t aa=usageFrame-blocks[a].lastUseFrame;
+                    const uint32_t ab=usageFrame-blocks[b].lastUseFrame;
+                    return aa != ab ? aa > ab : a < b;
+                });
+        for (size_t i=0;i<count;++i) blocks[oldest[i]].mapGeneration=0;
+        DYNAREC_PROFILE(profile.activeMetadataPressureEvictions+=count);
+    }
+    // Do not keep any trace identity across a potential executable-address
+    // reuse. Prefixes are local to their owner and remain eligible.
+    for (auto &b : blocks)
+    {
+        DYNAREC_PROFILE(if (b.nativeTrace.code) profile.activeCodeRetiredVariants++);
+        b.nativeTrace = R5900NativeVariant();
+    }
+
+    std::vector<JitCodeArena::WeightedSpan> weighted;
+    if (!rebuildLiveCodeArena(&weighted)) return false;
+    if (!enough())
+    {
+        // A bounded 128 KiB window guarantees a contiguous reservation even
+        // when retired allocations are fragmented. Score windows by the age
+        // of overlapping primary blocks; optional prefix leaves cost less.
+        // The startup probe remains pinned. Nothing is relocated.
+        JitCodeArena::Span pinned{0,0}, window;
+        if (probeCode && !cache.spanFor(probeCode,4,pinned)) return false;
+        if (!JitCodeArena::chooseWindow(cache.capacity(),128*1024,weighted,pinned,window))
+            return false;
+        for (auto &b : blocks)
+        {
+            if (b.mapGeneration != mappedGeneration) continue;
+            JitCodeArena::Span span;
+            if (!cache.spanFor(b.hostCode,b.hostWords,span)) return false;
+            if (JitCodeArena::overlaps(window,span))
+            {
+                b.mapGeneration=0;
+                DYNAREC_PROFILE(profile.activeCodeRetiredBlocks++);
+                continue;
+            }
+            if (b.nativePrefix.code)
+            {
+                if (!cache.spanFor(b.nativePrefix.code,b.nativePrefix.hostWords,span)) return false;
+                if (JitCodeArena::overlaps(window,span))
+                {
+                    b.nativePrefix=R5900NativeVariant();
+                    DYNAREC_PROFILE(profile.activeCodeRetiredVariants++);
+                }
+            }
+        }
+        if (!rebuildLiveCodeArena() || !enough()) return false;
+    }
+    removeRetiredBlocks();
+    if (blocks.size() >= 2048) return false;
+    DYNAREC_PROFILE(profile.activeCodeReclaims++;
+        if (oldBytes > cache.usedBytes()) profile.activeCodeReclaimedBytes+=oldBytes-cache.usedBytes());
+    (void)oldBytes;
     return true;
 }
 
@@ -11882,7 +12014,8 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         }
         const unsigned reserve = budgeted ? NativeAluTrace::reservePrefixWords(compiledCount) :
             NativeAluTrace::reserveWords(compiledCount);
-        if (!NativeAluTrace::variantFitsCache(cache.usedBytes(),cache.capacity(),reserve))
+        if (!NativeAluTrace::variantFitsCache(cache.usedBytes(),cache.capacity(),reserve) ||
+            reserve > cache.largestFreeBytes()/sizeof(uint32_t))
         {
             DYNAREC_PROFILE(profile.activeNativeCacheDefers++);
             return 0;
@@ -11964,6 +12097,7 @@ int DynarecR5900::runNativeAluVariant(Interpreter &cpu, R5900CompiledBlock *bloc
         }
         variant->rejected=false;
         variant->code=code; variant->successor=successor;
+        variant->hostWords=words;
         variant->inputs=plan.inputs; variant->writes=plan.writes;
         variant->usesFlags=plan.readsCpsr;
         variant->usesSpsr=plan.usesSpsr;
@@ -12285,22 +12419,18 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
             return ARM9_BLOCK_RUNNER_PERMANENT_REJECT;
         }
 
-        if (!allowCompileAttempt(rejectKey))
+        if (!allowCompileAttempt(rejectKey, 2))
             return ARM9_BLOCK_RUNNER_FRAME_DEFER;
         CompileWorkScope work(compileThrottle, profile);
 
-        if (blocks.size() >= 2048 &&
-            cache.usedBytes() < cache.capacity() - cache.capacity() / 8 &&
-            compactRetiredBlocks())
-            block = nullptr;
-        if (blocks.size() >= 2048 ||
-            cache.usedBytes() >= cache.capacity() - cache.capacity() / 8)
+        if (!prepareCompileSpace())
         {
-            DYNAREC_PROFILE(if (blocks.size() >= 2048) profile.activeMetadataResets++;
-                if (cache.usedBytes() >= cache.capacity() - cache.capacity() / 8) profile.activeCodeCapacityResets++);
+            DYNAREC_PROFILE(profile.activeCodeReclaimFailures++;
+                if (blocks.size() >= 2048) profile.activeMetadataResets++;
+                else profile.activeCodeCapacityResets++);
             reset();
-            block = nullptr;
         }
+        block = nullptr; // cold compaction may invalidate vector pointers
 
         DYNAREC_PROFILE(profile.activeCompileMisses++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_COMPILE));
         if (thumb)
@@ -13319,26 +13449,17 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
 
     if (!activeBlockUseful(block))
     {
-        if (!allowCompileAttempt(rejectKey))
+        if (!allowCompileAttempt(rejectKey, 2))
             return ARM9_BLOCK_RUNNER_FRAME_DEFER;
         CompileWorkScope work(compileThrottle, profile);
-        // Keep enough room for realistic game code while still placing a hard
-        // ceiling on metadata growth. The 2 MiB code cache remains the actual
-        // generated-code capacity guard.
-        if (blocks.size() >= 2048 &&
-            cache.usedBytes() < cache.capacity() - cache.capacity() / 16 &&
-            compactRetiredBlocks())
-            block = nullptr;
-        if (blocks.size() >= 2048 ||
-            cache.usedBytes() >= cache.capacity() - cache.capacity() / 16)
+        if (!prepareCompileSpace())
         {
-            // Recycle at a scheduler boundary; never retain a pointer into
-            // the old cache. New hot code can compile even after long play.
-            DYNAREC_PROFILE(if (blocks.size() >= 2048) profile.activeMetadataResets++;
-                if (cache.usedBytes() >= cache.capacity() - cache.capacity() / 16) profile.activeCodeCapacityResets++);
+            DYNAREC_PROFILE(profile.activeCodeReclaimFailures++;
+                if (blocks.size() >= 2048) profile.activeMetadataResets++;
+                else profile.activeCodeCapacityResets++);
             reset();
-            block = nullptr;
         }
+        block = nullptr; // cold compaction may invalidate vector pointers
 
         DYNAREC_PROFILE(profile.activeCompileMisses++; recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_COMPILE));
 

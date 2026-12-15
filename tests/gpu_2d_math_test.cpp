@@ -453,6 +453,22 @@ static bool testScanlineCaches()
         if(cache.blend(0x7FFF,0x1234,a,b,hit)!=gpu2dBlendAlpha5(0x7FFF,0x1234,a,b) || hit) return false;
         if(cache.blend(0x7FFF,0x1234,a,b,hit)!=gpu2dBlendAlpha5(0x7FFF,0x1234,a,b) || !hit) return false;
     }
+    // During fades, arbitrary changes in the zero-weight source must
+    // not evict a stable blend result. Test both sources and both zero.
+    for (unsigned mode=0; mode<3; ++mode)
+    {
+        const unsigned fa=mode==0 ? 16 : 0, fb=mode==1 ? 16 : 0;
+        for(unsigned i=0;i<64;++i) { a[i]=i*fa/16; b[i]=i*fb/16; }
+        cache.prepare(a[32] | (unsigned(b[32])<<8));
+        for(unsigned i=0;i<2048;++i)
+        {
+            uint32_t top=fa ? 0x4567u : nextRandom();
+            uint32_t lower=fb ? 0x6543u : nextRandom();
+            bool hit=false;
+            if(cache.blend(top,lower,a,b,hit)!=gpu2dBlendAlpha5(top,lower,a,b) || (i && !hit))
+                return false;
+        }
+    }
     return true;
 }
 
