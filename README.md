@@ -209,13 +209,14 @@ firmware.bin
 Deixe os arquivos no mesmo diretório concedido ao NetherSX2 e mantenha **Enable Host Filesystem** ativado. O ELF `noods-ps2-profile.elf` usa instrumentação nível 2 para investigar gargalos. Para comparar FPS entre versões, `noods-ps2-profile-level1.elf` reduz o overhead de instrumentação. Compare trechos equivalentes do jogo e consulte as linhas `[PS2][SUMMARY]` e `[PS2][JIT-SELFTEST]`.
 
 
-### Laboratório PCSX2 automatizado
+### PCSX2 automatizado (ELF normal)
 
-O [laboratório PCSX2](docs/PS2-PCSX2-LAB.md) guarda o preset, protocolo
-e instruções de comparação A/B reproduzível das três variantes do CI.
-O runner usa display virtual, speedhacks desativados, input por frame,
-RTC fixo e relatórios de hashes/tempos. Os dumps pessoais ficam fora
-do repositório. A primeira execução real ainda precisa ser validada.
+O [manual persistente](docs/PS2-PCSX2-LAB.md) guarda o preset e o comando
+de execução **nativa**, sem `--lab`, das três variantes do CI. O launcher
+lê os logs/profiler existentes e testa builds históricas sem alteração
+do core. PCSX2 2.8.2 foi iniciado em Xvfb; Instant VU1 é a única exceção
+de compatibilidade no preset (EE nominal e cycle skip zero).
+Os dumps pessoais ficam fora do repositório. O modo LAB_V1 é opcional.
 
 ### Teste rápido no PCSX2 com hostfs
 

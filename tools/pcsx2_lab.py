@@ -55,11 +55,13 @@ def scenario(frames, warmup, event_path):
         " ".join(map(str, event)) + "\n" for event in events)
 
 
-def config_text(interpreter=False):
+def config_text(interpreter=False, strict_vu_timing=False):
     # Preserve the committed profile literally; change only the explicit diagnostic mode.
     template = TEMPLATE.read_text()
     if interpreter:
         template = template.replace("EnableEE = true", "EnableEE = false")
+    if strict_vu_timing:
+        template = template.replace("vu1Instant = true", "vu1Instant = false")
     return template
 
 
@@ -160,10 +162,13 @@ def run_one(args, elf, level, cfg, ini, out):
         root = Path(temp)
         data = root / "data"
         data.mkdir()
-        (data / "bios").mkdir()
-        (data / "inis").mkdir()
-        (data / "inis" / "PCSX2.ini").write_text(ini)
-        shutil.copyfile(args.ps2_bios, data / "bios" / "lab-bios.bin")
+        # PCSX2 2.8.2 appends its application name to -datapath on Linux.
+        data_root = data / "PCSX2"
+        data_root.mkdir()
+        (data_root / "bios").mkdir()
+        (data_root / "inis").mkdir()
+        (data_root / "inis" / "PCSX2.ini").write_text(ini)
+        shutil.copyfile(args.ps2_bios, data_root / "bios" / "lab-bios.bin")
         guest = root / "guest"
         guest.mkdir()
         for leaf in ASSETS:
@@ -208,7 +213,7 @@ def run_one(args, elf, level, cfg, ini, out):
             for leaf in ("noods-ps2-profile.txt", "noods-ps2-profile-history.txt"):
                 if (guest / leaf).is_file():
                     shutil.copyfile(guest / leaf, out / leaf)
-            actual_ini = data / "inis" / "PCSX2.ini"
+            actual_ini = data_root / "inis" / "PCSX2.ini"
             if actual_ini.is_file():
                 shutil.copyfile(actual_ini, out / "pcsx2-effective.ini")
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -226,6 +231,7 @@ def main():
     p.add_argument("--timeout", type=float, default=900)
     p.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
     p.add_argument("--no-xvfb", action="store_true", help="Use an existing display (e.g. virtual display)")
+    p.add_argument("--strict-vu-timing", action="store_true", help="Diagnostic: disable Instant VU1 (observed PCSX2 boot stall)")
     p.add_argument("--ee-interpreter", action="store_true", help="Separate correctness diagnostic; not comparable to dynarec")
     args = p.parse_args()
     try:
@@ -249,7 +255,7 @@ def main():
         args.out.mkdir(parents=True, exist_ok=False)
     except (ValueError, OSError) as exc:
         p.error(str(exc))
-    ini = config_text(args.ee_interpreter)
+    ini = config_text(args.ee_interpreter, args.strict_vu_timing)
     (args.out / "scenario.cfg").write_text(cfg)
     (args.out / "PCSX2.ini").write_text(ini)
     inputs = {leaf: sha(args.workload / leaf) for leaf in ASSETS}
@@ -258,7 +264,7 @@ def main():
     manifest = {"pcsx2_sha256": sha(args.pcsx2), "inputs_sha256": inputs,
                 "config_sha256": sha(args.out / "PCSX2.ini"), "scenario_sha256": sha(args.out / "scenario.cfg"),
                 "frames": args.frames, "warmup": args.warmup, "repeat": args.repeat,
-                "ee_interpreter": args.ee_interpreter, "variants": args.variants}
+                "ee_interpreter": args.ee_interpreter, "strict_vu_timing": args.strict_vu_timing, "variants": args.variants}
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     summary = {}
     for variant in dict.fromkeys(args.variants):

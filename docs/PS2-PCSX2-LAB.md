@@ -8,9 +8,10 @@ de testes manuais no NetherSX2 ou do FPS do computador anfitrião.
 
 - Configuração, protocolo do ELF, entradas por frame, comparador e testes
   portáveis estão versionados neste repositório.
-- A primeira execução integral ainda precisa validar PCSX2, HostFS e os
-  relógios com um dump pessoal válido de BIOS. Não há números de FPS real
-  de PS2 obtidos por este laboratório ainda.
+- Em 2026-12-15, o PCSX2 Qt oficial 2.8.2 iniciou com sucesso no worker
+  Linux sem monitor, HostFS reconheceu os dumps pessoais, e o ELF normal
+  chegou ao primeiro frame com o preset compatível abaixo. Não interpretar
+  tempo emulado como medição exata de PS2 real.
 - O PCSX2 é um emulador, não uma réplica ciclo a ciclo do console. Usar
   clock nominal e desativar speedhacks aproxima as condições, mas não
   garante tempos, caches, latências de dispositivos ou GS iguais ao PS2 real.
@@ -20,15 +21,21 @@ de testes manuais no NetherSX2 ou do FPS do computador anfitrião.
 O preset está em `tools/pcsx2-lab/PCSX2.ini`. O runner cria uma pasta
 temporária independente por execução e não altera a instalação pessoal:
 
-- EE Cycle Rate 0 (nominal), Cycle Skip 0; fast CDVD, MTVU, instant VU1,
-  idle/speed hacks, patches, cheats e gamefixes desativados.
+- EE Cycle Rate 0 (nominal), Cycle Skip 0; fast CDVD, MTVU,
+  INTC spin, wait-loop, mVU flag hack, patches, cheats e gamefixes
+  desativados. **Instant VU1 fica ligado** por compatibilidade de boot:
+  desligá-lo reproduziu travamento na construção do core; ativá-lo
+  isoladamente permitiu o primeiro frame. Isso não representa timing
+  fiel da VU1. Use `--strict-vu-timing` somente para diagnóstico.
 - GS software (Renderer 13), resolução nativa; não desativar o GS, porque
   a apresentação e os uploads fazem parte do programa real.
 - EE/IOP/VU recompilers normais do PCSX2. O preset EE interpreter, ativado
   por `--ee-interpreter`, é exclusivamente para investigação; seus tempos
   não devem ser misturados com o preset de recompilação.
-- HostFS habilitado, inicialização limpa, no savestate, RTC do DS fixo no
-  modo de laboratório, mesmo save inicial e entradas por frame.
+- HostFS habilitado, inicialização limpa, sem savestate, saída de som
+  do anfitrião nula (sem alterar o SPU do DS). No runner nativo, o ELF
+  usa seu fluxo normal com RTC e controle normais. O modo especial
+  opcional fixa RTC, save inicial e entradas por frame.
 - Nenhum frameskip é introduzido no NooDS; o caminho de apresentação GS
   continua executando. O modo de laboratório é opt-in (`--lab`).
 
@@ -61,13 +68,105 @@ e save. O runner não baixa nem publica esses dados. Estrutura esperada:
   noods-ps2-profile.elf
 ```
 
-As duas revisões **devem incluir o protocolo LAB_V1** e ser compiladas
-com as mesmas opções por variante. ELFs históricos anteriores ao
+Para o modo opcional, as duas revisões **devem incluir o protocolo LAB_V1**.
+Para ambos os modos, compilar com as mesmas opções por variante. ELFs históricos anteriores ao
 laboratório não escrevem DONE e não podem ser comparados diretamente
-pelo novo runner. A primeira revisão deste lote torna-se a baseline.
+pelo novo runner. A primeira revisão com LAB_V1 é a baseline para esse modo opcional; o runner nativo aceita também ELFs anteriores.
 Os artefatos continuam vindo do CI PS2 normal.
 
-## Primeira execução (smoke test)
+## Caminho padrão: ELF normal (sem laboratório dentro do core)
+
+O usuário prefere o executável normal e o profiler existente. O runner
+`tools/pcsx2_native.py` recebe ELFs de qualquer revisão, inclusive
+anteriores ao protocolo LAB_V1. Não passa `--lab`, não altera o código
+do guest, não força frameskip, não modifica RTC, não carrega savestates,
+e termina externamente após ler o checkpoint solicitado no log nativo.
+
+```sh
+python3 tools/pcsx2_native.py \
+  --pcsx2 /caminho/pcsx2-qt \
+  --ps2-bios /dados/ps2-bios.bin --workload /dados/noods \
+  --baseline /builds/base --candidate /builds/candidato \
+  --out ./native-ab-01 --frames 600 --timeout 180
+```
+
+As três variantes normais são testadas separadamente, sempre o mesmo
+nível contra o mesmo nível. `--variants debug` é apenas diagnóstico,
+não uma medição de desempenho. `--legacy-datapath` existe para versões
+Linux antigas sem o argumento `-datapath`, mas não é o preset validado.
+O resultado aponta o último estágio, hashes CT16, tempos nativos,
+arquivo de perfil e eventual divergência. O timeout nunca conta como
+sucesso. Uma diferença de RTC/input pode causar divergência legítima.
+
+### Worker Linux isolado sem X11 Unix socket
+
+Foi usado PCSX2 Qt 2.8.2, AppImage oficial:
+
+- URL: https://github.com/PCSX2/pcsx2/releases/download/v2.8.2/pcsx2-v2.8.2-linux-appimage-x64-Qt.AppImage
+- SHA-256: `0c46bb6a88aa2782b10853a7b07cf3387ba99cbef2b966372cd2315b8571abea`
+- Extração sem FUSE: `chmod +x pcsx2.AppImage && ./pcsx2.AppImage --appimage-extract`.
+  Executar `squashfs-root/AppRun`.
+- Xvfb oficial Debian 13: https://deb.debian.org/debian/pool/main/x/xorg-server/xvfb_21.1.16-1.3+deb13u4_amd64.deb .
+  Pode extrair com `dpkg-deb -x xvfb.deb xvfb-extracted` sem instalação global.
+  Precisa de dependências Xorg, xauth, xdpyinfo e Mesa llvmpipe.
+- PCSX2 2.8.2 acrescenta `PCSX2/` ao `-datapath`: o preset e BIOS
+  devem estar em `data/PCSX2/inis/PCSX2.ini` e `data/PCSX2/bios/`.
+  O runner prepara automaticamente.
+- Neste worker o Qt offscreen abriu o CLI mas não o GS. Xvfb com X11
+  autenticado em display TCP local e llvmpipe funcionou com GS software.
+  O script abaixo é **exclusivamente para worker isolado**; em uma
+  máquina comum use `xvfb-run` com socket Unix. Nunca use `-ac`.
+
+```sh
+NOODS_ISOLATED_DISPLAY=1 XVFB_BIN=/caminho/xvfb-extracted/usr/bin/Xvfb \
+  tools/pcsx2-lab/run-isolated-display.sh \
+  python3 tools/pcsx2_native.py --no-xvfb \
+  --pcsx2 /caminho/squashfs-root/AppRun \
+  --ps2-bios /dados/ps2-bios.bin --workload /dados/noods \
+  --candidate /builds/candidato --out ./native-smoke --frames 60
+```
+
+Não colocar BIOS, firmware, ROM, save, capturas de memória, dumps ou
+arquivos pessoais neste repositório. As entradas privadas já fornecidas
+devem permanecer no ambiente autorizado.
+
+### Diagnóstico observado em 2026-12-15
+
+ROM pessoal de teste com gameCode AWRE, BIOS PS2/DS e firmware aceitos.
+Revisão 3fe889b e anterior f74a853: o perfil estrito chegou à construção
+do core mas não ao primeiro frame. A revisão atual falhou no mesmo
+estágio nas três variantes e também com intérprete EE. Teste isolado
+do Release, 12 s por opção:
+
+| Opção ativada isoladamente | M2 | Primeiro frame/GS |
+|---|---|---|
+| WaitLoop | não | não |
+| IntcStat | não | não |
+| vuFlagHack | não | não |
+| vu1Instant | sim | sim |
+
+Todos os outros speedhacks foram desativados durante esta série. O
+preset compatível mantém apenas Instant VU1, sem overclock, cycle skip
+ou MTVU. Isso resolve o bloqueio observado no boot, mas não é prova de
+compatibilidade completa nem de fidelidade ciclo a ciclo. O tempo do
+worker e a medição do clock guest são distintos.
+
+### Smoke test nativo, preset compatível
+
+Os três ELFs da CI 49655942902 (revisão 3fe889b) atingiram frame 60
+sem `--lab`. Todos retornaram top=A7039DC5, bottom=A7039DC5,
+ciclos DS=33611400. FPS observado nos 59 frames após o frame inicial:
+Release 3,90; Profile L1 3,35; Profile L2 3,30. São números da execução
+emulada neste worker, **não FPS físico do PS2 nem ganho entre revisões**.
+O trecho inicial ainda não cobre a transição do menu. A comparação
+de desempenho exige trechos equivalentes mais longos, várias medições
+e análise dos gargalos do profiler.
+
+## Modo opcional de checkpoints determinísticos (LAB_V1)
+
+O protocolo especial anterior continua disponível para regressões
+controladas, mas **não é o caminho padrão de teste** e não deve ser
+necessário para depurar ELFs normais.
 
 ```sh
 python3 tools/pcsx2_lab.py \
@@ -153,8 +252,8 @@ não contiver dados do save/ROM ou outras informações privadas.
 ## Automação e continuidade
 
 A suíte portátil roda via `make -C tests test`; inclui a validação
-do protocolo, parser e comparador e uma simulação de processo PCSX2
-para testar DONE/erro/limpeza. Não confundir esse teste com emulação
+dos parsers e comparadores nativos e opcionais, e uma simulação de
+processo PCSX2 apenas para testar DONE/erro/limpeza. Não confundir esse teste com emulação
 real. Os dados privados ficam apenas na máquina de execução. Para
 automatizar cada nova build, o runner Linux pode buscar os artefatos
 do CI e executar este comando com pastas de baseline/candidato.

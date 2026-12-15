@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Run ordinary NooDS-PS2 ELFs using the native profiler, without --lab."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+from pcsx2_lab import ASSETS, TEMPLATE, VARIANTS, sha, stop
+
+NATIVE_VARIANTS = {**VARIANTS, "debug": ("noods-ps2-debug.elf", 0)}
+
+FRAME_RE = re.compile(
+    r"M5 stream CT16: frame=(\d+) top\(hash=([0-9A-Fa-f]{8}) white=\d+/49152\) "
+    r"bottom\(hash=([0-9A-Fa-f]{8}) white=\d+/49152\) cycles=(\d+)")
+FPS_RE = re.compile(r"interpreter benchmark: (\d+) frames in ([\d.]+) s = ([\d.]+) NDS fps")
+REV_RE = re.compile(r"Source HEAD: ([0-9a-fA-F]+) \(([^)]+)\)")
+LEVEL_RE = re.compile(r"Instrumentation: PROFILE level (\d+)")
+
+
+def parse_native(log):
+    frames = [{"frame": int(f), "top": top.upper(), "bottom": bottom.upper(),
+               "cycles": int(cycles)} for f, top, bottom, cycles in FRAME_RE.findall(log)]
+    fps = [{"frames": int(f), "guest_seconds": float(sec), "guest_fps": float(fps)}
+           for f, sec, fps in FPS_RE.findall(log)]
+    rev = REV_RE.search(log)
+    level = LEVEL_RE.search(log)
+    phases = ("M0 bootstrap started", "M1 data path is alive", "Constructing NooDS core",
+              "M2: Core constructed", "M3: running first NDS frame",
+              "M4: frame=", "M5 stream CT16:")
+    return {"revision": rev.group(1) if rev else None,
+            "build_state": rev.group(2) if rev else None,
+            "profile_level": int(level.group(1)) if level else (0 if "Instrumentation: disabled" in log else None),
+            "last_phase": next((p for p in reversed(phases) if p in log), None),
+            "boot_trace": re.findall(r"\[PS2\]\[BOOT\] ([^\r\n]+)", log),
+            "frames": frames, "fps": fps,
+            "errors": [line.split("[PS2]", 1)[1] for line in log.splitlines()
+                       if "[PS2][ERROR]" in line or "[PS2][BLOCKED]" in line]}
+
+
+def run(args, source, variant, out):
+    name, expected_level = NATIVE_VARIANTS[variant]
+    elf = source / name
+    out.mkdir()
+    result = {"variant": variant, "elf_sha256": sha(elf)}
+    with tempfile.TemporaryDirectory(prefix="noods-native-") as tmp:
+        root = Path(tmp)
+        data = root / "data"
+        data_root = data / "PCSX2"  # verified on PCSX2 2.8.2 Linux
+        guest = root / "guest"
+        (data_root / "bios").mkdir(parents=True)
+        (data_root / "inis").mkdir()
+        guest.mkdir()
+        ini = TEMPLATE.read_text()
+        if args.ee_interpreter:
+            ini = ini.replace("EnableEE = true", "EnableEE = false")
+        if args.strict_vu_timing:
+            ini = ini.replace("vu1Instant = true", "vu1Instant = false")
+        (data_root / "inis" / "PCSX2.ini").write_text(ini)
+        (out / "PCSX2.ini").write_text(ini)
+        shutil.copyfile(args.ps2_bios, data_root / "bios" / "lab-bios.bin")
+        for leaf in ASSETS:
+            shutil.copyfile(args.workload / leaf, guest / leaf)
+        if (args.workload / "game.sav").is_file():
+            shutil.copyfile(args.workload / "game.sav", guest / "game.sav")
+        boot = guest / name
+        shutil.copyfile(elf, boot)
+        log = out / "emulog.txt"
+        cmd = [str(args.pcsx2), "-nogui", "-batch", "-nofullscreen"]
+        env = os.environ.copy()
+        if args.legacy_datapath:
+            # PCSX2 2.0.2 has no -datapath; Linux honors XDG locations.
+            env["XDG_CONFIG_HOME"] = str(data)
+            env["XDG_DATA_HOME"] = str(data)
+        else:
+            cmd += ["-datapath", str(data)]
+        cmd += ["-logfile", str(log), "-gameargs", "host:game.nds host:game.sav",
+                "-elf", str(boot)]
+        if not args.no_xvfb:
+            cmd = ["xvfb-run", "-a", "--server-args=-screen 0 800x600x24"] + cmd
+        process = None
+        begin = time.monotonic()
+        try:
+            with (out / "stdout.txt").open("wb") as stdout:
+                process = subprocess.Popen(cmd, cwd=guest, stdout=stdout, stderr=subprocess.STDOUT,
+                                           start_new_session=True, env=env)
+                while True:
+                    info = parse_native(log.read_text(errors="replace")) if log.is_file() else parse_native("")
+                    if info["errors"]:
+                        result["status"] = "guest-error"
+                        break
+                    if info["frames"] and info["frames"][-1]["frame"] >= args.frames:
+                        result["status"] = "target-reached"
+                        break
+                    if process.poll() is not None:
+                        result["status"] = "process-exited"
+                        result["exit_code"] = process.returncode
+                        break
+                    if time.monotonic() - begin >= args.timeout:
+                        result["status"] = "timeout"
+                        break
+                    time.sleep(.25)
+        except OSError as exc:
+            result.update(status="launch-error", error=str(exc))
+        finally:
+            if process is not None:
+                stop(process)
+            result["host_wall_seconds"] = time.monotonic() - begin
+            result.update(parse_native(log.read_text(errors="replace") if log.is_file() else ""))
+            if result["status"] == "target-reached" and result["profile_level"] != expected_level:
+                result["status"] = "wrong-variant"
+            for leaf in ("noods-ps2-profile.txt", "noods-ps2-profile-history.txt"):
+                if (guest / leaf).is_file():
+                    shutil.copyfile(guest / leaf, out / leaf)
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
+def compare_native(a, b):
+    if a["status"] != "target-reached" or b["status"] != "target-reached":
+        return {"status": "incomplete", "baseline_phase": a["last_phase"],
+                "candidate_phase": b["last_phase"]}
+    common = [f for f in a["frames"] if f["frame"] <= b["frames"][-1]["frame"]]
+    candidate = {f["frame"]: f for f in b["frames"]}
+    for f in common:
+        if candidate.get(f["frame"]) != f:
+            return {"status": "checkpoint-mismatch", "first_frame": f["frame"],
+                    "baseline": f, "candidate": candidate.get(f["frame"])}
+    if not common:
+        return {"status": "no-common-checkpoints"}
+    # Direct mode deliberately does not freeze the NDS RTC or manipulate input.
+    # Return raw native profiler observations, not a declared optimization gain.
+    return {"status": "checkpoints-match", "common_checkpoints": len(common),
+            "baseline_last_native_fps": a["fps"][-1] if a["fps"] else None,
+            "candidate_last_native_fps": b["fps"][-1] if b["fps"] else None}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("pcsx2", "ps2-bios", "workload", "candidate", "out"):
+        p.add_argument("--" + name, required=True, type=lambda x: Path(x).expanduser().resolve())
+    p.add_argument("--baseline", type=lambda x: Path(x).expanduser().resolve())
+    p.add_argument("--variants", nargs="+", choices=NATIVE_VARIANTS, default=list(VARIANTS))
+    p.add_argument("--frames", type=int, default=600)
+    p.add_argument("--timeout", type=float, default=180)
+    p.add_argument("--no-xvfb", action="store_true", help="Use an already running virtual display")
+    p.add_argument("--strict-vu-timing", action="store_true", help="Diagnostic only: disable Instant VU1 (observed boot stall on 2.8.2)")
+    p.add_argument("--legacy-datapath", action="store_true", help="For older Linux PCSX2 without -datapath (e.g. 2.0.2)")
+    p.add_argument("--ee-interpreter", action="store_true", help="CPU correctness diagnostic, not a performance baseline")
+    args = p.parse_args()
+    try:
+        if not (60 <= args.frames <= 36000 and args.frames % 60 == 0 and 0 < args.timeout <= 86400):
+            raise ValueError("frames must be a multiple of 60; timeout must be positive")
+        if not args.pcsx2.is_file() or not os.access(args.pcsx2, os.X_OK):
+            raise ValueError("Missing PCSX2 executable")
+        if not args.no_xvfb and not shutil.which("xvfb-run"):
+            raise ValueError("Missing xvfb-run; use --no-xvfb with a working DISPLAY")
+        if args.ps2_bios.stat().st_size != 4194304:
+            raise ValueError("Missing personal 4 MiB PS2 BIOS dump")
+        for leaf, size in ASSETS.items():
+            f = args.workload / leaf
+            if not f.is_file() or not f.stat().st_size or (size and f.stat().st_size != size):
+                raise ValueError(f"Missing or wrong-sized input: {leaf}")
+        sources = {"candidate": args.candidate}
+        if args.baseline:
+            sources = {"baseline": args.baseline, **sources}
+        for source in sources.values():
+            for variant in args.variants:
+                if not (source / NATIVE_VARIANTS[variant][0]).is_file():
+                    raise ValueError(f"Missing {NATIVE_VARIANTS[variant][0]} in {source}")
+        args.out.mkdir(parents=True, exist_ok=False)
+    except (OSError, ValueError) as exc:
+        p.error(str(exc))
+    manifest = {"pcsx2_sha256": sha(args.pcsx2), "frames": args.frames,
+                "variants": args.variants, "ee_interpreter": args.ee_interpreter,
+                "strict_vu_timing": args.strict_vu_timing,
+                "inputs_sha256": {f: sha(args.workload / f) for f in ASSETS},
+                "ps2_bios_sha256": sha(args.ps2_bios),
+                "save_sha256": sha(args.workload / "game.sav") if (args.workload / "game.sav").is_file() else None,
+                "preset_sha256": sha(TEMPLATE)}
+    (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    summary = {}
+    for variant in dict.fromkeys(args.variants):
+        results = {}
+        for group, source in sources.items():
+            print(f"Native {variant} ({group})", flush=True)
+            results[group] = run(args, source, variant, args.out / f"{variant}-{group}")
+            print(f"{results[group]['status']}: {results[group]['last_phase']}", flush=True)
+        summary[variant] = {"runs": {k: {v: r[v] for v in ("status", "revision", "last_phase", "profile_level")}
+                                    for k, r in results.items()}}
+        if args.baseline:
+            summary[variant]["comparison"] = compare_native(results["baseline"], results["candidate"])
+        (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return 0 if all(r["status"] == "target-reached" for v in summary.values() for r in v["runs"].values()) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

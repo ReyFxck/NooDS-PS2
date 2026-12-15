@@ -542,3 +542,18 @@ de preparar a cobertura. Sem mudanças no clock, resolução ou 3D.
   comparar com o PS2 real antes de ajustar heurísticas do renderer/JIT.
 
 Procedimento persistente: [PS2-PCSX2-LAB.md](PS2-PCSX2-LAB.md).
+
+### Execução PCSX2 sem instrumentação especial
+
+- [x] PCSX2 2.8.2 oficial, Xvfb autenticado, GS software e Mesa llvmpipe
+  chegaram ao ELF normal, com BIOS/firmware/ROM privados reconhecidos.
+- [x] Isolado bloqueio de boot: Instant VU1 desligado impede construção
+  do core no cenário desktop; ligado isoladamente, apresenta frame 1.
+  Clock nominal, cycle skip 0, MTVU e demais speedhacks desativados.
+- [x] Runner externo `tools/pcsx2_native.py` usa o profiler nativo e
+  aceita ELFs históricos, sem mudar o core nem ativar LAB_V1.
+- [x] Smoke test nativo frame 60 em RELEASE, PROFILE L1 e L2:
+  ambos os hashes e ciclos DS idênticos na revisão 3fe889b.
+- [ ] Validar janelas de gameplay/menus e comparar contra o console
+  físico. Não interpretar tempos da VU1 como timing real enquanto
+  Instant VU1 for necessário.
