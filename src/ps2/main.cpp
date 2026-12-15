@@ -28,6 +28,7 @@
 #include "dynarec_r5900.h"
 #include "ps2_file.h"
 #include "storage_path.h"
+#include "lab_config.h"
 #ifdef NOODS_VU1
 #include "vu1_g3d.h"
 #endif
@@ -300,6 +301,54 @@ std::string chooseReadablePath(const char *label, const char *preferred, const c
     return preferred;
 }
 
+
+// Explicit lab mode only: keep normal console boots unchanged.
+bool labReadConfig(Ps2Lab::Config &config)
+{
+    constexpr const char *path = "host:noods-lab.cfg";
+    std::string data;
+    int fd = Ps2File::openRead(path);
+    if (fd >= 0)
+    {
+        long size = Ps2File::size(fd);
+        bool ok = size > 0 && size <= 16384;
+        if (ok)
+        {
+            data.resize(size);
+            ok = Ps2File::read(fd, &data[0], data.size()) == size;
+        }
+        Ps2File::close(fd);
+        return ok && Ps2Lab::parse(data, config);
+    }
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    char buffer[512];
+    size_t count;
+    while ((count = fread(buffer, 1, sizeof(buffer), file)) != 0)
+    {
+        data.append(buffer, count);
+        if (data.size() > 16384) break;
+    }
+    bool ok = !ferror(file);
+    fclose(file);
+    return ok && Ps2Lab::parse(data, config);
+}
+
+bool labWrite(const char *line, bool append)
+{
+    constexpr const char *path = "host:noods-lab.tsv";
+    const size_t length = strlen(line);
+    int fd = append ? Ps2File::openAppend(path) : Ps2File::openWrite(path);
+    if (fd >= 0)
+    {
+        bool ok = Ps2File::write(fd, line, length) == static_cast<int>(length);
+        return Ps2File::close(fd) >= 0 && ok;
+    }
+    FILE *file = fopen(path, append ? "ab" : "wb");
+    if (!file) return false;
+    bool ok = fwrite(line, 1, length, file) == length;
+    return fclose(file) == 0 && ok;
+}
 
 bool fileIsAllZero(const char *path, size_t expectedSize)
 {
@@ -1348,7 +1397,14 @@ int main(int argc, char **argv)
     bool fileXioReady = Ps2File::init(launchPath);
     PS2_LOG("[PS2][HOSTFS] fileXio backend: %s\n",
         fileXioReady ? "ready" : "inactive/unavailable");
-    bool padReady = initPs2Pad();
+    const bool labEnabled = argc > 3 && argv[3] && strcmp(argv[3], "--lab") == 0;
+    Ps2Lab::Config labConfig;
+    if (labEnabled && !labReadConfig(labConfig))
+    {
+        PS2_LOG("[PS2][LAB][ERROR] Invalid or missing HostFS lab config.\n");
+        return 12;
+    }
+    bool padReady = !labEnabled && initPs2Pad();
     PS2_LOG("\n");
     PS2_LOG("============================================================\n");
     PS2_LOG(" NooDS-PS2 POC bootstrap\n");
@@ -1527,7 +1583,7 @@ int main(int argc, char **argv)
         // The embedded disc image is a regression/self-test environment.
         // Freeze its RTC so RELEASE and DEBUG runs can be compared by hash.
         // HostFS/argv ROMs keep the normal host clock.
-        if (romPath == DISC_ROM)
+        if (romPath == DISC_ROM || labEnabled)
         {
             core->rtc.setFixedDateTime(0, 1, 1, 5, 0, 0, 0);
             PS2_LOG("[PS2] Deterministic self-test RTC: 2000-01-01 00:00:00.\n");
@@ -1936,8 +1992,44 @@ int main(int argc, char **argv)
         uint32_t selectedHash = 0;
         uint32_t selectedWhite = 0;
 
+        size_t labEventIndex = 0;
+        auto labApplyInput = [&](int frameNo)
+        {
+            if (!labEnabled || labEventIndex >= labConfig.events.size() ||
+                labConfig.events[labEventIndex].frame != frameNo)
+                return;
+            const auto &event = labConfig.events[labEventIndex++];
+            for (int key = 0; key < 12; ++key)
+                setNdsKey(core, key, (event.keys & (1 << key)) != 0);
+            if (event.x >= 0)
+            {
+                core->spi.setTouch(event.x, event.y);
+                core->input.pressScreen();
+            }
+            else
+            {
+                core->spi.clearTouch();
+                core->input.releaseScreen();
+            }
+        };
+        if (labEnabled)
+        {
+            char header[256];
+            snprintf(header, sizeof(header), "NOODS_LAB_V1 %s %d %d %d %lu\n",
+                NOODS_BUILD_REVISION, NOODS_PROFILE_LEVEL, labConfig.frames,
+                labConfig.warmup, static_cast<unsigned long>(CLOCKS_PER_SEC));
+            if (!labWrite(header, false))
+            {
+                PS2_LOG("[PS2][LAB][ERROR] Cannot create report.\n");
+                free(frame);
+                delete core;
+                return 12;
+            }
+        }
+
         for (int frameNo = 1; frameNo <= MAX_BOOT_FRAMES; frameNo++)
         {
+            labApplyInput(frameNo);
             if (padReady)
                 pollPadIntoNds(core);
             tryEarlyArm9Gate(frameNo);
@@ -2219,8 +2311,10 @@ int main(int argc, char **argv)
 #endif
 #endif
 
+        Ps2Lab::Timing labTiming;
         while (1)
         {
+            labApplyInput(frameNo);
             if (padReady)
                 pollPadIntoNds(core);
 
@@ -2228,12 +2322,16 @@ int main(int argc, char **argv)
             // the display boot probe finishes. Gate cost is outside coreMs.
             tryEarlyArm9Gate(frameNo);
 
+            const bool labMeasure = labEnabled && frameNo > labConfig.warmup;
+            const uint32_t labTick = labMeasure ? static_cast<uint32_t>(clock()) : 0;
 #ifdef NOODS_PROFILE
             clock_t profTick = clock();
 #endif
             dynarec.beginFrame();
             if (arm7ShadowDynarec) arm7ShadowDynarec->beginFrame();
             core->runFrame();
+            if (labMeasure)
+                labTiming.add(frameNo, static_cast<uint32_t>(clock()) - labTick);
 #ifdef NOODS_PROFILE
             const clock_t profFrameCoreTicks = clock() - profTick;
             profCoreTicks += profFrameCoreTicks;
@@ -2381,6 +2479,7 @@ int main(int argc, char **argv)
             if (!frameReady)
             {
                 PS2_LOG("[PS2][ERROR] M5: frame %d executed but no framebuffer was ready.\n", frameNo);
+                if (labEnabled) return 12;
                 break;
             }
 
@@ -3213,6 +3312,26 @@ int main(int argc, char **argv)
                     static_cast<unsigned long>(bottomHash),
                     static_cast<unsigned long>(bottomWhite),
                     static_cast<unsigned long>(core->getGlobalCycles()));
+                if (labEnabled)
+                {
+                    char record[320];
+                    snprintf(record, sizeof(record),
+                        "F %d %u %llu %lu %d %08lX %08lX %lu %08lX %08lX %u %u %u\n",
+                        frameNo, labTiming.samples, static_cast<unsigned long long>(labTiming.ticks),
+                        static_cast<unsigned long>(labTiming.maximum), labTiming.worstFrame,
+                        static_cast<unsigned long>(topHash), static_cast<unsigned long>(bottomHash),
+                        static_cast<unsigned long>(core->getGlobalCycles()),
+                        static_cast<unsigned long>(CpuBackendAccess::nextInstructionAddress(core->interpreter[0])),
+                        static_cast<unsigned long>(CpuBackendAccess::nextInstructionAddress(core->interpreter[1])),
+                        unsigned(arm9ActiveExecutorEnabled), unsigned(arm7ActiveExecutorEnabled),
+                        unsigned(arm9GateHardFailure || arm7ShadowHardFailure));
+                    if (!labWrite(record, true))
+                    {
+                        PS2_LOG("[PS2][LAB][ERROR] Cannot write checkpoint.\n");
+                        return 12;
+                    }
+                    labTiming = Ps2Lab::Timing{};
+                }
                 if ((frameNo % 300) == 0)
                 {
                     PS2_LOG("[PS2] ROM cache: hits=%lu misses=%lu bytes=%lu\n",
@@ -3254,10 +3373,20 @@ int main(int argc, char **argv)
                 else
                     PS2_LOG("[PS2][SAVE] saved %d bytes\n", core->cartridgeNds.getSaveSize());
             }
+            if (labEnabled && frameNo == labConfig.frames)
+                break;
             frameNo++;
         }
         // The display loop can end before the next periodic save.
         core->cartridgeNds.writeSave();
+        if (labEnabled)
+        {
+            if (frameNo != labConfig.frames || core->cartridgeNds.hasDirtySave())
+                return 12;
+            char done[40];
+            snprintf(done, sizeof(done), "DONE %d\n", frameNo);
+            if (!labWrite(done, true)) return 12;
+        }
     }
     catch (const std::bad_alloc &)
     {

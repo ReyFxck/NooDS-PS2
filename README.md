@@ -209,6 +209,14 @@ firmware.bin
 Deixe os arquivos no mesmo diretório concedido ao NetherSX2 e mantenha **Enable Host Filesystem** ativado. O ELF `noods-ps2-profile.elf` usa instrumentação nível 2 para investigar gargalos. Para comparar FPS entre versões, `noods-ps2-profile-level1.elf` reduz o overhead de instrumentação. Compare trechos equivalentes do jogo e consulte as linhas `[PS2][SUMMARY]` e `[PS2][JIT-SELFTEST]`.
 
 
+### Laboratório PCSX2 automatizado
+
+O [laboratório PCSX2](docs/PS2-PCSX2-LAB.md) guarda o preset, protocolo
+e instruções de comparação A/B reproduzível das três variantes do CI.
+O runner usa display virtual, speedhacks desativados, input por frame,
+RTC fixo e relatórios de hashes/tempos. Os dumps pessoais ficam fora
+do repositório. A primeira execução real ainda precisa ser validada.
+
 ### Teste rápido no PCSX2 com hostfs
 
 Ative **Settings → Emulation → Enable Host Filesystem** no PCSX2 e deixe estes arquivos no diretório usado como raiz de `host:` (normalmente o diretório do ELF ao iniciar um ELF diretamente):

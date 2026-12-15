@@ -529,3 +529,16 @@ o ganho líquido no EE/ARMSX2 ainda não foi medido.
 A escolha do limiar 16 é conservadora e experimental; os novos
 contadores precisam de medição em hardware para ajustar o custo
 de preparar a cobertura. Sem mudanças no clock, resolução ou 3D.
+
+### Laboratório PCSX2 — baseline reproduzível
+
+- [x] Preset isolado versionado, runner A/B de RELEASE, PROFILE L1 e L2,
+  eventos de input por frame, RTC do DS fixo e término validado por DONE.
+- [x] Checkpoints CT16 por tela, ciclos/PCs das CPUs, gates, tempos e
+  pico de cada janela, testes portáteis do protocolo e do comparador.
+- [ ] Smoke test com PCSX2 real, Xvfb e dumps privados; validar HostFS,
+  relógio e estatísticas antes de interpretar os tempos.
+- [ ] Calibrar cenários de transição no jogo, repetir três vezes e
+  comparar com o PS2 real antes de ajustar heurísticas do renderer/JIT.
+
+Procedimento persistente: [PS2-PCSX2-LAB.md](PS2-PCSX2-LAB.md).
