@@ -2828,13 +2828,16 @@ int main(int argc, char **argv)
                             phaseMs(GPU2D_PROFILE_BRIGHTNESS),
                             (unsigned long)core->gpu2D[engine].readDispCnt(),
                             (unsigned)core->gpu2D[engine].readBldCnt());
-                        appendReport("GPU2D_%c objCacheLines=%llu objCacheRebuilds=%llu objCacheAvoided=%llu backdropFastLines=%llu affineHiddenLines=%llu\n",
+                        appendReport("GPU2D_%c objCacheLines=%llu objCacheRebuilds=%llu objCacheAvoided=%llu objCachePatches=%llu objPatchOps=%llu backdropFastLines=%llu affineHiddenLines=%llu rectWindowLines=%llu\n",
                             engine ? 'B' : 'A',
                             (unsigned long long)g.objOrderHits,
                             (unsigned long long)g.objOrderInvalidations,
                             (unsigned long long)g.objOrderAvoidedRebuilds,
+                            (unsigned long long)g.objOrderPatches,
+                            (unsigned long long)g.objOrderPatchOperations,
                             (unsigned long long)g.uniformBackdropLines,
-                            (unsigned long long)g.affineHiddenLines);
+                            (unsigned long long)g.affineHiddenLines,
+                            (unsigned long long)g.rectWindowLines);
 #if NOODS_PROFILE_LEVEL >= 2
                         const auto &t = g.textDetail;
                         const auto &c = g.composeDetail;
@@ -2847,12 +2850,13 @@ int main(int argc, char **argv)
                             (unsigned long long)t.indexFallbackReads,
                             (unsigned long long)t.rowCacheHits, (unsigned long long)t.uniformRows,
                             (unsigned long long)t.opaqueRowHits, (unsigned long long)t.sparseRowHits);
-                        appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu alpha5=%llu alphaPairHits=%llu alpha3dPairHits=%llu\n",
+                        appendReport("GPU2D_%c composeSamples=%llu inactiveBlend=%llu alpha=%llu alpha3d=%llu brightUp=%llu brightDown=%llu windowReject=%llu alpha5=%llu alphaPairHits=%llu alpha3dPairHits=%llu topOnlyBrightLines=%llu\n",
                             engine ? 'B' : 'A', (unsigned long long)g.composeDetailSamples,
                             (unsigned long long)c.inactiveBlendCalls, (unsigned long long)c.alphaBlend, (unsigned long long)c.special3DAlpha,
                             (unsigned long long)c.brightUp, (unsigned long long)c.brightDown,
                             (unsigned long long)c.windowRejects, (unsigned long long)c.alpha5Pixels,
-                            (unsigned long long)c.alphaPairHits,(unsigned long long)c.alpha3dPairHits);
+                            (unsigned long long)c.alphaPairHits,(unsigned long long)c.alpha3dPairHits,
+                            (unsigned long long)c.topOnlyBrightLines);
 #endif
                     }
 #if NOODS_PROFILE_LEVEL >= 2

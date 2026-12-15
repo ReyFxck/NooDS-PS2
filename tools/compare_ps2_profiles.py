@@ -21,7 +21,13 @@ METRICS = (
     "arm9.codeCapacityResets", "arm7.codeCapacityResets",
     "arm9.reclaims", "arm7.reclaims", "arm9.largestFree", "arm7.largestFree",
     "hitch.coreMs", "hitch.jitMs", "hitch.arm9Quota", "hitch.arm7Quota",
-
+) + tuple(
+    f"gpu2d_{engine}.{metric}"
+    for engine in ("a", "b")
+    for metric in ("textMs", "objMs", "composeMs", "brightnessMs",
+                   "objCacheRebuilds", "objCachePatches", "objPatchOps",
+                   "rectWindowLines", "topOnlyBrightLines", "inactiveBlend",
+                   "alpha5", "alphaPairHits")
 )
 
 
@@ -50,6 +56,9 @@ def parse(path):
                 current.update({f"{cpu}.{k}": v for k, v in fields.items()})
         elif current is not None and line.startswith("GPU3D polygonCalls="):
             current.update({f"gpu3d.{k}": v for k, v in fields.items()})
+        elif current is not None and line.startswith(("GPU2D_A ", "GPU2D_B ")):
+            engine = line.split()[0].lower()
+            current.update({f"{engine}.{k}": v for k, v in fields.items()})
         elif (current is not None and line.startswith(("hitch ", "hitchDetail "))
               and fields.get("scope") == "window" and fields.get("rank") == "1"):
             current.update({f"hitch.{k}": v for k, v in fields.items()})

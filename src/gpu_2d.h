@@ -126,6 +126,7 @@ struct Gpu2DComposeDetailCounters
     uint64_t calls = 0;
     uint64_t noBlendCalls = 0;
     uint64_t inactiveBlendCalls = 0;
+    uint64_t topOnlyBrightLines = 0;
     uint64_t blendedCalls = 0;
     uint64_t windowedCalls = 0;
     uint64_t pixels = 0;
@@ -150,11 +151,14 @@ struct Gpu2DRunProfile
     uint64_t phaseSamples[GPU2D_PROFILE_PHASE_COUNT] = {};
     uint32_t phaseSampleState[GPU2D_PROFILE_PHASE_COUNT] = {};
     uint64_t affineHiddenLines = 0;
+    uint64_t rectWindowLines = 0;
 #ifdef NOODS_PS2
     uint64_t objOrderHits = 0;
     uint64_t objOrderMisses = 0;
     uint64_t objOrderInvalidations = 0;
     uint64_t objOrderAvoidedRebuilds = 0;
+    uint64_t objOrderPatches = 0;
+    uint64_t objOrderPatchOperations = 0;
     uint64_t uniformBackdropLines = 0;
 #endif
 #if NOODS_PROFILE_LEVEL >= 2

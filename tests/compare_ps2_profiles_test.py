@@ -43,6 +43,10 @@ class ProfileComparison(unittest.TestCase):
             path.write_text(
                 "revision=a\nprofile=2 frame=60 fps=5\n"
                 f"GPU3D polygonCalls={polygons}\n"
+                f"GPU2D_A clearMs=0.2 objMs={quota} composeMs=3\n"
+                "GPU2D_A objCacheRebuilds=1 objCachePatches=20 rectWindowLines=99\n"
+                "GPU2D_B objCacheRebuilds=7 objCachePatches=2 rectWindowLines=8\n"
+                "GPU2D_A composeSamples=20 topOnlyBrightLines=15\n"
                 f"ARM7 attempts=100 quota={quota}\n"
                 "ARM7 compileMs=5 codeCapacityResets=1\n"
                 "ARM7 codeArena largestFree=131072 reclaims=2\n"
@@ -56,6 +60,10 @@ class ProfileComparison(unittest.TestCase):
         self.assertEqual(new[(2,60)]["arm7.reclaims"], "2")
         self.assertEqual(new[(2,60)]["hitch.coreMs"], "200")
         self.assertEqual(new[(2,60)]["hitch.arm7Quota"], "25")
+        self.assertEqual(old[(2,60)]["gpu2d_a.objMs"], "40")
+        self.assertEqual(new[(2,60)]["gpu2d_a.objCachePatches"], "20")
+        self.assertEqual(new[(2,60)]["gpu2d_b.rectWindowLines"], "8")
+        self.assertEqual(new[(2,60)]["gpu2d_a.topOnlyBrightLines"], "15")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             compare(old, new)

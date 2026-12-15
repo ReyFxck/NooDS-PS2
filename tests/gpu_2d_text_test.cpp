@@ -155,9 +155,9 @@ int main()
             assert(cache.blend(top,lower,ta,tb,hit)==expected);
             assert(cache.blend(top,lower,ta,tb,hit)==expected && hit);
         }
-        // Both zero coefficients collapse every pair to black, so the
-        // adaptive table must not be built for that redundant workload.
-        assert(cache.tableReady == (a != 0 || b != 0));
+        // A zero coefficient needs only one source (or black), so the
+        // adaptive pair table must never be built for that workload.
+        assert(cache.tableReady == (a != 0 && b != 0));
         cache.prepare(ta[32] | (unsigned(tb[32])<<8),false);
         for (unsigned i=0;i<100;++i)
         {
@@ -503,8 +503,8 @@ int main()
                 (threeD ? 8u : 0u) |
                 (objects ? 0x1010u : 0) | (window << 13) |
                 ((objects && n % 7 == 0) ? 0x8000u : 0));
-            gpu.writeWinH(0, 0xFFFF, 0x10A8);
-            gpu.writeWinH(1, 0xFFFF, 0x80F0);
+            gpu.writeWinH(0, 0xFFFF, n%3==0?randomWord():0x10A8);
+            gpu.writeWinH(1, 0xFFFF, n%3==0?randomWord():0x80F0);
             gpu.writeWinV(0, 0xFFFF, 0x00C0);
             gpu.writeWinV(1, 0xFFFF, 0x00C0);
             if (n % 11 == 0)
@@ -516,7 +516,8 @@ int main()
             else
             {
                 gpu.writeWinIn(0xFFFF, randomWord() & 0x3F3F);
-                gpu.writeWinOut(0xFFFF, randomWord() & 0x3F3F);
+                const unsigned out=randomWord()&0x3F3F;
+                gpu.writeWinOut(0xFFFF,n%13==0?(out&63u)*0x101u:out);
             }
             gpu.writeMosaic(0xFFFF, randomWord() & 0xFFFF);
             gpu.writeBldCnt(0xFFFF, blend);

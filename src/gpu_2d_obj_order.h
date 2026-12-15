@@ -62,6 +62,45 @@ inline bool gpu2dObjOrderChanged(const uint8_t *oldOam, const uint8_t *oam)
     return false;
 }
 
+// Classify only the attributes affecting a sprite's bucket membership.
+struct Gpu2DObjPlacement
+{
+    int pass, first, end;
+    bool operator==(const Gpu2DObjPlacement &other) const
+    {
+        return pass==other.pass && first==other.first && end==other.end;
+    }
+};
+
+inline Gpu2DObjPlacement gpu2dObjPlacement(const uint8_t *entry, bool window, int mosaicSize)
+{
+    const Gpu2DObjPlacement none{5,0,0};
+    static const uint8_t heights[16] = {
+        8,16,32,64, 8,8,16,32, 16,32,32,64, 0,0,0,0
+    };
+    const uint16_t attr0 = gpu2dLoad16(entry, 0);
+    if ((attr0 & 0x300) == 0x200) return none;
+    const bool objectWindow = (attr0 & 0xC00) == 0x800;
+    if (objectWindow && !window) return none;
+    const unsigned pass = objectWindow ? 0 : 1 + ((entry[5] >> 2) & 3);
+    const uint16_t attr1 = gpu2dLoad16(entry, 2);
+    int h = heights[((attr0 >> 12) & 12) | (attr1 >> 14)];
+    if ((attr0 & 0x300) == 0x300) h *= 2;
+    if (!h) return none;
+    int y = attr0 & 255;
+    if (y >= 192) y -= 256;
+    int first = std::max(0, y), end = y + h;
+    if (end <= 0) return none;
+    if ((attr0 & 0x1000) && mosaicSize > 1)
+    {
+        first = (first + mosaicSize - 1) / mosaicSize * mosaicSize;
+        end = (end + mosaicSize - 1) / mosaicSize * mosaicSize;
+    }
+    end = std::min(end, 192);
+    if (first >= end) return none;
+    return {int(pass),first,end};
+}
+
 // DS OBJ traversal: window objects first, then normal objects by priority,
 // stable in increasing OAM index within each priority. Classify each sprite
 // only once, then distribute its visible range in final rendering order.
@@ -71,38 +110,15 @@ inline void gpu2dBuildObjBuckets(Gpu2DObjLineBucket (&buckets)[192],
     for (auto& bucket : buckets)
         bucket.windowCount = bucket.normalCount = 0;
 
-    static const uint8_t heights[16] = {
-        8,16,32,64, 8,8,16,32, 16,32,32,64, 0,0,0,0
-    };
     struct Visible { uint8_t index, first, end; };
     Visible ordered[5][128];
     unsigned counts[5] = {};
     for (unsigned i = 0; i < 128; ++i)
     {
-        const uint8_t *entry = oam + i * 8;
-        const uint16_t attr0 = gpu2dLoad16(entry, 0);
-        if ((attr0 & 0x300) == 0x200) continue;
-        const bool objectWindow = (attr0 & 0xC00) == 0x800;
-        if (objectWindow && !window) continue;
-        const unsigned pass = objectWindow ? 0 : 1 + ((entry[5] >> 2) & 3);
-        const uint16_t attr1 = gpu2dLoad16(entry, 2);
-        int h = heights[((attr0 >> 12) & 12) | (attr1 >> 14)];
-        if ((attr0 & 0x300) == 0x300) h *= 2;
-        if (!h) continue;
-        int y = attr0 & 255;
-        if (y >= 192) y -= 256;
-        int first = std::max(0, y), end = y + h;
-        if (end <= 0) continue;
-        if ((attr0 & 0x1000) && mosaicSize > 1)
-        {
-            first = (first + mosaicSize - 1) / mosaicSize * mosaicSize;
-            end = (end + mosaicSize - 1) / mosaicSize * mosaicSize;
-        }
-        end = std::min(end, 192);
-        if (first >= end) continue;
-        ordered[pass][counts[pass]++] = {
-            static_cast<uint8_t>(i), static_cast<uint8_t>(first),
-            static_cast<uint8_t>(end)};
+        const auto place=gpu2dObjPlacement(oam+i*8,window,mosaicSize);
+        if (place.pass==5) continue;
+        ordered[place.pass][counts[place.pass]++] = {
+            static_cast<uint8_t>(i), static_cast<uint8_t>(place.first), static_cast<uint8_t>(place.end)};
     }
     for (unsigned pass = 0; pass < 5; ++pass)
         for (unsigned i = 0; i < counts[pass]; ++i)
@@ -116,6 +132,74 @@ inline void gpu2dBuildObjBuckets(Gpu2DObjLineBucket (&buckets)[192],
                 else ++bucket.normalCount;
             }
         }
+}
+
+// Small OAM edits (cursor, menu sprites) need not rebuild all 192 rows.
+// First collect changes and bound the total bucket operations. Remove
+// every changed old entry before inserting any new one, so the live OAM
+// priority key is valid for all entries that remain in a bucket.
+// Returning false requires a full rebuild (also on an invariant failure).
+inline bool gpu2dPatchObjBuckets(Gpu2DObjLineBucket (&buckets)[192],
+    const uint8_t *oldOam,const uint8_t *oam,bool window,int mosaicSize,
+    unsigned &changed,unsigned &operations)
+{
+    struct Edit { uint8_t index; Gpu2DObjPlacement before,after; };
+    Edit edits[4];
+    changed=operations=0;
+    for(unsigned i=0;i<128;++i)
+    {
+        const unsigned off=i*8;
+        if (!(((gpu2dLoad32(oldOam,off)^gpu2dLoad32(oam,off))&0xC000DFFFu) ||
+            ((oldOam[off+5]^oam[off+5])&0x0Cu))) continue;
+        const auto before=gpu2dObjPlacement(oldOam+off,window,mosaicSize);
+        const auto after=gpu2dObjPlacement(oam+off,window,mosaicSize);
+        if (before==after) continue;
+        operations+=(before.end-before.first)+(after.end-after.first);
+        if (changed==4 || operations>64) return false;
+        edits[changed++]={static_cast<uint8_t>(i),before,after};
+    }
+    for(unsigned k=0;k<changed;++k)
+    {
+        const auto &edit=edits[k];
+        for(int line=edit.before.first;line<edit.before.end;++line)
+        {
+            auto &b=buckets[line];
+            const unsigned count=b.windowCount+b.normalCount;
+            const unsigned start=edit.before.pass==0?0:b.windowCount;
+            const unsigned end=edit.before.pass==0?b.windowCount:count;
+            auto *at=std::find(b.order+start,b.order+end,edit.index);
+            if (at==b.order+end) return false;
+            std::memmove(at,at+1,b.order+count-at-1);
+            if(edit.before.pass==0) --b.windowCount; else --b.normalCount;
+        }
+    }
+    const auto key=[&](unsigned index) {
+        const auto *entry=oam+index*8;
+        const unsigned pass=((entry[1]&12u)==8u)?0u:1u+((entry[5]>>2)&3u);
+        return (pass<<7)|index;
+    };
+    for(unsigned k=0;k<changed;++k)
+    {
+        const auto &edit=edits[k];
+        const unsigned wanted=(unsigned(edit.after.pass)<<7)|edit.index;
+        for(int line=edit.after.first;line<edit.after.end;++line)
+        {
+            auto &b=buckets[line];
+            const unsigned count=b.windowCount+b.normalCount;
+            if(count>=128) return false;
+            unsigned lo=edit.after.pass==0?0:b.windowCount;
+            unsigned hi=edit.after.pass==0?b.windowCount:count;
+            while(lo<hi)
+            {
+                const unsigned mid=(lo+hi)/2;
+                if(key(b.order[mid])<wanted) lo=mid+1; else hi=mid;
+            }
+            std::memmove(b.order+lo+1,b.order+lo,count-lo);
+            b.order[lo]=edit.index;
+            if(edit.after.pass==0) ++b.windowCount; else ++b.normalCount;
+        }
+    }
+    return true;
 }
 
 #endif

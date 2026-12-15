@@ -102,5 +102,61 @@ int main()
                 assert(b.order[k] == expected[k]);
         }
     }
+    // Compare incremental changes against full reconstruction for small
+    // cursor-like movements, disabled sprites, repriority and type changes.
+    // Dense/large edits must gracefully request the full rebuild.
+    unsigned patches=0, fallbacks=0, semanticNoops=0;
+    for(unsigned trial=0;trial<2400;++trial)
+    {
+        const bool window=trial%2;
+        const int mosaic=1+trial%16;
+        for(unsigned i=0;i<128;++i)
+        {
+            auto *entry=oam+i*8;
+            entry[0]=rng()%192;
+            entry[1]=(rng()%4==0?8:0)|(rng()%7==0?16:0);
+            entry[3]=0; // Small 8x8 sprites.
+            entry[5]=rng()&12;
+        }
+        gpu2dBuildObjBuckets(buckets,oam,window,mosaic);
+        std::memcpy(changed,oam,sizeof(oam));
+        const unsigned edits=trial%17==0?16:1+trial%4;
+        for(unsigned n=0;n<edits;++n)
+        {
+            const unsigned i=rng()%128, off=i*8;
+            switch((trial+n)%7)
+            {
+                case 0: changed[off]++; break;
+                case 1: changed[off+5]^=4; break;
+                case 2: changed[off+1]^=8; break;
+                case 3: changed[off+1]^=2; break;
+                case 4: changed[off+2]^=63; break;
+                case 5: changed[off+3]^=0xC0; break;
+                case 6: changed[off+1]^=0x10; break;
+            }
+        }
+        unsigned count=0,operations=0;
+        if(gpu2dPatchObjBuckets(buckets,oam,changed,window,mosaic,count,operations))
+        {
+            if(count) { ++patches; assert(operations<=64&&count<=4); }
+            else ++semanticNoops;
+        }
+        else
+        {
+            ++fallbacks;
+            gpu2dBuildObjBuckets(buckets,changed,window,mosaic);
+        }
+        Gpu2DObjLineBucket expected[192]={};
+        gpu2dBuildObjBuckets(expected,changed,window,mosaic);
+        for(unsigned y=0;y<192;++y)
+        {
+            const auto &a=buckets[y],&b=expected[y];
+            assert(a.windowCount==b.windowCount&&a.normalCount==b.normalCount);
+            assert(!std::memcmp(a.order,b.order,a.windowCount+a.normalCount));
+        }
+    }
+    assert(patches>500&&fallbacks>50&&semanticNoops>100);
+    std::printf("OAM patch: %u incremental, %u full rebuilds, %u semantic no-ops\n",
+        patches,fallbacks,semanticNoops);
     std::puts("gpu_obj_order_test: OK");
 }

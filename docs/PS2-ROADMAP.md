@@ -404,3 +404,39 @@ Upload GS permaneceu em 0,11 ms/frame.
 
 Sem frameskip, quantum alterado, mudança de capacidade nominal do cache,
 redução de qualidade, nem alteração em 3D/VU.
+
+### Lote 2D — transições, janelas e OAM
+
+Após 949ee38 (CI com as quatro variantes ELF aprovada):
+
+- **46, 48:** mudanças pequenas na classificação de OBJ alteram
+  diretamente as listas de linhas afetadas, mantendo prioridade e ordem
+  OAM. Limite conservador de 4 sprites e 64 operações de bucket; mudanças
+  maiores, configuração diferente ou quebra de invariante reconstroem
+  todas as listas. Mudanças sem efeito na classificação não fazem
+  reconstrução. OAM, paleta e VRAM de desenho continuam lidos ao vivo.
+- **49:** Win0/Win1 sem OBJ-window efetiva são preenchidas por intervalos
+  contíguos, com resumo AND/OR calculado pela cobertura e interseção.
+  Win0 continua prioritária. OBJ-window com máscara igual à externa
+  deixa de renderizar sprites inúteis nos modos de display DS definidos.
+- **50–51:** detectar BLDCNT sem efeito observável, incluindo modo 0,
+  alvos faltantes e janela que mascara os efeitos. Semi-OBJ e alpha 3D
+  continuam protegidos. Em texto sem OBJ/3D que necessita apenas do
+  topo, eliminar clear/leituras da camada inferior e compor brilho
+  RGB5 diretamente. Alpha com só uma contribuição evita tabela de
+  pares e usa três consultas (ou cópia RGB5→RGB6 no coeficiente 16).
+  Master brightness reutiliza a última transformação em sequências
+  de cor idêntica, sem manter cache cruzando scanlines.
+- **85–92:** perfil expõe objCachePatches, objPatchOps, rectWindowLines
+  e topOnlyBrightLines (amostrado); comparador inclui tempos e métricas
+  individuais de cada engine 2D.
+- **55, 93–96:** 30.000 combinações de janelas com sentinelas e
+  comparação por pixel; BLDCNT completo e matemática de brilho,
+  2.400 sequências de edição OAM, comparação de scanlines e captura.
+  A referência portátil usa a seleção direta de OBJ em vez da cache
+  incremental. A checagem de compilação de produção permanece ativa.
+
+Sem alteração nos clocks, frameskip, 3D/VU, resolução, áudio ou
+comportamento de mapa JIT. O limite de edição incremental é uma escolha
+conservadora; ganhos reais e comportamento em títulos variados aguardam
+medição no PS2/ARMSX2.

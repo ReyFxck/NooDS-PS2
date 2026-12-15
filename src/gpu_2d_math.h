@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <algorithm>
 
 inline uint8_t gpu2dAlphaTerm(uint8_t channel, uint8_t factor)
 {
@@ -215,6 +216,78 @@ inline uint32_t gpu2dRgb5ToRgb6(uint32_t color)
         ((color & 0x7C00u) << 3);
 }
 
+// When a coefficient is zero, alpha uses only one RGB5 source.
+// Blend output intentionally drops all metadata, unlike an ordinary copy.
+inline uint32_t gpu2dSingleAlpha5(uint32_t color,const uint8_t *table)
+{
+    return table[(color&31u)<<1] | (uint32_t(table[(color>>4)&62u])<<6) |
+        (uint32_t(table[(color>>9)&62u])<<12);
+}
+
+inline uint32_t gpu2dBrightRgb6(uint32_t color,const uint8_t *table)
+{
+    return table[color&63u] | (uint32_t(table[(color>>6)&63u])<<6) |
+        (uint32_t(table[(color>>12)&63u])<<12);
+}
+
+// Flat-colored UI tiles and backdrops often repeat for several pixels.
+// Keep the last transformed RGB6 value; metadata is excluded exactly as
+// in the scalar brightness formula. No persistent palette/state cache.
+inline void gpu2dApplyBrightnessLine(uint32_t *pixels,unsigned count,const uint8_t *table)
+{
+    uint32_t previous=~0u, result=0;
+    for(unsigned i=0;i<count;++i)
+    {
+        const uint32_t key=pixels[i]&0x3FFFFu;
+        if (key!=previous)
+        {
+            previous=key;
+            result=gpu2dBrightRgb6(key,table);
+        }
+        pixels[i]=result;
+    }
+}
+
+// Evaluate rectangular WIN0/WIN1 with no effective object window. Both
+// range endpoints are already normalized to [0,256]. WIN0 has priority;
+// compute exact visibility counts (including fully overlapping windows)
+// so all/any masks remain correct without scanning the 256 pixels.
+inline void gpu2dBuildRectWindow(uint8_t *output,int x0,int e0,int x1,int e1,
+    uint8_t m0,uint8_t m1,uint8_t outside,uint8_t &all,uint8_t &any)
+{
+    const int len0=std::max(0,e0-x0), len1=std::max(0,e1-x1);
+    const int overlap=std::max(0,std::min(e0,e1)-std::max(x0,x1));
+    const int visible1=len1-overlap;
+    const int visibleOutside=256-len0-visible1;
+    all=0x3F; any=0;
+    if(visibleOutside)
+    {
+        gpu2dFillBytes(output,256,outside);
+        all&=outside; any|=outside;
+    }
+    if(visible1)
+    {
+        gpu2dFillBytes(output+x1,len1,m1);
+        all&=m1; any|=m1;
+    }
+    if(len0)
+    {
+        gpu2dFillBytes(output+x0,len0,m0);
+        all&=m0; any|=m0;
+    }
+}
+
+// Only a real selected target can change a pixel. Semi-transparent OBJ
+// can force alpha even when the ordinary mode is 0/brighten/darken.
+// Callers must exclude 3D, whose alpha rule is separate.
+inline bool gpu2dBlendUnobservable(uint16_t control,bool objects,bool effects)
+{
+    if(!effects) return true;
+    const unsigned mode=(control>>6)&3u;
+    const bool first=(control&0x3Fu)!=0, second=(control&0x3F00u)!=0;
+    return !(objects && second) && !(mode==1 && first && second) && !(mode>=2 && first);
+}
+
 // Both source pixels have RGB5 lanes. The 64-entry tables already
 // contain independently truncated RGB6 contributions; use even entries
 // directly rather than expanding both pixels before compositing.
@@ -265,6 +338,7 @@ struct Gpu2DAlpha5Cache
     unsigned coefficientKey = ~0u;
     uint32_t lastKey=~0u, lastValue=0;
     uint32_t colorKeyMask=0x3FFFFFFFu;
+    uint8_t singleSource=0;
     unsigned misses=0;
     bool tableReady=false, allowTable=true;
     Gpu2DAlpha5Table table;
@@ -277,6 +351,8 @@ struct Gpu2DAlpha5Cache
             // Keep cache keys stable across changes in an invisible layer.
             colorKeyMask = ((key & 0xFFu) ? 0x7FFFu : 0u) |
                 ((key & 0xFF00u) ? 0x3FFF8000u : 0u);
+            singleSource = (key&0xFFu) ? ((key&0xFF00u)?0:1) :
+                ((key&0xFF00u)?2:3);
             misses=0; tableReady=false; allowTable=persistent;
         }
     }
@@ -296,14 +372,27 @@ struct Gpu2DAlpha5Cache
         {
             keys[slot] = key;
             valid |= 1u << slot;
-            // Do not build a table for short-lived coefficient settings.
-            if (allowTable && !tableReady && ++misses>=512)
+            if (singleSource)
             {
-                table.build(a,b);
-                tableReady=true;
+                if (singleSource==3) values[slot]=0;
+                else if (singleSource==1)
+                    values[slot]=(coefficientKey&0xFFu)==32?
+                        gpu2dRgb5ToRgb6(top)&0x3FFFFu:gpu2dSingleAlpha5(top,a);
+                else
+                    values[slot]=(coefficientKey&0xFF00u)==0x2000u?
+                        gpu2dRgb5ToRgb6(lower)&0x3FFFFu:gpu2dSingleAlpha5(lower,b);
             }
-            values[slot] = tableReady ? table.blend(top,lower) :
-                gpu2dBlendAlpha5(top, lower, a, b);
+            else
+            {
+                // Only a real two-source blend needs a pair table.
+                if (allowTable && !tableReady && ++misses>=512)
+                {
+                    table.build(a,b);
+                    tableReady=true;
+                }
+                values[slot] = tableReady ? table.blend(top,lower) :
+                    gpu2dBlendAlpha5(top, lower, a, b);
+            }
         }
         lastKey=key; lastValue=values[slot];
         return lastValue;

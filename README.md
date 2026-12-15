@@ -529,3 +529,19 @@ das janelas gráficas nos piores frames). O comparador avisa quando as
 cargas de instruções ou geometria divergem; não trate essa diferença de
 FPS como um ganho isolado da revisão. As otimizações 2D de janela
 uniforme e cache de alpha preservam o cálculo exato de cores.
+
+### Transições 2D: janelas, sprites e brilho
+
+Janelas retangulares sem OBJ-window efetiva usam preenchimentos
+contíguos, preservando a prioridade Win0. Edições pequenas de
+OAM (até quatro sprites e 64 operações de bucket) atualizam as listas
+afetadas; alterações maiores usam a reconstrução completa. Quando não
+há OBJ/3D e o efeito depende apenas do topo, a composição dispensa
+a camada inferior. Alpha com uma só contribuição não constrói tabela
+de pares; os efeitos de brilho preservam suas truncagens originais.
+
+Os novos contadores são `objCachePatches`, `objPatchOps`,
+`rectWindowLines` e `topOnlyBrightLines` (amostrado no nível 2).
+O comparador de perfis exibe os tempos individuais A/B. Os testes
+portáteis comparam janelas, OAM e scanlines com caminhos de referência;
+desempenho no hardware ainda deve ser medido.

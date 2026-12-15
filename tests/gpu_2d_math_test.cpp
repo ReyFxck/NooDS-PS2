@@ -58,6 +58,74 @@ bool testBlendMath()
     return true;
 }
 
+bool testTransitionHelpers()
+{
+    for(unsigned trial=0;trial<30000;++trial)
+    {
+        int a=nextRandom()%257,b=nextRandom()%257,c=nextRandom()%257,d=nextRandom()%257;
+        if(a>b) std::swap(a,b);
+        if(c>d) std::swap(c,d);
+        if(trial%5==0) a=b;
+        if(trial%7==0) c=d;
+        const uint8_t m0=nextRandom()&63,m1=nextRandom()&63,out=nextRandom()&63;
+        uint8_t mask[258],all=0,any=0,expectedAll=63,expectedAny=0;
+        std::memset(mask,0xA5,sizeof(mask));
+        gpu2dBuildRectWindow(mask+1,a,b,c,d,m0,m1,out,all,any);
+        for(int x=0;x<256;++x)
+        {
+            const uint8_t expected=x>=a&&x<b?m0:x>=c&&x<d?m1:out;
+            if(mask[x+1]!=expected) return false;
+            expectedAll&=expected; expectedAny|=expected;
+        }
+        if(mask[0]!=0xA5||mask[257]!=0xA5||all!=expectedAll||any!=expectedAny) return false;
+    }
+    for(unsigned control=0;control<0x4000;++control)
+    for(bool obj:{false,true})
+    {
+        bool observable=false;
+        for(unsigned top=0;top<6;++top)
+        for(unsigned lower=0;lower<6;++lower)
+        {
+            observable|=gpu2dBlendAction(control,top,lower,false)!=0;
+            if(obj&&top==4) observable|=gpu2dBlendAction(control,top,lower,true)!=0;
+        }
+        if(gpu2dBlendUnobservable(control,obj,true)==observable ||
+            !gpu2dBlendUnobservable(control,obj,false)) return false;
+    }
+    for(unsigned factor=0;factor<=16;++factor)
+    for(bool brighten:{false,true})
+    {
+        uint8_t table[64];
+        for(unsigned c=0;c<64;++c)
+            table[c]=brighten?gpu2dBrightIncrease(c,factor):gpu2dBrightDecrease(c,factor);
+        uint32_t colors[258],reference[258];
+        for(unsigned i=0;i<258;++i)
+        {
+            const uint32_t color=i%3?nextRandom():0xABCD55FFu;
+            colors[i]=reference[i]=color;
+        }
+        for(unsigned i=1;i<257;++i)
+        {
+            const uint32_t color=reference[i]; uint32_t expected=0;
+            for(unsigned shift=0;shift<18;shift+=6)
+            {
+                const unsigned c=(color>>shift)&63u;
+                expected|=(brighten?c+(63-c)*factor/16:c-c*factor/16)<<shift;
+            }
+            reference[i]=expected;
+        }
+        gpu2dApplyBrightnessLine(colors+1,256,table);
+        if(std::memcmp(colors,reference,sizeof(colors))) return false;
+        for(unsigned color=0;color<32768;++color)
+        {
+            const uint32_t raw=color|0xA5008000u;
+            if(gpu2dSingleAlpha5(raw,table)!=gpu2dBrightRgb6(gpu2dRgb5ToRgb6(raw),table))
+                return false;
+        }
+    }
+    return true;
+}
+
 bool testNativeLoads()
 {
     uint8_t data[128];
@@ -520,6 +588,7 @@ bool testSparseTiles()
 
 int main()
 {
+    if (!testTransitionHelpers()) { std::fprintf(stderr,"transition math mismatch\n"); return 1; }
     if (!testSparseTiles<4,uint32_t>() || !testSparseTiles<8,uint64_t>()) return 1;
     if (!testScanlineCaches()) { std::fprintf(stderr, "scanline cache mismatch\n"); return 1; }
     if (!testWrapPowerOfTwo())

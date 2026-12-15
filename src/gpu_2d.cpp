@@ -376,6 +376,9 @@ void Gpu2D::drawScanline(int line)
 #ifdef NOODS_PS2_PORTABLE_TEST
     if (referenceTextRenderer) textTopOnly = textBlendFast = false;
 #endif
+    // When ordinary text has no OBJ/3D and only the top pixel is
+    // observable, neither the lower color nor its priority/ID is read.
+    const bool topOnlyNoLower = textTopOnly && textBlendFast && noSpecialAlpha;
     // Reload the internal registers at the start of the frame
     if (line == 0)
     {
@@ -394,7 +397,6 @@ void Gpu2D::drawScanline(int line)
     // Affine backgrounds also need their internal coordinates advanced.
     const uint8_t masterBrightMode = (masterBright >> 14) & 0x3;
     const uint8_t masterBrightFactor = std::min(masterBright & 0x1F, 16);
-    const uint8_t blendMode = (bldCnt >> 6) & 0x3;
     if (engine && plainTextMode && masterBrightFactor == 16 &&
         (masterBrightMode == 1 || masterBrightMode == 2) &&
         ((dispCnt >> 16) & 3u) != 3)
@@ -475,7 +477,7 @@ void Gpu2D::drawScanline(int line)
         if (!textTopOnly || (dispCnt & BIT(12)))
             gpu2dFillBytes(priorities[0], 256 * sizeof(uint8_t), 4);
         gpu2dFillBytes(blendBits[0], 256 * sizeof(uint8_t), 5);
-        if (bldCnt != 0)
+        if (bldCnt != 0 && !topOnlyNoLower)
         {
             gpu2dFill32(layers[1], 256, backdrop);
             gpu2dFillBytes(priorities[1], 256 * sizeof(uint8_t), 4);
@@ -487,7 +489,17 @@ void Gpu2D::drawScanline(int line)
     // drawObjects() still renders all window sprites first so later normal
     // sprites observe the complete object-window mask.
     if (dispCnt & BIT(12))
-        drawObjects(line, (dispCnt & BIT(15)) != 0);
+    {
+        bool effectiveObjWindow=(dispCnt & BIT(15))!=0;
+        // OBJ-window pixels have no effect when their mask matches outside.
+        // Keep the FIFO/unimplemented mode and the reference path intact.
+#ifdef NOODS_PS2_PORTABLE_TEST
+        if (!referenceTextRenderer)
+#endif
+        if (((dispCnt>>16)&3u)!=3 && uint8_t(winOut)==uint8_t(winOut>>8))
+            effectiveObjWindow=false;
+        drawObjects(line,effectiveObjWindow);
+    }
     if ((dispCnt & 0x0000E000u) && !windowMaskReady)
         buildWindowMask(line);
 
@@ -637,8 +649,8 @@ void Gpu2D::drawScanline(int line)
         // whole scanline or lack their required target are unobservable.
         // Use the packed RGB conversion without traversing the blend tree.
         const bool inactiveBlend = textBlendFast && !has3D &&
-            (!(windowAnyMask & BIT(5)) ||
-             (!(bldCnt & 0x3F00u) && (blendMode < 2 || !(bldCnt & 0x3Fu))));
+            gpu2dBlendUnobservable(bldCnt,(dispCnt&BIT(12))!=0,
+                (windowAnyMask&BIT(5))!=0);
         if (bldCnt == 0 || inactiveBlend)
         {
             GPU2D_DETAIL_INC(composeDetail, noBlendCalls, 1);
@@ -712,7 +724,29 @@ void Gpu2D::drawScanline(int line)
                 noWindows ? 0 : 1);
             GPU2D_DETAIL_INC(composeDetail, pixels, 256);
 
-            if (textBlendFast)
+            if (topOnlyNoLower)
+            {
+                // Only brightness can reach here: alpha/no-effect cases
+                // were handled above. Never touch uninitialized lower slots.
+                const uint8_t *table=mode==2?blendBrightUp:blendBrightDown;
+                const uint8_t targets=bldCnt&0x3Fu;
+                for (int i=0;i<256;++i)
+                {
+                    const uint32_t raw=layers[0][i];
+                    const bool apply=(targets&BIT(blendBits[0][i])) &&
+                        (effectsUnmasked || (windowMask[i]&BIT(5)));
+                    if (apply)
+                    {
+                        output[i]=gpu2dSingleAlpha5(raw,table);
+                        GPU2D_DETAIL_INC(composeDetail,brightUp,mode==2);
+                        GPU2D_DETAIL_INC(composeDetail,brightDown,mode==3);
+                    }
+                    else output[i]=gpu2dRgb5ToRgb6(raw);
+                    GPU2D_DETAIL_INC(composeDetail,directWrites,1);
+                }
+                GPU2D_DETAIL_INC(composeDetail,topOnlyBrightLines,1);
+            }
+            else if (textBlendFast)
             {
                 // Resolve BLDCNT's decision tree only when its value changes,
                 // rather than performing variable shifts and numerous mode
@@ -1073,6 +1107,13 @@ void Gpu2D::drawScanline(int line)
                     gpu2dFill32(&framebuffer[line * 256], 256, 0x3FFFFu);
                     break;
                 }
+#ifdef NOODS_PS2_PORTABLE_TEST
+                if (!referenceTextRenderer)
+#endif
+                {
+                    gpu2dApplyBrightnessLine(&framebuffer[line*256],256,masterBrightUp);
+                    break;
+                }
                 for (int i = 0; i < 256; i++)
                 {
                     uint32_t *pixel =
@@ -1096,6 +1137,13 @@ void Gpu2D::drawScanline(int line)
                 if (factor == 16)
                 {
                     gpu2dFill32(&framebuffer[line * 256], 256, 0);
+                    break;
+                }
+#ifdef NOODS_PS2_PORTABLE_TEST
+                if (!referenceTextRenderer)
+#endif
+                {
+                    gpu2dApplyBrightnessLine(&framebuffer[line*256],256,masterBrightDown);
                     break;
                 }
                 for (int i = 0; i < 256; i++)
@@ -1129,11 +1177,18 @@ FORCE_INLINE void Gpu2D::buildWindowMask(int line)
         line >= winY1[0] && line < winY2[0];
     const bool win1Y = (dispCnt & BIT(14)) &&
         line >= winY1[1] && line < winY2[1];
-    const bool objWindow = (dispCnt & BIT(15)) != 0;
+    bool objWindow = (dispCnt & BIT(15)) != 0;
     const uint8_t win0Mask = static_cast<uint8_t>(winIn);
     const uint8_t win1Mask = static_cast<uint8_t>(winIn >> 8);
     const uint8_t objMask = static_cast<uint8_t>(winOut >> 8);
     const uint8_t outsideMask = static_cast<uint8_t>(winOut);
+#ifdef NOODS_PS2_PORTABLE_TEST
+    const bool optimizedWindow=!referenceTextRenderer;
+#else
+    constexpr bool optimizedWindow=true;
+#endif
+    if (optimizedWindow && !core->isGbaMode() && ((dispCnt>>16)&3u)!=3 &&
+        objMask==outsideMask) objWindow=false;
     const uint32_t *frameLine = &framebuffer[line * 256];
 
     // A uniform effective window does not need to inspect OBJ pixels
@@ -1150,6 +1205,17 @@ FORCE_INLINE void Gpu2D::buildWindowMask(int line)
         std::memset(windowMask, outsideMask, sizeof(windowMask));
         windowAllMask = windowAnyMask = outsideMask & 0x3F;
         windowMaskReady = true;
+        return;
+    }
+    if (optimizedWindow && !objWindow)
+    {
+        gpu2dBuildRectWindow(windowMask,win0Y?winX1[0]:0,win0Y?winX2[0]:0,
+            win1Y?winX1[1]:0,win1Y?winX2[1]:0,win0Mask,win1Mask,outsideMask,
+            windowAllMask,windowAnyMask);
+        windowMaskReady=true;
+#ifdef NOODS_PROFILE
+        if (profileEnabled) runProfile.rectWindowLines++;
+#endif
         return;
     }
     uint8_t allMask = 0x3F, anyMask = 0;
@@ -2733,21 +2799,35 @@ void Gpu2D::drawObjects(int line, bool window)
     uint8_t priorityCount[4] = {};
 
 #ifdef NOODS_PS2
-    const bool cacheable = !gba && !Settings::getThreaded2D() && line >= 0 && line < 192;
+    const bool cacheable = !gba && !Settings::getThreaded2D() && line >= 0 && line < 192
+#ifdef NOODS_PS2_PORTABLE_TEST
+        && !referenceTextRenderer
+#endif
+        ;
     if (cacheable)
     {
         bool rebuild = !objBucketsValid || objCacheWindow != window ||
             objCacheMosaic != objMosaicSize;
         if (!rebuild && std::memcmp(objOamSnapshot, oam, 1024) != 0)
         {
-            rebuild = gpu2dObjOrderChanged(objOamSnapshot, oam);
+            unsigned changed=0, operations=0;
+            rebuild = !gpu2dPatchObjBuckets(objLineBuckets,objOamSnapshot,oam,
+                window,objMosaicSize,changed,operations);
             // Keep the snapshot current even when only X, palette, tile
             // or affine coefficients changed.
             if (!rebuild)
             {
                 std::memcpy(objOamSnapshot, oam, 1024);
 #ifdef NOODS_PROFILE
-                if (profileEnabled) runProfile.objOrderAvoidedRebuilds++;
+                if (profileEnabled)
+                {
+                    if (changed)
+                    {
+                        runProfile.objOrderPatches++;
+                        runProfile.objOrderPatchOperations+=operations;
+                    }
+                    else runProfile.objOrderAvoidedRebuilds++;
+                }
 #endif
             }
         }
