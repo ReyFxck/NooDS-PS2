@@ -440,3 +440,35 @@ Sem alteração nos clocks, frameskip, 3D/VU, resolução, áudio ou
 comportamento de mapa JIT. O limite de edição incremental é uma escolha
 conservadora; ganhos reais e comportamento em títulos variados aguardam
 medição no PS2/ARMSX2.
+
+### Lote — reaproveitamento JIT sem sobrescrita prematura
+
+Perfil 949ee38 (não inclui a revisão f5b8092 dos sprites/janelas):
+na janela final o ARM7 ficou em 71,13% de JIT e 0 recusas por quota,
+contra 42,20% e 14.245 na revisão 46f2114; zero resets por capacidade.
+Nos seis registros ocorreram 5 reclaims (2 ARM9, 3 ARM7), recuperando
+290.284 bytes, sem falhas. As cenas tardias não são equivalentes em
+geometria e carga de instruções. O log ARMSX2 tem 376 mensagens de
+"rec block discard" contra 15 no teste anterior; não é uma medição
+direta do custo nem prova causal, mas justifica investigar reemissão
+de EE em endereços usados.
+
+- A arena mantém uma marca máxima de endereços efetivamente emitidos.
+  Reservas preferem o espaço ainda não comprometido, antes do best-fit
+  dos intervalos recuperados. Resets lógicos preservam a marca;
+  desligamento/reinicialização da alocação zera a marca. O espaço
+  anterior continua disponível sem realocar código, inclusive quando
+  uma reconstrução funde o intervalo livre com o final nunca usado.
+- A contagem de bytes reemitidos é acumulada por arena, não por janela.
+  O perfil registra virginBytes, reusedBytesTotal, windowRetires,
+  reclaimMs e maxReclaimMs. O tempo de reclaim faz parte de compileMs;
+  não deve ser somado novamente. Comparador exibe as novas métricas.
+- Testes mantêm as sentinelas de código vivo, verificam a preferência
+  por novos endereços, split após reset de mapa, fallback para best
+  fit quando esgotado, contadores e 10.000 alocações aleatórias.
+- Mantém os limites de memória e metadados (2048), a quota e as
+  verificações diferenciais, instruções geradas e sincronização do I-cache.
+
+O ganho de velocidade e a eventual redução de discards do emulador
+externo ainda precisam ser medidos; o PS2 físico não possui esse
+nível externo de recompilação.

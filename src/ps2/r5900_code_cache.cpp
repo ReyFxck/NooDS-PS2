@@ -39,7 +39,7 @@ void R5900CodeCache::shutdown()
 
 void R5900CodeCache::reset()
 {
-    arena.reset(size);
+    arena.clear();
 }
 
 uint32_t *R5900CodeCache::reserveWords(size_t wordCount)

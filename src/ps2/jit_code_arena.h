@@ -22,20 +22,42 @@ public:
     void reset(size_t capacity)
     {
         size = capacity;
+        highWater = 0;
+        reused = 0;
+        clear();
+    }
+
+    // Invalidating guest maps frees every block, but already emitted EE
+    // addresses can remain in a hosting emulator's recompilation cache.
+    // Preserve the committed high-water mark across such logical resets.
+    void clear()
+    {
         used = 0;
         holes.clear();
         if (size) holes.push_back({0, size});
         pending = invalid;
-        reserved = 0;
+        pendingOffset = reserved = 0;
         largest = size;
     }
 
     size_t reserve(size_t bytes)
     {
         pending = invalid;
-        reserved = 0;
+        pendingOffset = reserved = 0;
         if (!bytes || (bytes & 3u) || bytes > largest) return invalid;
-        // Best fit preserves larger contiguous intervals for large blocks.
+        // Prefer addresses never committed in this arena lifetime. This
+        // delays rewriting executable addresses in nested emulators and
+        // retains a linear emission path when ample untouched space exists.
+        if (!holes.empty() && bytes <= size-highWater &&
+            holes.back().end==size && holes.back().begin<=highWater)
+        {
+            pending=holes.size()-1;
+            pendingOffset=highWater;
+            reserved=bytes;
+            return pendingOffset;
+        }
+        // Once untouched space cannot satisfy the reservation, best fit
+        // preserves larger contiguous intervals for large blocks.
         size_t best = invalid, bestSize = invalid;
         for (size_t i = 0; i < holes.size(); ++i)
         {
@@ -48,19 +70,34 @@ public:
         }
         if (best == invalid) return invalid;
         pending = best; reserved = bytes;
-        return holes[best].begin;
+        pendingOffset=holes[best].begin;
+        return pendingOffset;
     }
 
     bool commit(size_t bytes)
     {
         if (pending == invalid || bytes > reserved || !bytes || (bytes & 3u))
             return false;
-        const bool wasLargest = holes[pending].end - holes[pending].begin == largest;
-        holes[pending].begin += bytes;
+        const Span hole=holes[pending];
+        const size_t end=pendingOffset+bytes;
+        const bool wasLargest = hole.end-hole.begin == largest;
+        if(pendingOffset==hole.begin)
+        {
+            holes[pending].begin=end;
+            if(end==hole.end) holes.erase(holes.begin()+pending);
+        }
+        else
+        {
+            // A logical reset/rebuild may merge the virgin tail with a
+            // previously used hole. Keep that prefix available.
+            holes[pending].end=pendingOffset;
+            if(end<hole.end) holes.insert(holes.begin()+pending+1,{end,hole.end});
+        }
+        if(pendingOffset<highWater)
+            reused+=std::min(bytes,highWater-pendingOffset);
+        highWater=std::max(highWater,end);
         used += bytes;
-        if (holes[pending].begin == holes[pending].end)
-            holes.erase(holes.begin() + pending);
-        pending = invalid; reserved = 0;
+        pending = invalid; pendingOffset=reserved=0;
         if (wasLargest) refreshLargest();
         return true;
     }
@@ -77,7 +114,7 @@ public:
         size_t cursor = 0, liveBytes = 0;
         for (Span s : live)
         {
-            if (s.begin < cursor || s.begin >= s.end || s.end > size ||
+            if (s.begin < cursor || s.begin >= s.end || s.end > highWater ||
                 ((s.begin | s.end) & 3u)) return false;
             if (cursor < s.begin) next.push_back({cursor, s.begin});
             liveBytes += s.end - s.begin;
@@ -86,7 +123,7 @@ public:
         if (cursor < size) next.push_back({cursor, size});
         holes.swap(next);
         used = liveBytes;
-        pending = invalid; reserved = 0;
+        pending = invalid; pendingOffset=reserved=0;
         refreshLargest();
         return true;
     }
@@ -94,6 +131,8 @@ public:
     size_t usedBytes() const { return used; }
     size_t freeBytes() const { return size - used; }
     size_t largestFreeBytes() const { return largest; }
+    size_t virginBytes() const { return size-highWater; }
+    uint64_t reusedBytesTotal() const { return reused; }
 
     static bool overlaps(Span a, Span b)
     {
@@ -134,7 +173,9 @@ private:
 
     std::vector<Span> holes;
     size_t size = 0, used = 0, largest = 0;
-    size_t pending = invalid, reserved = 0;
+    size_t pending = invalid, pendingOffset = 0, reserved = 0;
+    size_t highWater = 0;
+    uint64_t reused = 0;
 };
 
 #endif

@@ -22,6 +22,12 @@ METRICS = (
     "arm9.reclaims", "arm7.reclaims", "arm9.largestFree", "arm7.largestFree",
     "hitch.coreMs", "hitch.jitMs", "hitch.arm9Quota", "hitch.arm7Quota",
 ) + tuple(
+    f"{cpu}.{metric}"
+    for cpu in ("arm9", "arm7")
+    for metric in ("virginBytes", "reusedBytesTotal", "reclaimedBytes",
+                   "windowRetires", "reclaimMs", "maxReclaimMs", "reclaimFailures",
+                   "metadataCompactions", "coldEvictions")
+) + tuple(
     f"gpu2d_{engine}.{metric}"
     for engine in ("a", "b")
     for metric in ("textMs", "objMs", "composeMs", "brightnessMs",

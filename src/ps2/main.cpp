@@ -3009,14 +3009,18 @@ int main(int argc, char **argv)
                             (unsigned long long)j.activeCodeCapacityResets);
                         if (n < 0) { length = -1; return; }
                         length += n;
-                        appendReport("%s codeArena largestFree=%lu reclaims=%llu reclaimedBytes=%llu retiredBlocks=%llu retiredVariants=%llu reclaimFailures=%llu pressureEvictions=%llu\n",
+                        appendReport("%s codeArena largestFree=%lu virginBytes=%lu reusedBytesTotal=%llu reclaims=%llu reclaimedBytes=%llu retiredBlocks=%llu retiredVariants=%llu reclaimFailures=%llu pressureEvictions=%llu windowRetires=%llu reclaimMs=%.2f maxReclaimMs=%.2f\n",
                             name, (unsigned long)backend.codeCacheLargestFree(),
+                            (unsigned long)backend.codeCacheVirginBytes(),
+                            (unsigned long long)backend.codeCacheReusedBytesTotal(),
                             (unsigned long long)j.activeCodeReclaims,
                             (unsigned long long)j.activeCodeReclaimedBytes,
                             (unsigned long long)j.activeCodeRetiredBlocks,
                             (unsigned long long)j.activeCodeRetiredVariants,
                             (unsigned long long)j.activeCodeReclaimFailures,
-                            (unsigned long long)j.activeMetadataPressureEvictions);
+                            (unsigned long long)j.activeMetadataPressureEvictions,
+                            (unsigned long long)j.activeCodeWindowRetires,
+                            ticksToMs(j.activeCodeReclaimTicks),ticksToMs(j.activeCodeMaxReclaimTicks));
                         for (unsigned i = 0; i < 16; ++i)
                         {
                             const auto &entry = j.topActiveFallback[i];

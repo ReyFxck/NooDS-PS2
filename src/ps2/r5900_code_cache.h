@@ -28,6 +28,8 @@ class R5900CodeCache
         size_t usedBytes() const { return arena.usedBytes(); }
         size_t freeBytes() const { return arena.freeBytes(); }
         size_t largestFreeBytes() const { return arena.largestFreeBytes(); }
+        size_t virginBytes() const { return arena.virginBytes(); }
+        uint64_t reusedBytesTotal() const { return arena.reusedBytesTotal(); }
         bool spanFor(const uint32_t *code, size_t words, JitCodeArena::Span &out) const;
         bool rebuild(std::vector<JitCodeArena::Span> live) { return arena.rebuild(std::move(live)); }
         bool ready() const { return memory != nullptr; }

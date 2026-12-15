@@ -29,15 +29,20 @@ int main()
     assert(cache.usedBytes()==272);
     assert(cache.reserveWords(64)); // Tentative reservation is not committed.
     assert(cache.usedBytes()==272);
-    assert(alloc(32,32,6)==old); // Best fit reuses the exact dead interval.
-    assert(cache.usedBytes()==400);
+    assert(cache.virginBytes()==624 && cache.reusedBytesTotal()==0);
+    assert(alloc(32,32,6)==tail+16); // Prefer virgin bytes over the dead hole.
+    assert(cache.usedBytes()==400 && cache.virginBytes()==496);
+    assert(alloc(124,124,7)); // Exhaust the virgin tail.
+    assert(cache.virginBytes()==0 && cache.reusedBytesTotal()==0);
+    assert(alloc(32,32,8)==old); // Now best fit reuses the exact dead interval.
+    assert(cache.usedBytes()==1024 && cache.reusedBytesTotal()==128);
     for(size_t i=0;i<4;++i) assert(probe[i]==1);
     for(size_t i=0;i<32;++i) assert(hot[i]==2);
     for(size_t i=0;i<16;++i) assert(prefix[i]==4 && tail[i]==5);
     const auto largest=cache.largestFreeBytes();
     assert(!cache.rebuild({p,h,h}) && !cache.rebuild({{0,1028}}));
     assert(!cache.rebuild({{1,4}}) && !cache.rebuild({{4,4}}));
-    assert(cache.usedBytes()==400 && cache.largestFreeBytes()==largest);
+    assert(cache.usedBytes()==1024 && cache.largestFreeBytes()==largest);
     JitCodeArena::Span chosen;
     assert(JitCodeArena::chooseWindow(1024,256,
         {{{256,512},64},{{512,768},4},{{768,1024},16}},p,chosen));
@@ -50,6 +55,8 @@ int main()
     constexpr size_t n=1024;
     arena.reset(n*4);
     std::vector<JitCodeArena::Span> live;
+    size_t high=0;
+    uint64_t reused=0;
     std::mt19937 rng(0x5900);
     for (unsigned step=0;step<10000;++step)
     {
@@ -70,17 +77,48 @@ int main()
         assert(arena.usedBytes()==used*4);
         assert(arena.freeBytes()==(n-used)*4);
         assert(arena.largestFreeBytes()==longest*4);
+        assert(arena.virginBytes()==n*4-high);
+        assert(arena.reusedBytesTotal()==reused);
         size_t request=1+rng()%96;
         size_t offset=arena.reserve(request*4);
         if(request>longest) { assert(offset==JitCodeArena::invalid); continue; }
         assert(offset!=JitCodeArena::invalid && offset%4==0);
+        if(request*4<=n*4-high) assert(offset==high);
         for(size_t i=offset/4;i<offset/4+request;++i) assert(!occupied[i]);
         if(step%13==0) continue; // Abandoned emission.
         size_t commit=1+rng()%request;
         assert(arena.commit(commit*4));
+        if(offset<high) reused+=std::min(commit*4,high-offset);
+        high=std::max(high,offset+commit*4);
         live.push_back({offset,offset+commit*4});
+        if(step%71==0)
+        {
+            arena.clear();
+            live.clear();
+        }
     }
     cache.reset();
     assert(cache.usedBytes()==0 && cache.largestFreeBytes()==1024);
+    assert(cache.virginBytes()==0 && cache.reusedBytesTotal()==128);
+    // A map reset merges virgin and used ranges; splitting at high water
+    // must retain the entire old prefix and leave sentinels intact.
+    R5900CodeCache resetCache;
+    assert(resetCache.init(1024));
+    auto *first=resetCache.reserveWords(64);
+    assert(first);
+    resetCache.commitWords(16);
+    resetCache.reset();
+    assert(resetCache.usedBytes()==0 && resetCache.virginBytes()==960);
+    auto *next=resetCache.reserveWords(32);
+    assert(next==first+16);
+    resetCache.commitWords(16);
+    assert(resetCache.usedBytes()==64 && resetCache.virginBytes()==896);
+    auto *end=resetCache.reserveWords(224);
+    assert(end==first+32);
+    resetCache.commitWords(224);
+    assert(resetCache.reserveWords(16)==first);
+    assert(resetCache.virginBytes()==0 && resetCache.reusedBytesTotal()==0);
+    resetCache.commitWords(16);
+    assert(resetCache.reusedBytesTotal()==64 && resetCache.usedBytes()==1024);
     std::puts("JIT code arena: pointer preservation and 10000 randomized allocations passed");
 }

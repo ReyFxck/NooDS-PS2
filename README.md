@@ -545,3 +545,13 @@ Os novos contadores são `objCachePatches`, `objPatchOps`,
 O comparador de perfis exibe os tempos individuais A/B. Os testes
 portáteis comparam janelas, OAM e scanlines com caminhos de referência;
 desempenho no hardware ainda deve ser medido.
+
+### Emissão de código em emuladores aninhados
+
+A arena JIT prefere o trecho do cache ainda não comprometido antes
+de reusar intervalos antigos. A marca de emissão permanece nos resets
+lógicos; a política não amplia os caches nem muda a validação.
+`codeArena` informa `virginBytes`, `reusedBytesTotal` (acumulado)
+e a duração do recolhimento (`reclaimMs`, `maxReclaimMs`,
+incluída em compileMs). A diferença de recompilação no ARMSX2
+precisa de confirmação em testes equivalentes.

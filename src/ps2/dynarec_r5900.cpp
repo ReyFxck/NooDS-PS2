@@ -56,6 +56,25 @@ private:
     clock_t start;
 };
 #ifdef NOODS_PROFILE
+// Measure only real reclamation, not every hot dispatch or allocation.
+// This time is a subset of compile work (not an additional phase).
+class CodeReclaimScope
+{
+public:
+    explicit CodeReclaimScope(R5900DynarecProfile &p): profile(p), start(clock()) {}
+    ~CodeReclaimScope()
+    {
+        const clock_t end=clock();
+        if(start==static_cast<clock_t>(-1)||end==static_cast<clock_t>(-1)||end<start) return;
+        const uint64_t ticks=static_cast<uint64_t>(end)-static_cast<uint64_t>(start);
+        profile.activeCodeReclaimTicks+=ticks;
+        profile.activeCodeMaxReclaimTicks=std::max(profile.activeCodeMaxReclaimTicks,ticks);
+    }
+private:
+    R5900DynarecProfile &profile;
+    clock_t start;
+};
+
 void recordFallback(R5900DynarecProfile &profile, uint32_t pc, uint32_t opcode)
 {
     R5900FallbackProfile *empty = nullptr;
@@ -431,6 +450,9 @@ bool DynarecR5900::prepareCompileSpace()
         return cache.freeBytes() >= margin && cache.largestFreeBytes() >= maxReservation;
     };
     if (blocks.size() < 2048 && enough()) return true;
+#ifdef NOODS_PROFILE
+    CodeReclaimScope reclaimWork(profile);
+#endif
     const size_t oldBytes = cache.usedBytes();
 
     // Metadata-only pressure: retain the previous conservative age-based
@@ -495,6 +517,7 @@ bool DynarecR5900::prepareCompileSpace()
             }
         }
         if (!rebuildLiveCodeArena() || !enough()) return false;
+        DYNAREC_PROFILE(profile.activeCodeWindowRetires++);
     }
     removeRetiredBlocks();
     if (blocks.size() >= 2048) return false;

@@ -116,6 +116,8 @@ struct R5900DynarecProfile
     uint64_t activeMetadataColdEvictions = 0;
     uint64_t activeMetadataResets = 0, activeCodeCapacityResets = 0;
     uint64_t activeCodeReclaims = 0, activeCodeReclaimedBytes = 0;
+    uint64_t activeCodeReclaimTicks = 0, activeCodeMaxReclaimTicks = 0;
+    uint64_t activeCodeWindowRetires = 0;
     uint64_t activeCodeRetiredBlocks = 0, activeCodeRetiredVariants = 0;
     uint64_t activeCodeReclaimFailures = 0, activeMetadataPressureEvictions = 0;
     uint64_t longMultiplyRejects = 0;
@@ -320,6 +322,8 @@ class DynarecR5900
         size_t codeCacheUsed() const { return cache.usedBytes(); }
         size_t codeCacheCapacity() const { return cache.capacity(); }
         size_t codeCacheLargestFree() const { return cache.largestFreeBytes(); }
+        size_t codeCacheVirginBytes() const { return cache.virginBytes(); }
+        uint64_t codeCacheReusedBytesTotal() const { return cache.reusedBytesTotal(); }
         size_t blockCount() const { return blocks.size(); }
 
     private:

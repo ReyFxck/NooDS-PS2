@@ -49,7 +49,7 @@ class ProfileComparison(unittest.TestCase):
                 "GPU2D_A composeSamples=20 topOnlyBrightLines=15\n"
                 f"ARM7 attempts=100 quota={quota}\n"
                 "ARM7 compileMs=5 codeCapacityResets=1\n"
-                "ARM7 codeArena largestFree=131072 reclaims=2\n"
+                "ARM7 codeArena largestFree=131072 reclaims=2 virginBytes=64000 reusedBytesTotal=128 reclaimMs=1.4 maxReclaimMs=1.0 windowRetires=1\n"
                 "hitch scope=session rank=1 coreMs=1000\n"
                 "hitch scope=window rank=1 coreMs=200 jitMs=3\n"
                 "hitch scope=window rank=2 coreMs=100\n"
@@ -58,6 +58,9 @@ class ProfileComparison(unittest.TestCase):
         old, new = parse(first), parse(second)
         self.assertEqual(old[(2,60)]["arm7.quota"], "40")
         self.assertEqual(new[(2,60)]["arm7.reclaims"], "2")
+        self.assertEqual(new[(2,60)]["arm7.virginBytes"], "64000")
+        self.assertEqual(new[(2,60)]["arm7.reusedBytesTotal"], "128")
+        self.assertEqual(new[(2,60)]["arm7.maxReclaimMs"], "1.0")
         self.assertEqual(new[(2,60)]["hitch.coreMs"], "200")
         self.assertEqual(new[(2,60)]["hitch.arm7Quota"], "25")
         self.assertEqual(old[(2,60)]["gpu2d_a.objMs"], "40")
