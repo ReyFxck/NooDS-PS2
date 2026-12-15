@@ -8,6 +8,7 @@
 #include "arm_alu.h"
 #include "arm9_copy_loop.h"
 #include "arm9_poll_loop.h"
+#include "arm9_call_wait.h"
 #include "counter_loop.h"
 #include "jit_compile_throttle.h"
 #include "jit_code_index.h"
@@ -85,7 +86,7 @@ struct R5900DynarecProfile
     uint64_t activeCopyPrefixes = 0;
     uint64_t activeCounterLoops = 0, activeCounterGuest = 0;
     uint64_t activePollLoops = 0, activePollGuest = 0;
-    uint64_t activeCallWaitBlocks = 0, activeCallWaitGuest = 0;
+    uint64_t activeCallWaitBlocks = 0, activeCallWaitGuest = 0, activeCallWaitReuse = 0;
     uint64_t activeRomPolls = 0, activeRomPollGuest = 0;
     uint64_t activeRomCopyBlocks = 0, activeRomCopyWords = 0;
     uint64_t activeRomCopyBodyBlocks = 0;
@@ -95,6 +96,7 @@ struct R5900DynarecProfile
     uint64_t activeFillBlocks = 0, activeFillWords = 0, activeFillResumes = 0;
     uint64_t activeSmallRegionWriteChecks = 0, activeIrqPrefixes = 0;
     uint64_t activeDirectPolls = 0, activeDirectPollGuest = 0;
+    uint64_t activePollByteBlocks = 0, activePollWordBlocks = 0;
     uint64_t activeNativeTraces = 0;
     uint64_t activeNativePrefixes = 0;
     uint64_t activeNativeVariants = 0;
@@ -341,6 +343,7 @@ class DynarecR5900
         uint32_t *probeCode = nullptr;
         R5900DynarecProfile profile;
         JitCompileThrottle compileThrottle;
+        Arm9CallWait::Verified bootWait;
         bool allowCompileAttempt(uint32_t key);
 
         size_t activeLookupSlot(uint32_t key) const

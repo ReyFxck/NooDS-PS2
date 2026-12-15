@@ -309,10 +309,10 @@ int main()
             gpu.writeBldAlpha(0xFFFF,0x0808u);
             gpu.writeBldY(n%17u);
             gpu.writeMasterBright(0xFFFF,0);
-            gpu.writeWinH(0,0xFFFF,0x10A8);
+            gpu.writeWinH(0,0xFFFF,(n&64u)?0x13A7u:0x10A8u);
             gpu.writeWinV(0,0xFFFF,0x00C0);
-            gpu.writeWinIn(0xFFFF,0x1F1Fu);
-            gpu.writeWinOut(0xFFFF,0x1F1Fu);
+            gpu.writeWinIn(0xFFFF,(n&64u)?0x1515u:0x1F1Fu);
+            gpu.writeWinOut(0xFFFF,(n&64u)?0x1A1Au:0x1F1Fu);
             for (unsigned bg=0;bg<4;++bg)
             {
                 gpu.writeBgCnt(bg,0xFFFF,((24u+bg)<<8)|((bg&3u)<<2)|((n+bg)&3u));

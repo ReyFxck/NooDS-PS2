@@ -5787,6 +5787,7 @@ bool DynarecR5900::emitArmAluSequence(const uint32_t *opcodes, size_t count,
     {
         block.copyLoop = Arm9CopyLoop::decode(opcodes, count, guestPc);
         block.pollLoop = Arm9PollLoop::decode(opcodes, count, guestPc);
+        if (block.pollLoop.loadSize != 2) block.pollLoop.valid = false;
     }
     block.counterLoop = CounterLoop::decode(opcodes, count, guestPc);
     block.thumb = false;
@@ -12180,18 +12181,34 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
                     if (!d.valid) d = Arm9PollLoop::decode(ops,3,basePc);
                     if (d.valid)
                     {
-                        uint32_t regs[16];
+                        const uint32_t cpsr = CpuBackendAccess::readCpsr(cpu);
+                        const unsigned minimum = Arm9PollLoop::minimumEntryCycles<true>(d, entry, cpsr);
+                        if (cycleBudget < minimum)
+                        {
+                            DYNAREC_PROFILE(profile.activeBudgetFallbacks++;
+                                recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
+                            return -static_cast<int>(minimum);
+                        }
+                        uint32_t regs[16]; // verified minimum above
                         regs[d.result] = CpuBackendAccess::readReg(cpu, d.result);
                         regs[d.base] = CpuBackendAccess::readReg(cpu, d.base);
                         if (!(d.opcode & 0x02000000u))
                             regs[d.opcode & 15u] = CpuBackendAccess::readReg(cpu, d.opcode & 15u);
-                        uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
+                        uint32_t flags = cpsr, nextPc = guestPc, cycles = 0;
                         const unsigned n = Arm9PollLoop::runFrom<true>(d, regs, flags, basePc, entry, nextPc,
-                            cycles, cycleBudget, [&](uint32_t address, uint16_t *value) {
+                            cycles, cycleBudget, [&](uint32_t address, unsigned width, uint32_t *value) {
                                 if ((address >> 24) != 2 && (address >> 24) != 3) return false;
                                 const uint8_t *data = memory->getDirectReadPageCached(1, address);
                                 if (!data) return false;
-                                std::memcpy(value, data + (address & 0xFFFu), 2);
+                                data += address & 0xFFFu;
+                                if (width == 4) std::memcpy(value, data, 4);
+                                else if (width == 2)
+                                {
+                                    uint16_t half;
+                                    std::memcpy(&half, data, 2);
+                                    *value = half;
+                                }
+                                else *value = *data;
                                 return true;
                             });
                         if (n)
@@ -12205,6 +12222,8 @@ int DynarecR5900::runArm7ActiveAluBranchBlock(Interpreter &cpu,
                                     profile.activeGuestInstructions += n; profile.activeCycles += cycles;
                                     profile.activePollLoops++; profile.activePollGuest += n;
                                     profile.activeDirectPolls++; profile.activeDirectPollGuest += n;
+                                    if (d.loadSize == 1) profile.activePollByteBlocks++;
+                                    if (d.loadSize == 4) profile.activePollWordBlocks++;
                                     if (entry) profile.activePollResumes++);
                                 return static_cast<int>(cycles);
                             }
@@ -12919,18 +12938,34 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                     if (!d.valid) d = Arm9PollLoop::decode(ops,3,basePc);
                     if (d.valid)
                     {
-                        uint32_t regs[16];
+                        const uint32_t cpsr = CpuBackendAccess::readCpsr(cpu);
+                        const unsigned minimum = Arm9PollLoop::minimumEntryCycles<false>(d, entry, cpsr);
+                        if (cycleBudget < minimum)
+                        {
+                            DYNAREC_PROFILE(profile.activeBudgetFallbacks++;
+                                recordActiveFallback(profile, guestPc, R5900_ACTIVE_FALLBACK_BUDGET));
+                            return -static_cast<int>(minimum);
+                        }
+                        uint32_t regs[16]; // verified minimum above
                         regs[d.result] = CpuBackendAccess::readReg(cpu, d.result);
                         regs[d.base] = CpuBackendAccess::readReg(cpu, d.base);
                         if (!(d.opcode & 0x02000000u))
                             regs[d.opcode & 15u] = CpuBackendAccess::readReg(cpu, d.opcode & 15u);
-                        uint32_t flags = CpuBackendAccess::readCpsr(cpu), nextPc = guestPc, cycles = 0;
+                        uint32_t flags = cpsr, nextPc = guestPc, cycles = 0;
                         const unsigned n = Arm9PollLoop::runFrom(d, regs, flags, basePc, entry, nextPc,
-                            cycles, cycleBudget, [&](uint32_t address, uint16_t *value) {
+                            cycles, cycleBudget, [&](uint32_t address, unsigned width, uint32_t *value) {
                                 if ((address >> 24) != 2) return false;
                                 const uint8_t *data = memory->getDirectReadPageCached(0, address);
                                 if (!data) return false;
-                                std::memcpy(value, data + (address & 0xFFFu), 2);
+                                data += address & 0xFFFu;
+                                if (width == 4) std::memcpy(value, data, 4);
+                                else if (width == 2)
+                                {
+                                    uint16_t half;
+                                    std::memcpy(&half, data, 2);
+                                    *value = half;
+                                }
+                                else *value = *data;
                                 return true;
                             });
                         if (n)
@@ -12944,6 +12979,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                                     profile.activeGuestInstructions += n; profile.activeCycles += cycles;
                                     profile.activePollLoops++; profile.activePollGuest += n;
                                     profile.activeDirectPolls++; profile.activeDirectPollGuest += n;
+                                    if (d.loadSize == 1) profile.activePollByteBlocks++;
+                                    if (d.loadSize == 4) profile.activePollWordBlocks++;
                                     if (entry) profile.activePollResumes++);
                                 return static_cast<int>(cycles);
                             }
@@ -12986,7 +13023,35 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                 return readWords(address,&value,1);
             };
             const uint32_t lr = CpuBackendAccess::readReg(cpu,14);
-            const auto d = Arm9CallWait::decodeSpan(guestPc,fastOp0,fastOp1,lr,readWords);
+            // Validate cached expected bytes against the *live* direct
+            // mappings. Cross-page spans use the same bounded walk; no
+            // pointers survive this call, so remaps and writes stay visible.
+            auto equals = [&](uint32_t address, const uint32_t *expected, unsigned words) {
+                if ((address & 3u) || (address >> 24) != 2) return false;
+                while (words)
+                {
+                    if ((address >> 24) != 2) return false;
+                    if ((address >> 12) != lastPage)
+                    {
+                        lastPage = address >> 12;
+                        page = memory->getDirectReadPageCached(0,address);
+                    }
+                    if (!page) return false;
+                    const unsigned available = (4096u - (address & 4095u))/4u;
+                    const unsigned n = std::min(available, words);
+                    if (std::memcmp(expected, page + (address & 4095u), n*4u))
+                        return false;
+                    address += n*4u; expected += n; words -= n;
+                }
+                return true;
+            };
+            auto d = bootWait.reuse(guestPc,fastOp0,fastOp1,lr,equals,readWords);
+            const bool reused = d.valid;
+            if (!d.valid)
+            {
+                d = Arm9CallWait::decodeSpan(guestPc,fastOp0,fastOp1,lr,readWords);
+                if (d.valid) bootWait.remember(d);
+            }
             if (d.valid)
             {
                 uint32_t regs[16];
@@ -13006,7 +13071,8 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                         if (guestInstructions) *guestInstructions=n;
                         DYNAREC_PROFILE(profile.activeExecutions++;
                             profile.activeCycles+=cycles; profile.activeGuestInstructions+=n;
-                            profile.activeCallWaitBlocks++; profile.activeCallWaitGuest+=n);
+                            profile.activeCallWaitBlocks++; profile.activeCallWaitGuest+=n;
+                            if (reused) profile.activeCallWaitReuse++);
                         return static_cast<int>(cycles);
                     }
                 }
@@ -13424,9 +13490,14 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
             state.guestExecuted = Arm9PollLoop::run(current->pollLoop,
                 state.r, state.cpsr, current->guestPc, state.nextPc,
                 state.cycles, remainingBudget,
-                [&](uint32_t address, uint16_t *value) {
-                    // Only side-effect-free mapped pages qualify; no MMIO.
-                    return readDirectArm9Halfword(&state, address, value);
+                [&](uint32_t address, unsigned width, uint32_t *value) {
+                    // Existing generic halfword helper. New byte/word
+                    // polling is restricted to the exact direct RAM path.
+                    uint16_t half;
+                    if (width != 2 || !readDirectArm9Halfword(&state, address, &half))
+                        return false;
+                    *value = half;
+                    return true;
                 });
             DYNAREC_PROFILE(if (state.guestExecuted) {
                 profile.activePollLoops++; profile.activePollGuest+=state.guestExecuted; });

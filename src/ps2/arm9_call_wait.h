@@ -1,6 +1,7 @@
 #ifndef NOODS_ARM9_CALL_WAIT_H
 #define NOODS_ARM9_CALL_WAIT_H
 
+#include <cstring>
 #include "arm_alu.h"
 
 namespace Arm9CallWait
@@ -24,13 +25,26 @@ struct Decoded
 
 inline bool candidate(uint32_t op, uint32_t next)
 {
-    if ((op & 0xFF000000u) == 0xEB000000u && next == outerOps[3]) return true;
-    if (op == outerOps[1] && (next & 0xFF000000u) == 0xEB000000u) return true;
-    if (op == outerOps[4]) return true;
-    for (unsigned i = 0; i < 8; ++i)
-        if (op == innerOps[i] && next == innerOps[i+1]) return true;
-    return (op == outerOps[0] && next == outerOps[1]) ||
-        (op == outerOps[3] && next == outerOps[4]) || (op == innerOps[8] && (next >> 24) == 2);
+    // Most active blocks are not this SDK routine. Reject those without
+    // a linear scan over all fourteen possible entries.
+    switch (op)
+    {
+        case outerOps[0]: return next == outerOps[1];
+        case outerOps[1]: return (next & 0xFF000000u) == outerOps[2];
+        case outerOps[3]: return next == outerOps[4];
+        case outerOps[4]: return true;
+        case innerOps[0]: return next == innerOps[1];
+        case innerOps[1]: return next == innerOps[2];
+        case innerOps[2]: return next == innerOps[3];
+        case innerOps[3]: return next == innerOps[4];
+        case innerOps[4]: return next == innerOps[5];
+        case innerOps[5]: return next == innerOps[6];
+        case innerOps[6]: return next == innerOps[7];
+        case innerOps[7]: return next == innerOps[8];
+        case innerOps[8]: return (next >> 24) == 2;
+        default: return (op & 0xFF000000u) == outerOps[2] &&
+            next == outerOps[3];
+    }
 }
 
 template<class ReadWords>
@@ -131,6 +145,58 @@ inline bool knownPipeline(const Decoded &d, uint32_t pc, uint32_t &op0, uint32_t
     }
     return false;
 }
+
+// The same boot wait is resumed many times across small scheduler slots.
+// Retain only its decoded shape and expected bytes, never live page pointers.
+// Each reuse must revalidate BOTH spans and the current two pipeline words.
+// A modified instruction/literal, remapped page or different LR rejects reuse.
+struct Verified
+{
+    Decoded decoded;
+    uint32_t outer[5] = {}, inner[10] = {};
+
+    void remember(const Decoded &d)
+    {
+        decoded = d;
+        if (!d.valid) return;
+        std::memcpy(outer, outerOps, sizeof(outer));
+        std::memcpy(inner, innerOps, sizeof(innerOps));
+        outer[2] = d.branch;
+        inner[9] = d.literal;
+    }
+
+    template<class Equals, class ReadWords>
+    Decoded reuse(uint32_t pc, uint32_t op, uint32_t next, uint32_t lr,
+        Equals equals, ReadWords readWords) const
+    {
+        if (!decoded.valid || (pc & 3u)) return {};
+        Decoded d = decoded;
+        const uint32_t outerOffset = pc - d.outer;
+        const uint32_t innerOffset = pc - d.inner;
+        uint32_t expected0, expected1;
+        if (outerOffset < 20u)
+        {
+            d.entry = outerOffset / 4u;
+            expected0 = outer[d.entry];
+            if (d.entry == 4)
+            {
+                if (!readWords(pc + 4u, &expected1, 1)) return {};
+            }
+            else expected1 = outer[d.entry + 1];
+        }
+        else if (innerOffset < 36u && lr == d.outer + 12u)
+        {
+            const unsigned i = innerOffset / 4u;
+            d.entry = i + 5u;
+            expected0 = inner[i]; expected1 = inner[i + 1];
+        }
+        else return {};
+        if (op != expected0 || next != expected1 ||
+            !equals(d.outer, outer, 5) || !equals(d.inner, inner, 10))
+            return {};
+        return d;
+    }
+};
 
 template<class Read>
 unsigned run(const Decoded &d, uint32_t *r, uint32_t &flags, uint32_t &next,

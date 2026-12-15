@@ -204,3 +204,23 @@ Não declarar 60 FPS nem estabilidade final apenas porque o CI passou.
   O comportamento de janela OBJ e prioridade transparente GBA é preservado.
 - Itens 13, 16, 19, 21, 23 e 33 continuam parciais: faltam medidas no console,
   mais cobertura de instruções e eliminar os picos da intro sem comprometer timing.
+
+
+### Lote boot/2D — após 6fd3496
+
+- ARM9/ARM7: polling direto de RAM agora aceita LDRB e LDR imediato sem
+  writeback, além de LDRH. Verifica assinaturas, alinhamento/rotação,
+  registradores, condição do branch e orçamento exato; somente RAM mapeada
+  e sincronização precisa para as larguras novas. Um prefixo conhecido que
+  não cabe no intervalo retorna o custo mínimo sem iniciar compilação.
+- ARM9: a rotina SDK de mailbox reutiliza o decode de seus dois trechos,
+  mas compara todos os bytes atuais e a pipeline antes de cada retomada,
+  inclusive em páginas diferentes. Remapeamentos, código automodificável,
+  mudanças do literal e LR incompatível não reutilizam a assinatura.
+- GPU2D: a máscara de janela participa do culling de tiles antes das leituras
+  de VRAM; tiles integralmente permitidos podem usar a escrita direta.
+  Composição RGB5 normal de modos 0/1 usa o caminho alpha especializado
+  também quando há janelas, mantendo o override OBJ e a máscara de efeitos.
+- Level 2 distingue polling de 8/32 bits e retomadas do cache de mailbox.
+  Itens 13, 16, 19, 21, 23, 33, 48 e 49 permanecem parciais; o ganho na
+  intro e a estabilidade do console ainda precisam de comparação real.

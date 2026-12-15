@@ -651,10 +651,11 @@ namespace
         std::puts("ARM9/ARM7 extra memory and system operations: OK");
         // Replay the precise LDRH/ANDS/BNE loop that dominates the game log.
         for (bool arm7 : {false,true})
+        for (uint32_t load : {0xE1D123B6u, 0xE5912036u, 0xE5D12036u, 0xE5112036u, 0xE5512036u})
         for (uint32_t alu : {0xE1120000u,0xE0122000u,0xE3120001u,0xE3520000u,0xE3320000u,0xE3720001u,0xE3120101u,0xE1120080u})
         for (unsigned condition : {0u,1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u})
         {
-        const uint32_t pollOps[] = {0xE1D123B6u,
+        const uint32_t pollOps[] = {load,
             alu,
             0x0AFFFFFCu | (condition << 28)};
         const auto standard = Arm9PollLoop::decode(pollOps, 3, pc);
@@ -664,7 +665,7 @@ namespace
         assert(Arm9PollLoop::directEntry(pollOps[2],0xE1A00000u)==2);
         assert(Arm9PollLoop::directEntry(pollOps[1],pollOps[2]^1u)==-1);
         const auto quick = Arm9PollLoop::decodeSimpleAnd(pollOps[0], pollOps[1], pollOps[2]);
-        assert(quick.valid == (alu == 0xE0122000u && condition == 1));
+        assert(quick.valid == (load == 0xE1D123B6u && alu == 0xE0122000u && condition == 1));
         if (quick.valid)
         {
             assert(quick.base == standard.base && quick.result == standard.result &&
@@ -672,26 +673,31 @@ namespace
                 quick.opcode == standard.opcode && quick.condition == standard.condition);
         }
         const auto poll = quick.valid ? quick : standard;
-        for (unsigned trial = 0; trial < 240; ++trial)
+        for (unsigned trial = 0; trial < (poll.loadSize == 2 ? 240u : 64u); ++trial)
         for (unsigned entry=0;entry<3;entry++)
         {
             uint32_t regs[16] = {};
             for (unsigned i = 0; i < 15; ++i) regs[i] = rnd();
             regs[0] = trial % 3 ? rnd() : 0;
-            regs[1] = ram + (trial & 1);
-            uint16_t value = static_cast<uint16_t>(rnd());
+            regs[1] = ram + (trial & 3);
+            if (!poll.add) regs[1] += 0x6Cu;
+            const uint32_t address = ram + 0x36u + (trial & 3);
+            const uint32_t aligned = address & ~static_cast<uint32_t>(poll.loadSize - 1u);
+            uint32_t value = rnd();
             uint32_t cpsr = (rnd() & 0xF8000000u) | 0x1Fu;
             uint32_t cycles = 0, nextPC = pc + entry*4u, budget = trial % 7 ? trial % 400 : trial * 8;
             auto &pollCpu = core->interpreter[arm7];
             CpuBackendAccess::writeCpsr(pollCpu, cpsr);
             for (unsigned i = 0; i < 15; ++i) CpuBackendAccess::writeReg(pollCpu,i,regs[i]);
-            core->memory.write<uint16_t>(arm7, ram + 0x36, value);
+            core->memory.write<uint32_t>(arm7, aligned & ~3u, value);
             for (unsigned i = 0; i < 3; ++i)
                 core->memory.write<uint32_t>(arm7, pc + i*4, pollOps[i]);
             CpuBackendAccess::branchTo(pollCpu, nextPC, false);
-            auto read = [&](uint32_t address, uint16_t *out) {
-                    assert(address == ram + 0x36);
-                    *out = core->memory.read<uint16_t>(arm7,address);
+            auto read = [&](uint32_t readAddress, unsigned width, uint32_t *out) {
+                    assert(readAddress == aligned && width == poll.loadSize);
+                    *out = width == 4 ? core->memory.read<uint32_t>(arm7,readAddress) :
+                        width == 2 ? core->memory.read<uint16_t>(arm7,readAddress) :
+                        core->memory.read<uint8_t>(arm7,readAddress);
                     return true;
                 };
             unsigned instructions = arm7 ? Arm9PollLoop::runFrom<true>(poll, regs, cpsr, pc, entry, nextPC, cycles, budget, read) :
@@ -706,10 +712,25 @@ namespace
         }
         uint32_t noReadRegs[16] = {}, flags = 0x1F, nextPoll = pc, pollCycles = 0;
         assert(!Arm9PollLoop::run(poll, noReadRegs, flags, pc, nextPoll,
-            pollCycles, 100, [](uint32_t, uint16_t *) { return false; }));
+            pollCycles, 100, [](uint32_t, unsigned, uint32_t *) { return false; }));
         assert(flags == 0x1F && nextPoll == pc && !pollCycles);
         }
-        std::puts("ARM9/ARM7 polling loop differential: OK");
+        // Reject PC loads, register offsets, post-index/writeback and
+        // conditional loads. Only immutable immediate RAM addresses qualify.
+        for (uint32_t invalid : {0xE591F036u, 0xE59F2036u, 0xE7912003u,
+            0xE4912036u, 0xE5B12036u, 0x15912036u, 0xE5911036u})
+        {
+            const uint32_t ops[] = {invalid, 0xE3520000u, 0x1AFFFFFCu};
+            assert(!Arm9PollLoop::decode(ops, 3, pc).valid);
+        }
+        const uint32_t wordOps[] = {0xE5912036u,0xE3520000u,0x1AFFFFFCu};
+        const auto wordPoll = Arm9PollLoop::decode(wordOps,3,pc);
+        assert(wordPoll.valid && wordPoll.loadSize == 4);
+        assert(Arm9PollLoop::minimumEntryCycles<true>(wordPoll,0,0x1F) == 3);
+        assert(Arm9PollLoop::minimumEntryCycles(wordPoll,0,0x1F) == 1);
+        assert(Arm9PollLoop::minimumEntryCycles(wordPoll,2,0x1F) == 3);
+        assert(Arm9PollLoop::minimumEntryCycles(wordPoll,2,0x4000001F) == 1);
+        std::puts("ARM9/ARM7 byte, halfword and word polling loop differential: OK");
         // Complete SDK mailbox wait, including every possible suspended
         // entry, nonzero/zero bits, register-shift boundaries and deadlines.
         {
@@ -782,6 +803,18 @@ namespace
                     if (!read(addr+i*4,out[i])) return false;
                 return true;
             };
+            Arm9CallWait::Verified verified;
+            auto equals = [&](uint32_t addr, const uint32_t *expected, unsigned words) {
+                for (unsigned i=0;i<words;++i)
+                {
+                    uint32_t word;
+                    if (!read(addr+i*4,word) || word != expected[i]) return false;
+                }
+                return true;
+            };
+            verified.remember(Arm9CallWait::decodeSpan(crossOuter,outerWords[0],
+                outerWords[1],crossOuter+12,spanRead));
+            assert(verified.decoded.valid);
             for (unsigned entry=0;entry<14;++entry)
             {
                 const bool inOuter=entry<5;
@@ -793,6 +826,15 @@ namespace
                     crossOuter+12,spanRead);
                 assert(d.valid && d.entry==entry && d.literal==literal);
                 assert(spanCalls==(entry==4?3u:2u));
+                auto cached = verified.reuse(livePc,ops[index],ops[index+1],
+                    crossOuter+12,equals,spanRead);
+                assert(cached.valid && cached.entry==entry &&
+                    cached.literal==d.literal && cached.branch==d.branch);
+                assert(!verified.reuse(livePc,ops[index],ops[index+1]^1,
+                    crossOuter+12,equals,spanRead).valid);
+                if (!inOuter)
+                    assert(!verified.reuse(livePc,ops[index],ops[index+1],
+                        crossOuter+16,equals,spanRead).valid);
                 uint32_t op0,op1;
                 assert(Arm9CallWait::knownPipeline(d,livePc,op0,op1)==(entry!=4));
                 if (entry!=4) assert(op0==ops[index] && op1==ops[index+1]);
@@ -808,11 +850,19 @@ namespace
                 core->memory.write<uint32_t>(0,addr,word^1u);
                 assert(!Arm9CallWait::decodeSpan(crossOuter,outerWords[0],outerWords[1],
                     crossOuter+12,spanRead).valid);
+                assert(!verified.reuse(crossOuter,outerWords[0],outerWords[1],
+                    crossOuter+12,equals,spanRead).valid);
                 core->memory.write<uint32_t>(0,addr,word);
             }
             core->memory.write<uint32_t>(0,crossInner+36,literal+4);
-            assert(Arm9CallWait::decodeSpan(crossOuter,outerWords[0],outerWords[1],
-                crossOuter+12,spanRead).literal==literal+4);
+            assert(!verified.reuse(crossOuter,outerWords[0],outerWords[1],
+                crossOuter+12,equals,spanRead).valid);
+            auto updated = Arm9CallWait::decodeSpan(crossOuter,outerWords[0],outerWords[1],
+                crossOuter+12,spanRead);
+            assert(updated.valid && updated.literal==literal+4);
+            verified.remember(updated);
+            assert(verified.reuse(crossOuter,outerWords[0],outerWords[1],
+                crossOuter+12,equals,spanRead).literal==literal+4);
             std::puts("ARM9 SDK mailbox call wait differential: OK");
         }
         // Actual ARM interpreter differential for the card polling shape.

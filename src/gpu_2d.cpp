@@ -725,10 +725,9 @@ void Gpu2D::drawScanline(int line)
                             gpu2dBlendAction(bldCnt, top, lower, semi != 0);
                     blendActionKey = bldCnt;
                 }
-                // Common normal-alpha scanlines: no 3D alpha override,
-                // no window rejection and no brightness mode. Only two
-                // actions are possible. RGB5 values index the term tables
-                // directly and repeated tile colors reuse the last result.
+                // Normal 2D alpha uses RGB5 values directly in the term
+                // tables; repeated color pairs reuse the last result.
+                // Special 3D alpha and brightness remain separate.
                 Gpu2DAlpha5Cache localAlphaCache;
                 Gpu2DAlpha5Cache &alphaCache = Settings::getThreaded2D() ?
                     localAlphaCache : persistentAlphaCache;
@@ -746,16 +745,27 @@ void Gpu2D::drawScanline(int line)
                     GPU2D_DETAIL_INC(composeDetail, alphaPairHits, hit);
                     return color;
                 };
-                if (!has3D && effectsUnmasked && mode == 1)
+                // Modes 0/1 can only select no effect or normal alpha
+                // (including the semi-transparent OBJ override). This
+                // remains true inside windows; apply the effect-enable bit
+                // before blending, without pre-converting RGB5 values or
+                // taking the general 3D/brightness decision tree.
+                if (!has3D && mode <= 1)
                 {
                     for (int i = 0; i < 256; ++i)
                     {
                         const uint32_t raw = layers[0][i];
                         const unsigned semi = (raw >> 19) & 64u;
                         GPU2D_DETAIL_INC(composeDetail, semiTransparentPixels, semi != 0);
-                        const unsigned action = blendActions[semi |
-                            (blendBits[0][i] << 3) | blendBits[1][i]];
-                        if (action == 1)
+                        bool alpha = blendActions[semi |
+                            (blendBits[0][i] << 3) | blendBits[1][i]] == 1;
+                        if (alpha && !effectsUnmasked)
+                        {
+                            GPU2D_DETAIL_INC(composeDetail, windowChecks, 1);
+                            alpha = (windowMask[i] & BIT(5)) != 0;
+                            GPU2D_DETAIL_INC(composeDetail, windowRejects, !alpha);
+                        }
+                        if (alpha)
                         {
                             GPU2D_DETAIL_INC(composeDetail, alphaBlend, 1);
                             output[i] = blend5Cached(raw, layers[1][i]);
@@ -1465,23 +1475,38 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 reinterpret_cast<const uint8_t *>(blendBits[0]), left);
             const uint64_t lowerIds = FastBlend
                 ? gpu2dLoad64(reinterpret_cast<const uint8_t *>(blendBits[1]), left) : 0;
-            const uint64_t available = FastBlend ? lowerIds & mask : ids & mask;
+            uint64_t available = FastBlend ? lowerIds & mask : ids & mask;
+            if (!available) return false;
+            bool tileUnmasked = layerUnmasked;
+            if (!layerUnmasked)
+            {
+                // The per-pixel window mask is already resolved. Align its
+                // BG-enable bit to bit 2 of each layer-ID byte and reject
+                // a tile before reading its map/indices if no visible pixel
+                // can contribute. No byte may carry into an adjacent lane.
+                const uint64_t bgMask = 0x0101010101010101ull << bg;
+                const uint64_t allowed = gpu2dLoad64(windowMask, left) & bgMask;
+                tileUnmasked = allowed == bgMask;
+                available &= bg < 2 ? allowed << (2 - bg) : allowed >> (bg - 2);
+                if (!available) return false;
+            }
             // All backdrop in the top slot implies the lower slot is
             // backdrop too. In that case the first opaque BG doesn't need
             // to copy anything into the lower layer.
-            freeTile = layerUnmasked && (hasObjects || FastBlend
+            freeTile = tileUnmasked && (hasObjects || FastBlend
                 ? ids == 0x0505050505050505ull : available == mask);
             // An already drawn BG outranks every remaining BG. If all
             // eight lower slots are still backdrop, this tile can write
             // directly to the second layer without testing each priority.
-            freeLowerTile = FastBlend && layerUnmasked && !(ids & mask) &&
+            freeLowerTile = FastBlend && tileUnmasked && !(ids & mask) &&
                 lowerIds == 0x0505050505050505ull;
             GPU2D_DETAIL_INC(textDetail, directLowerTiles, freeLowerTile);
             return available != 0;
         }
         // At the clipped edges only access in-range pixels.
         for (int x = std::max(0, left); x < std::min(256, left + 8); x++)
-            if (blendBits[FastBlend ? 1 : 0][x] >= 4) return true;
+            if (blendBits[FastBlend ? 1 : 0][x] >= 4 &&
+                (layerUnmasked || (windowMask[x] & BIT(bg)))) return true;
         return false;
     };
 

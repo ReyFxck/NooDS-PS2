@@ -7,7 +7,7 @@ namespace Arm9PollLoop
 struct Decoded
 {
     bool valid = false;
-    uint8_t base = 0, result = 0, condition = 0;
+    uint8_t base = 0, result = 0, condition = 0, loadSize = 2;
     uint32_t opcode = 0;
     uint16_t offset = 0;
     bool add = true;
@@ -17,26 +17,41 @@ inline Decoded decode(const uint32_t *ops, unsigned count, uint32_t pc)
 {
     Decoded d;
     if (!ops || count != 3) return d;
-    Ps2ArmAlu::DecodedHalfwordTransfer load;
+    // Immediate pre-indexed LDR/LDRB, no writeback. Only side-effect-free
+    // mapped RAM is accepted by the live direct reader.
+    if ((ops[0] & 0xFF300000u) == 0xE5100000u)
+    {
+        d.base = (ops[0] >> 16) & 15u;
+        d.result = (ops[0] >> 12) & 15u;
+        d.offset = ops[0] & 0xFFFu;
+        d.add = (ops[0] & 0x00800000u) != 0;
+        d.loadSize = (ops[0] & 0x00400000u) ? 1 : 4;
+    }
+    else
+    {
+        Ps2ArmAlu::DecodedHalfwordTransfer load;
+        if (!Ps2ArmAlu::decodeHalfwordTransfer(ops[0], &load) ||
+            !load.load || load.signedLoad || !load.immediate ||
+            !load.preIndex || load.writeBack || load.condition != 14)
+            return {};
+        d.base = load.rn; d.result = load.rd;
+        d.offset = load.immediateOffset; d.add = load.addOffset;
+    }
     Ps2ArmAlu::Decoded alu;
     Ps2ArmAlu::DecodedBranch branch;
-    if (!Ps2ArmAlu::decodeHalfwordTransfer(ops[0], &load) ||
-        !Ps2ArmAlu::decode(ops[1], &alu) ||
+    if (!Ps2ArmAlu::decode(ops[1], &alu) ||
         !Ps2ArmAlu::decodeBranch(ops[2], &branch) ||
-        !load.load || load.signedLoad || !load.immediate ||
-        !load.preIndex || load.writeBack || load.condition != 14 ||
-        load.rn == load.rd || load.rn >= 15 || load.rd >= 15 ||
+        d.base == d.result || d.base >= 15 || d.result >= 15 ||
         alu.condition != 14 || !alu.setFlags ||
         (alu.operation != 0 && (alu.operation < 8 || alu.operation > 11)) ||
-        alu.registerShift || alu.rn != load.rd ||
-        (alu.writesResult && alu.rd != load.rd) ||
-        (!alu.immediate && (alu.rm == load.rd || alu.rm >= 15 ||
+        alu.registerShift || alu.rn != d.result ||
+        (alu.writesResult && alu.rd != d.result) ||
+        (!alu.immediate && (alu.rm == d.result || alu.rm >= 15 ||
             (alu.shiftType == 3 && !alu.shiftAmount))) ||
         branch.condition >= 14 || branch.link ||
         pc + 16u + static_cast<uint32_t>(branch.offset) != pc)
-        return d;
-    d.valid = true; d.base = load.rn; d.result = load.rd; d.opcode = ops[1];
-    d.offset = load.immediateOffset; d.add = load.addOffset;
+        return {};
+    d.valid = true; d.opcode = ops[1];
     d.condition = branch.condition;
     return d;
 }
@@ -78,7 +93,8 @@ inline int directEntry(uint32_t op,uint32_t next)
 {
     if (isPollBranch(op)) return 2;
     if (isPollTest(op) && isPollBranch(next)) return 1;
-    if ((op & 0xFF7000F0u)==0xE15000B0u && isPollTest(next)) return 0;
+    if (((op & 0xFF7000F0u)==0xE15000B0u ||
+         (op & 0xFF300000u)==0xE5100000u) && isPollTest(next)) return 0;
     return -1;
 }
 
@@ -120,6 +136,16 @@ inline bool branchTaken(const Decoded &d, uint32_t cpsr)
     return Ps2ArmAlu::conditionPassed(d.condition,cpsr);
 }
 
+// Minimum cost of the *next* instruction at a validated entry. A short
+// slot must not trigger compilation of a larger generic block.
+template<bool Arm7 = false>
+inline unsigned minimumEntryCycles(const Decoded &d, unsigned entry, uint32_t cpsr)
+{
+    if (entry == 0) return Arm7 ? 3u : 1u;
+    if (entry == 2 && branchTaken(d,cpsr)) return 3u;
+    return 1u;
+}
+
 template<bool Arm7 = false, typename Read>
 unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     uint32_t pc, uint32_t &nextPc, uint32_t &cycles, uint32_t budget, Read read)
@@ -129,10 +155,22 @@ unsigned run(const Decoded &d, uint32_t *r, uint32_t &cpsr,
     constexpr unsigned loopCost = testCost + 3u;
     if (!d.valid || budget < loadCost) return 0;
     const uint32_t address = d.add ? r[d.base] + d.offset : r[d.base] - d.offset;
-    uint16_t half;
-    if (!read(address & ~1u, &half)) return 0;
-    const uint32_t raw = Arm7 && (address & 1u)
-        ? (uint32_t(half) << 24) | (half >> 8) : half;
+    uint32_t raw = 0;
+    if (!read(address & ~static_cast<uint32_t>(d.loadSize - 1u),
+        d.loadSize, &raw)) return 0;
+    if (d.loadSize == 4)
+    {
+        const unsigned shift = (address & 3u) * 8u;
+        if (shift) raw = (raw >> shift) | (raw << (32u - shift));
+    }
+    else if (d.loadSize == 2)
+    {
+        raw &= 0xFFFFu;
+        // ARM7 LDRH rotates an odd address through the full word; ARM9
+        // follows the interpreter's aligned halfword load semantics.
+        if (Arm7 && (address & 1u)) raw = (raw << 24) | (raw >> 8);
+    }
+    else raw &= 0xFFu;
     r[d.result] = raw;
     if (budget < testCost)
     {
