@@ -61,7 +61,7 @@ uma avaliação conservadora da árvore, não uma porcentagem de conclusão.
 | 31 | HALT/WFI e espera por eventos com precisão | P |
 | 32 | Sincronização DMA/GPU/SPU durante os intervalos da CPU | P |
 | 33 | Redução dos picos de inicialização, sem alterar o timing | P |
-| 34 | Testes de equivalência da execução longa e boot | F |
+| 34 | Testes de equivalência da execução longa e boot | P |
 
 ## Memória/cartucho — 35–44
 
@@ -162,7 +162,7 @@ validação nos dispositivos físicos/HostFS ainda são pendentes.
 | 89 | Métricas GPU 2D/3D e áudio | I |
 | 90 | Métricas de ROM, I/O e RAM | P |
 | 91 | Controle do tamanho e custo do emulog | P |
-| 92 | Comparativo entre commits na mesma cena e configuração | F |
+| 92 | Comparativo entre commits na mesma cena e configuração | I |
 
 ## Testes e CI — 93–100
 
@@ -173,9 +173,9 @@ validação nos dispositivos físicos/HostFS ainda são pendentes.
 | 95 | Comparação pixel a pixel de render 2D | I |
 | 96 | Testes de DMA, áudio, geometria e captura | I |
 | 97 | CI das quatro variantes e artefatos individuais | I |
-| 98 | Controle de regressão de tempo/compatibilidade no hardware | F |
-| 99 | Bateria de ROMs/homebrew e sessões prolongadas | F |
-| 100 | Critério de release: estabilidade, desempenho e regressões | F |
+| 98 | Controle de regressão de tempo/compatibilidade no hardware | P |
+| 99 | Bateria de ROMs/homebrew e sessões prolongadas | P |
+| 100 | Critério de release: estabilidade, desempenho e regressões | P |
 
 ## Ordem de trabalho atual
 
@@ -560,5 +560,45 @@ Procedimento persistente: [PS2-PCSX2-LAB.md](PS2-PCSX2-LAB.md).
   falha e confirmaram a correção, respectivamente.
 - [x] Preset sem Instant VU1 por padrão; `--instant-vu1` reservado
   às builds históricas. `--require-vu1` valida autoteste e fallback.
-- [ ] Validar janelas de gameplay/menus e comparar contra o console
-  físico. Tempos emulados não equivalem ao timing do PS2 físico.
+- [x] Validar janelas de menu no PCSX2: 17 checkpoints iguais no
+  primeiro A/B e novo fixture original com hashes de referência.
+- [ ] Comparar gameplay amplo contra o console físico. Tempos
+  emulados não equivalem ao timing do PS2 físico.
+
+### Lote — benchmark por janela e segundo cenário original
+
+- **34, 55, 92, 98–100:** o runner nativo compara checkpoints das
+  duas telas e ciclos DS, valida toda a sequência, aceita repetições
+  alternadas A/B, B/A, exclui a introdução por `--measure-from` e
+  só agrega janelas com contagens ARM9/ARM7 iguais entre as revisões
+  e repetições. Captura externa e input continuam sem alterar o guest.
+- Um fixture NDS de autoria própria (`tools/make_ps2_test_rom.py`) gera
+  um arquivo mínimo de direct boot com dois engines, tiles 4bpp
+  transparentes/opacos, flips, duas camadas e alpha. Não inclui logos
+  comerciais, ROMs de jogos, BIOS nem firmware. Uma referência escalar
+  independente calcula os hashes CT16 estáticos esperados. O runner
+  pode rejeitar uma imagem que diverge deles mesmo sem baseline.
+- O pacote de validação inclui testes de geração determinística,
+  cabeçalho e CRC, referência pixel a pixel, hashes esperados, janelas
+  de carga diferente, checkpoint ausente/duplicado e execução de CLI.
+- Item 92 passa a I: A/B real nas mesmas condições já foi executado,
+  inclusive um cenário de menu com 17 checkpoints iguais. A análise
+  precisa de repetições antes de declarar ganhos pequenos.
+- 34, 98 e 99 permanecem P: testes no PCSX2 e mais de um workload não
+  substituem console físico, validação de áudio e uma bateria ampla de ROMs.
+  O objetivo de 60 FPS não foi alcançado. Nenhuma alteração de clocks,
+  frameskip ou qualidade foi feita.
+
+**Gates de release (100, ainda parcial):**
+
+1. CI verde nas quatro variantes e validação dos autotestes nativos.
+2. ELF release e perfis L1/L2 inicializam no preset estrito, sem
+   Instant VU1, patches, overclock ou frameskip.
+3. Sessões longas sem input e fixture original passam nos checkpoints.
+4. Cenário de menu/transition reproduzido com hashes/ciclos e carga
+   comparáveis; testar áudio, saves, captura e entradas em mais de uma ROM.
+5. Comparações L1 A/B e B/A repetidas no mesmo hardware e cena, sem
+   regressão comprovada; guardar dados por janela, excluindo a logo inicial.
+6. Validar no PS2 físico e nos meios de armazenamento suportados antes
+   de promover uma release estável. Sem esta etapa, classificar como
+   experimental, mesmo com CI e PCSX2 aprovados.

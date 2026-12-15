@@ -93,6 +93,15 @@ def complete_checkpoints(frames, target):
     return [f["frame"] for f in frames if f["frame"] <= target] == list(range(60, target+1, 60))
 
 
+def unexpected_ct16(frames, expected, start, target):
+    if not expected:
+        return None
+    for frame in frames:
+        if start <= frame["frame"] <= target and (frame["top"], frame["bottom"]) != tuple(expected):
+            return frame
+    return None
+
+
 def run(args, source, variant, out):
     name, expected_level = NATIVE_VARIANTS[variant]
     elf = source / name
@@ -184,7 +193,9 @@ def run(args, source, variant, out):
                     if time.monotonic() - begin >= args.timeout:
                         result["status"] = "timeout"
                         break
-                    time.sleep(.25)
+                    next_action = min([e["frame"] for e in pending[:1]]
+                                      + capture_pending[:1] + [args.frames])
+                    time.sleep(.025 if (pending or capture_pending) and next_action <= current+60 else .25)
         except OSError as exc:
             result.update(status="launch-error", error=str(exc))
         finally:
@@ -194,6 +205,10 @@ def run(args, source, variant, out):
             result.update(parse_native(log.read_text(errors="replace") if log.is_file() else ""))
             if result["status"] == "target-reached" and not complete_checkpoints(result["frames"], args.frames):
                 result["status"] = "incomplete-checkpoints"
+            if result["status"] == "target-reached":
+                mismatch = unexpected_ct16(result["frames"], args.expect_ct16, args.expect_from, args.frames)
+                if mismatch is not None:
+                    result.update(status="unexpected-ct16", unexpected_checkpoint=mismatch)
             if result["status"] == "target-reached" and result["profile_level"] != expected_level:
                 result["status"] = "wrong-variant"
             if result["status"] == "target-reached" and args.require_vu1 and result["vu1_self_test"] != "passed":
@@ -224,11 +239,12 @@ def compare_native(a, b):
             "candidate_last_native_fps": b["fps"][-1] if b["fps"] else None}
 
 
-def repeat_windows(pairs):
+def repeat_windows(pairs, measure_from=0):
     """Median of raw native timing windows for fully checkpoint-matched pairs.
 
     This reports observations, not statistical confidence or hardware timing.
     A failed/mismatched repeat invalidates the aggregate rather than hiding it.
+    Windows additionally require equivalent ARM9/ARM7 instruction counts.
     """
     if not pairs or any(compare_native(a, b)["status"] != "checkpoints-match"
                         or compare_native(pairs[0][0], a)["status"] != "checkpoints-match"
@@ -244,6 +260,15 @@ def repeat_windows(pairs):
         common.intersection_update(a, b)
     aggregated = []
     for frame in sorted(common):
+        if frame <= measure_from:
+            continue
+        # Equal sampled images/cycles do not imply equal CPU work. Require
+        # native instruction counts to match across both sides and repeats.
+        # Release runs without these metrics remain raw observations.
+        workload = ("arm9Instr", "arm7Instr")
+        runs = [window[frame] for pair in all_windows for window in pair]
+        if any(any(k not in w or w[k] != runs[0].get(k) for k in workload) for w in runs):
+            continue
         metrics = {}
         for key in fields:
             if all(key in a[frame] and key in b[frame] for a, b in all_windows):
@@ -265,6 +290,12 @@ def main():
     p.add_argument("--variants", nargs="+", choices=NATIVE_VARIANTS, default=list(VARIANTS))
     p.add_argument("--frames", type=int, default=600)
     p.add_argument("--timeout", type=float, default=180)
+    p.add_argument("--expect-ct16", nargs=2, metavar=("TOP", "BOTTOM"),
+                   help="Require static golden CT16 hashes at every checkpoint from --expect-from")
+    p.add_argument("--expect-from", type=int, default=60,
+                   help="First checkpoint for --expect-ct16 (default: 60)")
+    p.add_argument("--measure-from", type=int, default=0,
+                   help="Exclude windows ending at/before this checkpoint from timing aggregates")
     p.add_argument("--repeat", type=int, default=1,
                    help="Number of sequential repeats per variant; alternate A/B order")
     p.add_argument("--require-matching-checkpoints", action="store_true",
@@ -283,6 +314,14 @@ def main():
     try:
         if not (60 <= args.frames <= 36000 and args.frames % 60 == 0 and 0 < args.timeout <= 86400):
             raise ValueError("frames must be a multiple of 60; timeout must be positive")
+        if args.expect_ct16:
+            if not 60 <= args.expect_from <= args.frames or args.expect_from % 60:
+                raise ValueError("expect-from must be a checkpoint within frames")
+            if any(not re.fullmatch(r"[0-9a-fA-F]{8}", h) for h in args.expect_ct16):
+                raise ValueError("expect-ct16 requires exactly two eight-digit hex hashes")
+            args.expect_ct16 = [h.upper() for h in args.expect_ct16]
+        if not 0 <= args.measure_from < args.frames or args.measure_from % 60:
+            raise ValueError("measure-from must be a multiple of 60 smaller than frames")
         if not 1 <= args.repeat <= 10:
             raise ValueError("repeat must be between 1 and 10")
         if args.require_matching_checkpoints and not args.baseline:
@@ -316,7 +355,8 @@ def main():
     except (OSError, ValueError) as exc:
         p.error(str(exc))
     manifest = {"pcsx2_sha256": sha(args.pcsx2), "frames": args.frames,
-                "variants": args.variants, "repeat": args.repeat,
+                "variants": args.variants, "repeat": args.repeat, "measure_from": args.measure_from,
+                "expect_ct16": args.expect_ct16, "expect_from": args.expect_from,
                 "require_matching_checkpoints": args.require_matching_checkpoints,
                 "ee_interpreter": args.ee_interpreter,
                 "strict_vu_timing": args.strict_vu_timing, "require_vu1": args.require_vu1,
@@ -352,8 +392,11 @@ def main():
                 if args.require_matching_checkpoints:
                     success &= record["comparison"]["status"] == "checkpoints-match"
             records.append(record)
-            summary[variant] = records[0] if args.repeat == 1 else {
-                "repeats": records, "matched_windows": repeat_windows(pairs)}
+            if args.repeat == 1:
+                summary[variant] = {**records[0], "matched_windows": repeat_windows(pairs, args.measure_from)}
+            else:
+                summary[variant] = {"repeats": records,
+                                    "matched_windows": repeat_windows(pairs, args.measure_from)}
             (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return 0 if success else 1
 

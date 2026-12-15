@@ -1,0 +1,31 @@
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from make_ps2_test_rom import build_rom, crc16, expected_ct16_hashes
+
+
+class FixtureTest(unittest.TestCase):
+    def test_reference_hashes(self):
+        self.assertEqual(expected_ct16_hashes(), ["809CADC5", "E4EF2DC5"])
+
+    def test_header_and_programs(self):
+        rom = build_rom()
+        self.assertEqual(rom, build_rom())
+        self.assertEqual(len(rom), 0x7000)
+        self.assertEqual(rom[0xC:0x10], b"N2DT")
+        self.assertEqual(rom[0xC0:0x15C], bytes(0x9C))  # no commercial boot logo
+        self.assertEqual(struct.unpack_from("<H", rom, 0x15E)[0], crc16(rom[:0x15E]))
+        offset, entry, address, size = struct.unpack_from("<4I", rom, 0x20)
+        self.assertEqual((offset, entry, address), (0x4000, 0x02000000, 0x02000000))
+        self.assertLessEqual(offset + size, 0x6000)
+        self.assertEqual(size % 4, 0)
+        self.assertEqual(struct.unpack_from("<4I", rom, 0x30),
+                         (0x6000, 0x03800000, 0x03800000, 4))
+        self.assertEqual(struct.unpack_from("<I", rom, 0x6000)[0], 0xEAFFFFFE)
+
+
+if __name__ == "__main__":
+    unittest.main()

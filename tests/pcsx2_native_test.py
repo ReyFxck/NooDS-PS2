@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from pcsx2_native import parse_native, compare_native, host_events, repeat_windows, complete_checkpoints, ASSETS, NATIVE_VARIANTS
+from pcsx2_native import parse_native, compare_native, host_events, repeat_windows, complete_checkpoints, unexpected_ct16, ASSETS, NATIVE_VARIANTS
 
 BOOT = """[PS2] Source HEAD: 3fe889bf1111 (clean)
 [PS2] Instrumentation: PROFILE level 2
@@ -44,6 +44,12 @@ class NativeTest(unittest.TestCase):
         self.assertFalse(complete_checkpoints(frames(60, 60, 120), 120))
         self.assertFalse(complete_checkpoints(frames(60), 120))
 
+    def test_expected_ct16(self):
+        frames = [{"frame":60, "top":"AAAAAAAA", "bottom":"BBBBBBBB"},
+                  {"frame":120, "top":"CCCCCCCC", "bottom":"DDDDDDDD"}]
+        self.assertIsNone(unexpected_ct16(frames, ["CCCCCCCC","DDDDDDDD"], 120, 120))
+        self.assertEqual(unexpected_ct16(frames, ["CCCCCCCC","DDDDDDDD"], 60, 120),frames[0])
+
     def test_summary_windows(self):
         summary = "[PS2][SUMMARY] fps=6.2 gpu2dAMs=15.13 arm9Instr=123 hotPc=02116258 hotOpcode=E123ABCD\n"
         log = BOOT + summary + FRAME + FRAME.replace("frame=60", "frame=120")
@@ -72,14 +78,19 @@ class NativeTest(unittest.TestCase):
 
     def test_repeat_windows(self):
         base = {"status": "target-reached", **parse_native(
-            BOOT + "[PS2][SUMMARY] fps=5 coreMs=200\n" + FRAME)}
-        fast = {**base, "windows": [{"end_frame": 60, "fps": 6, "coreMs": 160}]}
-        faster = {**base, "windows": [{"end_frame": 60, "fps": 7, "coreMs": 140}]}
+            BOOT + "[PS2][SUMMARY] fps=5 coreMs=200 arm9Instr=100 arm7Instr=20\n" + FRAME)}
+        fast = {**base, "windows": [{"end_frame": 60, "fps": 6, "coreMs": 160, "arm9Instr":100, "arm7Instr":20}]}
+        faster = {**base, "windows": [{"end_frame": 60, "fps": 7, "coreMs": 140, "arm9Instr":100, "arm7Instr":20}]}
         rows = repeat_windows([(base, fast), (base, faster)])
         self.assertEqual(rows[0]["samples"], 2)
         self.assertEqual(rows[0]["metrics"]["coreMs"], {
             "baseline_median": 200, "candidate_median": 150,
             "baseline_range": [200, 200], "candidate_range": [140, 160]})
+        self.assertEqual(repeat_windows([(base, fast)], measure_from=60), [])
+        unequal = {**fast, "windows": [{**fast["windows"][0], "arm9Instr":101}]}
+        self.assertEqual(repeat_windows([(base, unequal)]), [])
+        missing = {**fast, "windows": [{"end_frame":60, "coreMs":160}]}
+        self.assertEqual(repeat_windows([(base, missing)]), [])
         bad = {**base, "status": "timeout"}
         self.assertEqual(repeat_windows([(base, fast), (base, bad)]), [])
         other_scene = {**base, "frames": [{**base["frames"][0], "top": "12345678"}]}
@@ -105,7 +116,7 @@ class NativeTest(unittest.TestCase):
                             "log = Path(sys.argv[sys.argv.index('-logfile')+1])\n"
                             "elf = Path(sys.argv[sys.argv.index('-elf')+1])\n"
                             "report = " + repr(BOOT + "[VU1] Self-test passed\n"
-                                              + "[PS2][SUMMARY] fps=5 coreMs=200\n" + FRAME)
+                                              + "[PS2][SUMMARY] fps=5 coreMs=200 arm9Instr=100 arm7Instr=20\n" + FRAME)
                             + "\nif elf.read_text() != 'fixture': report = report.replace('AABBCCDD', 'DEADBEEF')"
                             "\nlog.write_text(report)\ntime.sleep(30)\n")
             fake.chmod(0o755)
@@ -114,7 +125,8 @@ class NativeTest(unittest.TestCase):
                    str(workload), "--baseline", str(root / "base"), "--candidate", str(root / "candidate"),
                    "--variants", "level2", "--frames", "60", "--timeout", "5",
                    "--require-vu1", "--require-matching-checkpoints"]
-            proc = subprocess.run(cmd + ["--repeat", "2", "--out", str(root / "runs")],
+            proc = subprocess.run(cmd + ["--repeat", "2", "--expect-ct16", "aabbccdd", "11223344",
+                                         "--out", str(root / "runs")],
                                   capture_output=True, text=True, timeout=20)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             report = json.loads((root / "runs/summary.json").read_text())["level2"]

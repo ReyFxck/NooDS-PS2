@@ -519,3 +519,57 @@ A micro-otimização é mantida por remover trabalho redundante sem
 divergência no cenário sem input ou nos testes portáveis. Repetir
 com `--repeat 3 --require-matching-checkpoints` quando houver um
 cenário com input suficientemente estável e testar outras ROMs.
+
+## Fixture próprio de regressão 2D (sem ROM comercial)
+
+A partir do repositório, crie um workload privado contendo os dumps
+pessoais `bios9.bin`, `bios7.bin` e `firmware.bin` e gere o ROM de
+teste (não sobrescreve arquivos existentes):
+
+```sh
+python3 tools/make_ps2_test_rom.py /dados/fixture/game.nds --print-expected
+```
+
+O programa ARM9 original configura dois engines, tiles text 4bpp,
+flips, duas camadas e alpha; ARM7 fica em loop ocioso. O cabeçalho e
+programa são gerados sem dados de jogos comerciais ou logo Nintendo.
+É um fixture **direct boot** para emuladores, não um cartucho oficial
+nem um benchmark representativo de FPS de jogos (as duas CPUs ficam
+em loops depois da configuração).
+A referência escalar de RGB555 calcula os hashes CT16 estáticos
+`809CADC5` e `E4EF2DC5`, respectivamente; não usa o renderer de NooDS.
+O teste de CI recalcula esses valores, valida CRC e limites do ROM.
+
+Execute o runner com o mesmo preset e `--workload /dados/fixture
+--frames 120 --expect-ct16 809CADC5 E4EF2DC5 --require-vu1`.
+O gate verifica todos os checkpoints desde 60 até o alvo; pode ser
+usado com qualquer variante, sem depender de uma baseline. Para
+cenas animadas, continue usando A/B e não aplique hashes estáticos.
+
+## Seleção de janela e carga equivalente
+
+`--measure-from 840` exclui as janelas encerradas até 840 do agregado
+(não altera emulação nem cobertura dos hashes). A mediana de uma
+janela só inclui pares e repetições com hashes/ciclos correspondentes
+e exatamente as mesmas contagens de instruções ARM9 e ARM7 nessa
+janela. Ausência dessas métricas ou diferenças de carga impedem a
+agregação; os dados brutos permanecem no result.json. RELEASE não
+tem todos os contadores de perfil, por isso serve a gates de imagem
+e boot e não ao agregado detalhado. A validação de hash amostrado
+não prova equivalência total do estado.
+
+O runner gerencia as repetições sequencialmente. Se executar sessões
+em displays diferentes para triagem rápida, inicie uma após a outra:
+o PCSX2 2.8.2 pode falhar ao tentar criar a região de memória compartilhada
+GS.mem simultaneamente. Isso é uma falha de inicialização do host,
+não um bug do ELF; não apague a região de outras sessões em execução.
+
+### Primeiro resultado do fixture
+
+Baseline local (conversão RGB5 sob demanda, correspondente a d7dbb4e)
+e primeira candidata de tiles executaram 120 frames no perfil L2,
+sem Instant VU1: os hashes de cada tela nos frames 60 e 120
+coincidiram com a referência escalar e os ciclos DS foram iguais.
+A ROM gerada é pequena (28 KiB), não inclui dumps e pode ser gerada
+novamente numa máquina limpa. Os testes do fixture e do runner são
+incluídos na CI; a execução real requer os dumps privados e o PCSX2.
