@@ -162,6 +162,33 @@ O trecho inicial ainda não cobre a transição do menu. A comparação
 de desempenho exige trechos equivalentes mais longos, várias medições
 e análise dos gargalos do profiler.
 
+### Primeira comparação nativa A/B (300 frames)
+
+Profile L2 da revisão anterior aos dois últimos lotes (6615365, CI
+49649622550) contra 3fe889b (CI 49655942902), preset compatível e sem
+input. Cada revisão executada uma vez a partir do boot, sem save
+anterior. Ambas chegaram ao frame 300 sem erro detectado.
+
+| Frame final da janela | Base FPS | Atual FPS | Base core ms | Atual core ms |
+|---:|---:|---:|---:|---:|
+| 60 | 3,32 | 3,30 | 300,17 | 302,09 |
+| 120 | 4,75 | 4,70 | 209,79 | 211,74 |
+| 180 | 4,28 | 4,26 | 232,53 | 233,91 |
+| 240 | 7,21 | 7,11 | 137,88 | 139,72 |
+| 300 | 24,48 | 24,36 | 39,95 | 40,15 |
+
+Os hashes de ambas as telas e ciclos DS coincidiram nos cinco
+checkpoints (168057000 ciclos no frame 300). A média acumulada dos
+299 frames após o inicial foi 5,41 vs 5,37 FPS no guest. Não há ganho
+demonstrado neste boot: pequena diferença desfavorável à revisão atual,
+mas uma única repetição não mede variabilidade. A mudança de imagem nos
+frames 240 e 300 ainda não confirma chegada ao menu ou seu teste de
+transição. No frame 300 atual, GPU2D A/B 5,94/0,52 ms, ROM I/O 0,00 ms,
+getFrame 0,65 ms, upload GS 0,11 ms, present 0,01 ms. Investigar primeiro
+o núcleo CPU/JIT e GPU2D durante as janelas lentas, não reduzir
+apresentação arbitrariamente. Tempos do guest no PCSX2 não são medição
+de um PS2 físico.
+
 ## Modo opcional de checkpoints determinísticos (LAB_V1)
 
 O protocolo especial anterior continua disponível para regressões
