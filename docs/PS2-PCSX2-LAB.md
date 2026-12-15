@@ -229,6 +229,13 @@ gameplay: a abertura ainda está em execução, toolchains e presets
 distintos e sem repetições). Os 25 executáveis da suíte portátil e
 12 testes Python foram aprovados.
 
+Smoke do artefato oficial da CI 49667724674 (6993199): Release,
+Profile L1 e Profile L2, Instant VU1 desligado e gate `--require-vu1`.
+Todos atingiram frame 60, autoteste aprovado, top/bottom A7039DC5,
+33611400 ciclos, zero erros registrados. O teste longo 1800 e o
+cenário de 1440 frames com input foram realizados no candidato local,
+não nas três variantes do CI.
+
 Toolchain local reproduzível:
 https://github.com/ps2dev/ps2dev/releases/download/v2.0.0/ps2dev-ubuntu-latest.tar.gz
 (extrair, exportar PS2DEV, PS2SDK=$PS2DEV/ps2sdk, GSKIT=$PS2DEV/gsKit,
