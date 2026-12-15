@@ -2487,6 +2487,16 @@ void Gpu2D::drawObjects(int line, bool window)
             drawObjPixel(line, x, pixel, priority);
         }
     };
+    auto canReadObjPixel = [&](int px, int type)
+    {
+        // A normal DS OBJ which has already lost the ordered competition
+        // cannot affect blending. Never apply this to GBA or OBJ-window.
+        return !orderedCoverage || type == 2 ||
+            (!noWindows && !windowMaskReady) ||
+            (coverage.canClaim(px) &&
+                (noWindows || (windowAllMask & BIT(4)) ||
+                    (windowMask[px] & BIT(4))));
+    };
     Gpu2DDirectPageCache objectPageCache;
 
     auto readObject8 = [&](uint32_t address) -> uint8_t
@@ -2821,27 +2831,36 @@ void Gpu2D::drawObjects(int line, bool window)
                     (int16_t)gpu2dLoad16(oam, ((object[1] >> 9) & 0x1F) * 0x20 + 0x1E)
                 };
 
+                // Preclip to the visible screen and seed the exact affine
+                // coordinates at the first visible pixel.
+                int jStart = std::max(0, -x);
+                int jEnd = std::min(width2, 256 - x);
+                GPU2D_DETAIL_INC(objDetail, clipped,
+                    width2 - std::max(0, jEnd - jStart));
+#ifdef NOODS_PS2_PORTABLE_TEST
+                if (referenceTextRenderer) { jStart = 0; jEnd = width2; }
+#endif
                 const int centeredY = spriteY - height2 / 2;
+                const int centeredX = jStart - width2 / 2;
                 Gpu2DAffineLineStepper objectCoordinates(
-                    params[0] * (-width2 / 2) + params[1] * centeredY,
-                    params[2] * (-width2 / 2) + params[3] * centeredY,
+                    params[0] * centeredX + params[1] * centeredY,
+                    params[2] * centeredX + params[3] * centeredY,
                     params[0], params[2]);
 
-                // Draw a line of the object
-                for (int j = 0; j < width2; j++)
+                // Draw the visible portion of the object.
+                for (int j = jStart; j < jEnd; j++)
                 {
                     int rotscaleX = objectCoordinates.x() + width / 2;
                     int rotscaleY = objectCoordinates.y() + height / 2;
                     objectCoordinates.advance();
 
                     int offset = x + j;
-                    if (offset < 0 || offset >= 256)
-                    {
-                        GPU2D_DETAIL_INC(objDetail, clipped, 1);
-                        continue;
-                    }
+#ifdef NOODS_PS2_PORTABLE_TEST
+                    if (offset < 0 || offset >= 256) continue;
+#endif
                     if (rotscaleX < 0 || rotscaleX >= width) continue;
                     if (rotscaleY < 0 || rotscaleY >= height) continue;
+                    if (!canReadObjPixel(offset, type)) continue;
 
                     // Draw a pixel
                     uint16_t pixel = readObject16(
@@ -2874,6 +2893,7 @@ void Gpu2D::drawObjects(int line, bool window)
 
                     for (int j = jStart; j < jEnd; j++, address += 2)
                     {
+                        if (!canReadObjPixel(x + j, type)) continue;
                         GPU2D_DETAIL_INC(objDetail, texels, 1);
                         const uint32_t tag = address >> 12;
                         if (tag != directTag)
@@ -2962,27 +2982,36 @@ void Gpu2D::drawObjects(int line, bool window)
                     pal = &palette[0x200];
                 }
 
+                // Preclip to the visible screen and seed the exact affine
+                // coordinates at the first visible pixel.
+                int jStart = std::max(0, -x);
+                int jEnd = std::min(width2, 256 - x);
+                GPU2D_DETAIL_INC(objDetail, clipped,
+                    width2 - std::max(0, jEnd - jStart));
+#ifdef NOODS_PS2_PORTABLE_TEST
+                if (referenceTextRenderer) { jStart = 0; jEnd = width2; }
+#endif
                 const int centeredY = spriteY - height2 / 2;
+                const int centeredX = jStart - width2 / 2;
                 Gpu2DAffineLineStepper objectCoordinates(
-                    params[0] * (-width2 / 2) + params[1] * centeredY,
-                    params[2] * (-width2 / 2) + params[3] * centeredY,
+                    params[0] * centeredX + params[1] * centeredY,
+                    params[2] * centeredX + params[3] * centeredY,
                     params[0], params[2]);
 
-                // Draw a line of the object
-                for (int j = 0; j < width2; j++)
+                // Draw the visible portion of the object.
+                for (int j = jStart; j < jEnd; j++)
                 {
                     int rotscaleX = objectCoordinates.x() + width / 2;
                     int rotscaleY = objectCoordinates.y() + height / 2;
                     objectCoordinates.advance();
 
                     int offset = x + j;
-                    if (offset < 0 || offset >= 256)
-                    {
-                        GPU2D_DETAIL_INC(objDetail, clipped, 1);
-                        continue;
-                    }
+#ifdef NOODS_PS2_PORTABLE_TEST
+                    if (offset < 0 || offset >= 256) continue;
+#endif
                     if (rotscaleX < 0 || rotscaleX >= width) continue;
                     if (rotscaleY < 0 || rotscaleY >= height) continue;
+                    if (!canReadObjPixel(offset, type)) continue;
 
                     // Get the palette index for the current pixel
                     uint8_t index = readObject8(tileBase +
@@ -3017,27 +3046,36 @@ void Gpu2D::drawObjects(int line, bool window)
                 // In 4-bit mode, the object can select from multiple 16-color palettes
                 uint8_t *pal = &palette[0x200 + ((object[2] & 0xF000) >> 12) * 32];
 
+                // Preclip to the visible screen and seed the exact affine
+                // coordinates at the first visible pixel.
+                int jStart = std::max(0, -x);
+                int jEnd = std::min(width2, 256 - x);
+                GPU2D_DETAIL_INC(objDetail, clipped,
+                    width2 - std::max(0, jEnd - jStart));
+#ifdef NOODS_PS2_PORTABLE_TEST
+                if (referenceTextRenderer) { jStart = 0; jEnd = width2; }
+#endif
                 const int centeredY = spriteY - height2 / 2;
+                const int centeredX = jStart - width2 / 2;
                 Gpu2DAffineLineStepper objectCoordinates(
-                    params[0] * (-width2 / 2) + params[1] * centeredY,
-                    params[2] * (-width2 / 2) + params[3] * centeredY,
+                    params[0] * centeredX + params[1] * centeredY,
+                    params[2] * centeredX + params[3] * centeredY,
                     params[0], params[2]);
 
-                // Draw a line of the object
-                for (int j = 0; j < width2; j++)
+                // Draw the visible portion of the object.
+                for (int j = jStart; j < jEnd; j++)
                 {
                     int rotscaleX = objectCoordinates.x() + width / 2;
                     int rotscaleY = objectCoordinates.y() + height / 2;
                     objectCoordinates.advance();
 
                     int offset = x + j;
-                    if (offset < 0 || offset >= 256)
-                    {
-                        GPU2D_DETAIL_INC(objDetail, clipped, 1);
-                        continue;
-                    }
+#ifdef NOODS_PS2_PORTABLE_TEST
+                    if (offset < 0 || offset >= 256) continue;
+#endif
                     if (rotscaleX < 0 || rotscaleX >= width) continue;
                     if (rotscaleY < 0 || rotscaleY >= height) continue;
+                    if (!canReadObjPixel(offset, type)) continue;
 
                     // Get the palette index for the current pixel
                     uint8_t index = readObject8(tileBase +

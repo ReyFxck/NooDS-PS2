@@ -352,7 +352,8 @@ int main()
                 if (j>=32) { put16(oam+j*8,0x0200u); continue; }
                 const unsigned mode=(j+n)%4;
                 const unsigned affine=j%7==0 ? (j%2?0x300u:0x100u) : 0u;
-                const int x=(j%8)*9-14+int(n%9);
+                const int x=(n&32u) ? 240+(j%8)*9-14+int(n%9) :
+                    (j%8)*9-14+int(n%9);
                 put16(oam+j*8,((line-4)&255u)|(mode<<10)|affine|
                     ((j&1u)?0x2000u:0u)|((j&2u)?0x1000u:0u));
                 put16(oam+j*8+2,(x&511)|0x8000u|
@@ -360,8 +361,10 @@ int main()
                 put16(oam+j*8+4,((j*8)&1023u)|(((j+n)&3u)<<10)|((j&3u)<<12));
             }
             // Matrix zero maps identically; bitmap and tile rows mutate live.
-            put16(oam+6,0x0100u); put16(oam+14,0u);
-            put16(oam+22,0u); put16(oam+30,0x0100u);
+            put16(oam+6,(n&64u)?0xFF20u:0x0100u);
+            put16(oam+14,(n&64u)?0x0060u:0u);
+            put16(oam+22,(n&64u)?0xFFC0u:0u);
+            put16(oam+30,(n&64u)?0x0180u:0x0100u);
             core->memory.write<uint32_t>(0,objBase+((n*4u)&0x1FFFCu),
                 (n&1u)?0u:0x02010003u);
             auto *frame=gpu.getFramebuffer()+line*256;

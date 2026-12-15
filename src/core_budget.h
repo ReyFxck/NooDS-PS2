@@ -53,4 +53,16 @@ inline uint32_t coreBlockBudget(uint32_t taskBudget, bool otherRuns,
     return otherDue + quantum;
 }
 
+// A preceding native block may have scheduled a nearer event, halted, or
+// woken the other CPU. Never expand the original slot; only shorten it.
+inline uint32_t coreChainBudget(uint32_t original, uint32_t used,
+    uint32_t taskDue, bool otherRuns, uint32_t otherDue,
+    uint32_t quantum, unsigned cycleShift)
+{
+    const uint32_t current = coreBlockBudget(taskDue, otherRuns,
+        otherDue, quantum) >> cycleShift;
+    const uint32_t limit = (current < original) ? current : original;
+    return used < limit ? limit - used : 0;
+}
+
 #endif // CORE_BUDGET_H

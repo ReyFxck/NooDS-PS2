@@ -27,7 +27,7 @@ uma avaliação conservadora da árvore, não uma porcentagem de conclusão.
 | 7 | Polling RAM, TST/TEQ/CMP/CMN/ANDS e branches condicionais | I |
 | 8 | Loops de contagem e preenchimento/cópia com limites exatos | I |
 | 9 | Espera de mailbox, manutenção de cache e polling de cartucho | I |
-| 10 | Encadeamento de blocos dentro de um intervalo seguro | P |
+| 10 | Encadeamento de blocos dentro de um intervalo seguro | I |
 | 11 | Mapeamentos de código, invalidação e escrita automodificável | P |
 | 12 | Cache de código, admissão de variantes e recuperação de capacidade | P |
 | 13 | Menos fallbacks por orçamento, compilação e execuções curtas | P |
@@ -55,7 +55,7 @@ uma avaliação conservadora da árvore, não uma porcentagem de conclusão.
 | 25 | Agendador de eventos com prazos por processador | I |
 | 26 | Interleaving ARM9/ARM7 sem atravessar prazos | I |
 | 27 | Otimização da busca de instrução no interpretador | I |
-| 28 | Menos despachos e amostragem redundante de PCs quentes | P |
+| 28 | Menos despachos e amostragem redundante de PCs quentes | I |
 | 29 | Timers, IRQ e transições de estado | P |
 | 30 | IPC, FIFO, sincronismo e loops de espera compartilhados | P |
 | 31 | HALT/WFI e espera por eventos com precisão | P |
@@ -188,3 +188,19 @@ validação nos dispositivos físicos/HostFS ainda são pendentes.
 **Critério de fechamento:** medir os mesmos trechos de boot/intro (frames
 60, 300, 600 e 1500) no level 1 para FPS e no level 2 para diagnóstico.
 Não declarar 60 FPS nem estabilidade final apenas porque o CI passou.
+
+
+### Lote CPU/2D — após 76e8bf1
+
+- ARM9 e ARM7: cada encadeamento revalida o próximo evento e o estado
+  de execução das duas CPUs; nunca amplia o orçamento original. ARM7 pode
+  encadear até quatro blocos pequenos no mesmo intervalo elegível.
+- Fallback: mantém a mesma cadência de promoção de PCs quentes, mas só chama
+  o amostrador quando há uma amostra; decoder ARM usa tabela compacta para
+  ALU imediato, transferências e branches. Os 4096 índices do decoder antigo
+  foram comparados com o novo, sem mudança de handlers ou encodings.
+- GPU2D: clipping antecipado de sprites affine (4/8 bpp e bitmap), coordenadas
+  iniciais exatas e descarte antecipado de texels já ocluídos no DS.
+  O comportamento de janela OBJ e prioridade transparente GBA é preservado.
+- Itens 13, 16, 19, 21, 23 e 33 continuam parciais: faltam medidas no console,
+  mais cobertura de instruções e eliminar os picos da intro sem comprometer timing.

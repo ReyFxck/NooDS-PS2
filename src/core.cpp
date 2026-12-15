@@ -337,6 +337,19 @@ void Core::runNdsFrame()
                                 while (chainedBlocks < MAX_CHAINED_BLOCKS &&
                                     usedCycles < cycleBudget)
                                 {
+                                    // A prior block can alter the next task or CPU halt state.
+                                    if (!interpreter[0].shouldRun())
+                                        break;
+                                    uint32_t remaining = coreChainBudget(
+                                        cycleBudget, usedCycles,
+                                        tasks.front().cycles > globalCycles ?
+                                            tasks.front().cycles - globalCycles : 0,
+                                        interpreter[1].shouldRun(),
+                                        arm7Cycles > globalCycles ?
+                                            arm7Cycles - globalCycles : 0,
+                                        syncQuantum, 0);
+                                    if (remaining < arm9RunnerMinimum)
+                                        break;
                                     uint32_t nextPc =
                                         CpuBackendAccess::nextInstructionAddress(
                                             interpreter[0]);
@@ -353,7 +366,7 @@ void Core::runNdsFrame()
                                     if (profileEnabled)
                                         runProfile.arm9BlockFilterHits++;
 #endif
-                                    uint32_t remaining = cycleBudget - usedCycles;
+
                                     uint32_t nextMin = arm9BlockMinCycles[nextSlot];
                                     if (!nextMin)
                                         nextMin = 1;
@@ -522,9 +535,20 @@ void Core::runNdsFrame()
                 }
                 else
                 {
-                    sampleArm9HotPc(
-                        CpuBackendAccess::nextInstructionAddress(interpreter[0]),
-                        CpuBackendAccess::isThumb(interpreter[0]));
+                    // Most fallback instructions are not sampled. Keep the
+                    // divider/zero-PC rules, but avoid an out-of-line call
+                    // and Thumb decode until a sample is actually due.
+                    if (arm9BlockRunner && !arm9BlockQuotaPaused)
+                    {
+                        const uint32_t pc =
+                            CpuBackendAccess::nextInstructionAddress(interpreter[0]);
+                        if (pc && ++arm9HotSampleDivider == 61)
+                        {
+                            arm9HotSampleDivider = 0;
+                            sampleArm9HotPc(pc,
+                                CpuBackendAccess::isThumb(interpreter[0]));
+                        }
+                    }
 #ifdef NOODS_PROFILE
                     if (profileEnabled)
                         runProfile.arm9Opcodes++;
@@ -606,9 +630,9 @@ void Core::runNdsFrame()
                                 // regression. Allow one additional independently
                                 // committed, already-hot block in the same scheduler
                                 // slot. Stores/self-loops/internal chaining remain
-                                // disabled, and the same event/ARM9 deadline budget
-                                // still bounds both calls.
-                                constexpr uint32_t MAX_ARM7_CHAINED_BLOCKS = 2;
+                                // disabled; re-check both event and ARM9 deadlines
+                                // before every further call.
+                                constexpr uint32_t MAX_ARM7_CHAINED_BLOCKS = 4;
                                 uint32_t chainedBlocks = 1;
                                 uint32_t usedCycles =
                                     static_cast<uint32_t>(arm7StepCycles);
@@ -616,6 +640,19 @@ void Core::runNdsFrame()
                                 while (chainedBlocks < MAX_ARM7_CHAINED_BLOCKS &&
                                     usedCycles < arm7CycleBudget)
                                 {
+                                    // A prior block can alter the next task or CPU halt state.
+                                    if (!interpreter[1].shouldRun())
+                                        break;
+                                    uint32_t remaining = coreChainBudget(
+                                        arm7CycleBudget, usedCycles,
+                                        tasks.front().cycles > globalCycles ?
+                                            tasks.front().cycles - globalCycles : 0,
+                                        interpreter[0].shouldRun(),
+                                        arm9Cycles > globalCycles ?
+                                            arm9Cycles - globalCycles : 0,
+                                        syncQuantum, 1);
+                                    if (remaining < arm7RunnerMinimum)
+                                        break;
                                     uint32_t nextPc =
                                         CpuBackendAccess::nextInstructionAddress(
                                             interpreter[1]);
@@ -632,8 +669,7 @@ void Core::runNdsFrame()
                                     if (profileEnabled)
                                         runProfile.arm7BlockFilterHits++;
 #endif
-                                    uint32_t remaining =
-                                        arm7CycleBudget - usedCycles;
+
                                     uint32_t nextMin =
                                         arm7BlockMinCycles[nextSlot];
                                     if (!nextMin)
@@ -803,9 +839,20 @@ void Core::runNdsFrame()
                 }
                 else
                 {
-                    sampleArm7HotPc(
-                        CpuBackendAccess::nextInstructionAddress(interpreter[1]),
-                        CpuBackendAccess::isThumb(interpreter[1]));
+                    // Most fallback instructions are not sampled. Keep the
+                    // divider/zero-PC rules, but avoid an out-of-line call
+                    // and Thumb decode until a sample is actually due.
+                    if (arm7BlockRunner && !arm7BlockQuotaPaused)
+                    {
+                        const uint32_t pc =
+                            CpuBackendAccess::nextInstructionAddress(interpreter[1]);
+                        if (pc && ++arm7HotSampleDivider == 67)
+                        {
+                            arm7HotSampleDivider = 0;
+                            sampleArm7HotPc(pc,
+                                CpuBackendAccess::isThumb(interpreter[1]));
+                        }
+                    }
 #ifdef NOODS_PROFILE
                     if (profileEnabled)
                         runProfile.arm7Opcodes++;
@@ -886,10 +933,6 @@ void Core::runNdsFrame()
 
 void Core::sampleArm9HotPc(uint32_t pc, bool thumb)
 {
-    if (!arm9BlockRunner || arm9BlockQuotaPaused || !pc || ++arm9HotSampleDivider != 61)
-        return;
-    arm9HotSampleDivider = 0;
-
     const uint32_t key = arm9BlockKey(pc, thumb);
     size_t sampleSlot = arm9HotSampleSlot(key);
     uint32_t &sampleKey = arm9HotSamplePc[sampleSlot];
@@ -1000,10 +1043,6 @@ void Core::addArm9BlockHotPcs(const uint32_t *pcs, size_t count,
 
 void Core::sampleArm7HotPc(uint32_t pc, bool thumb)
 {
-    if (!arm7BlockRunner || arm7BlockQuotaPaused || !pc || ++arm7HotSampleDivider != 67)
-        return;
-    arm7HotSampleDivider = 0;
-
     const uint32_t key = arm7BlockKey(pc, thumb);
     size_t sampleSlot = arm7HotSampleSlot(key);
     uint32_t &sampleKey = arm7HotSamplePc[sampleSlot];

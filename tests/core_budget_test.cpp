@@ -91,6 +91,14 @@ namespace
             else
                 assert(budget == std::min<uint64_t>(task, static_cast<uint64_t>(due) + quantum));
         }
+        // Re-evaluate a chain after wakeups and earlier scheduled tasks.
+        assert(coreChainBudget(100, 7, 12, false, 0, 0, 0) == 5);
+        assert(coreChainBudget(100, 7, 5, false, 0, 0, 0) == 0);
+        assert(coreChainBudget(100, 7, 500, true, 9, 0, 0) == 2);
+        assert(coreChainBudget(100, 7, 500, true, 0, 0, 0) == 0);
+        assert(coreChainBudget(100, 7, 500, false, 0, 0, 0) == 93);
+        assert(coreChainBudget(50, 7, 19, false, 0, 0, 1) == 2);
+        assert(coreChainBudget(50, 7, 13, false, 0, 0, 1) == 0);
         // No overflow with huge values
         assert(coreBlockBudget(0xFFFFFFFFu, true, 0xFFFFFFFFu, 0xFFFFFFFFu) == 0xFFFFFFFFu);
         assert(coreBlockBudget(100, true, 0xFFFFFFF0u, 0x100) == 100);
@@ -1380,6 +1388,81 @@ namespace
         std::puts("ARM9/ARM7 compile quota preserves hot PCs across frames: OK");
     }
 
+    struct RescheduleCtx
+    {
+        Core *core;
+        bool arm7;
+        unsigned calls = 0;
+        uint32_t firstCycle = 0;
+        bool eventRan = false;
+        std::function<void()> event;
+    };
+
+    int rescheduleRunner(void *opaque, Interpreter &cpu, uint32_t budget,
+        uint32_t *instructions)
+    {
+        auto &ctx = *static_cast<RescheduleCtx *>(opaque);
+        ++ctx.calls;
+        if (ctx.calls == 1)
+        {
+            assert(budget >= 1);
+            ctx.firstCycle = ctx.core->globalCycles;
+            // Tighten the task deadline after the first block. A second
+            // native block at the same scheduler timestamp would cross it.
+            ctx.core->schedule(Task(&ctx.event, ctx.arm7 ? 2u : 1u));
+            *instructions = 1;
+            return 1;
+        }
+        assert(ctx.eventRan);
+        // A subsequent native block halts this CPU. It must not be chained.
+        if (ctx.calls == 2)
+        {
+            cpu.halt(2);
+            *instructions = 1;
+            return 1;
+        }
+        assert(false && "Chained block executed a halted CPU");
+        return 0;
+    }
+
+    void testRescheduledChain()
+    {
+        for (bool arm7 : {false, true})
+        {
+            const auto b9 = fixture(0x1000, true), b7 = fixture(0x4000, true),
+                fw = fixture(0x40000, false);
+            Settings::setBios9Path(b9); Settings::setBios7Path(b7); Settings::setFirmwarePath(fw);
+            Settings::setThreaded2D(0); Settings::setThreaded3D(0);
+            std::unique_ptr<Core> core(new Core());
+            unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
+            core->setSyncQuantum(0);
+            RescheduleCtx ctx;
+            ctx.core = core.get();
+            ctx.arm7 = arm7;
+            ctx.event = [&] {
+                assert(core->globalCycles == ctx.firstCycle + (arm7 ? 2u : 1u));
+                ctx.eventRan = true;
+            };
+            core->interpreter[!arm7].halt(2);
+            const uint32_t pc = 0x0200B000u;
+            core->memory.write<uint32_t>(arm7, pc, 0xEAFFFFFEu);
+            CpuBackendAccess::branchTo(core->interpreter[arm7], pc, false);
+            if (arm7)
+            {
+                core->addArm7BlockHotPcs(&pc, 1);
+                core->setArm7BlockRunner(&ctx, rescheduleRunner);
+            }
+            else
+            {
+                core->addArm9BlockHotPcs(&pc, 1);
+                core->setArm9BlockRunner(&ctx, rescheduleRunner);
+            }
+            core->runNdsFrame();
+            assert(ctx.eventRan && ctx.calls == 2);
+        }
+        std::puts("ARM9/ARM7 chaining observes newly scheduled events and halts: OK");
+    }
+
     Ctx runFrame(uint32_t quantum, uint8_t minimum = 1)
     {
         const std::string b9 = fixture(0x1000, true), b7 = fixture(0x4000, true), fw = fixture(0x40000, false);
@@ -1416,6 +1499,7 @@ int main()
     testPureFunction();
     testArm9Instructions();
     testFrameDeferred();
+    testRescheduledChain();
 
     Ctx base = runFrame(0);
     assert(!base.violation);

@@ -20,6 +20,10 @@ class Gpu2DObjCoverage
         ~0u,~0u,~0u,~0u,~0u,~0u,~0u,~0u
     };
 public:
+    inline bool canClaim(unsigned x) const
+    {
+        return (available[x >> 5] & (1u << (x & 31u))) != 0;
+    }
     inline bool claim(unsigned x)
     {
         const uint32_t bit=1u<<(x&31u);
