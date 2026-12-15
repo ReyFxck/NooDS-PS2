@@ -9,7 +9,7 @@ CXXFLAGS := -O2 -Wall -Wextra -std=gnu++11 -fno-rtti \
 # PS2-specific tests that need NOODS_PS2 define it individually
 LDFLAGS := -Wl,--gc-sections
 
-.PHONY: all test clean
+.PHONY: all test clean check-production-gpu
 
 all: $(TARGETS)
 
@@ -91,7 +91,14 @@ gpu_3d_render_test: gpu_3d_render_test.cpp $(wildcard ../src/*.cpp) ../src/ps2/a
 jit_code_arena_test: jit_code_arena_test.cpp ../src/ps2/r5900_code_cache.cpp
 	$(CXX) $(CXXFLAGS) $(filter %.cpp,$^) $(LDFLAGS) -o $@
 
-test: $(TARGETS)
+# Do not enable portable-test members here: catch accidental references
+# to reference-only renderer state before the real EE build starts.
+check-production-gpu:
+	$(CXX) -std=gnu++11 -DNOODS_PS2 -I../src -fsyntax-only ../src/gpu_2d.cpp
+	$(CXX) -std=gnu++11 -DNOODS_PS2 -DNOODS_PROFILE -DNOODS_PROFILE_LEVEL=1 -I../src -fsyntax-only ../src/gpu_2d.cpp
+	$(CXX) -std=gnu++11 -DNOODS_PS2 -DNOODS_PROFILE -DNOODS_PROFILE_LEVEL=2 -I../src -fsyntax-only ../src/gpu_2d.cpp
+
+test: check-production-gpu $(TARGETS)
 	./cartridge_io_test
 	./cartridge_io_ps2_test
 	./arm_alu_test

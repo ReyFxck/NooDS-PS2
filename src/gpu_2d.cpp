@@ -1138,10 +1138,14 @@ FORCE_INLINE void Gpu2D::buildWindowMask(int line)
 
     // A uniform effective window does not need to inspect OBJ pixels
     // or horizontal boundaries (common during fades and menu transitions).
-    if ((!win0Y && !win1Y && !objWindow) ||
-        (!referenceTextRenderer && (!win0Y || win0Mask == outsideMask) &&
+    const bool uniformWindow =
+#ifdef NOODS_PS2_PORTABLE_TEST
+        !referenceTextRenderer &&
+#endif
+        (!win0Y || win0Mask == outsideMask) &&
         (!win1Y || win1Mask == outsideMask) &&
-        (!objWindow || objMask == outsideMask)))
+        (!objWindow || objMask == outsideMask);
+    if ((!win0Y && !win1Y && !objWindow) || uniformWindow)
     {
         std::memset(windowMask, outsideMask, sizeof(windowMask));
         windowAllMask = windowAnyMask = outsideMask & 0x3F;
