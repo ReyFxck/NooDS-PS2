@@ -409,6 +409,29 @@ static bool testScanlineCaches()
         if (std::memcmp(actual,expected,sizeof(actual))!=0) return false;
         if (!enabled && reads!=8) return false;
     }
+    // Uniform rows cache just one color; bypassing cache must not permit
+    // stale palette data if a caller later re-enables the cache.
+    Gpu2DOpaqueTextCache<4,uint32_t> uniform;
+    if (uniform.write(actual,palette,0x11111111u,false,true)!=1) return false;
+    if (uniform.write(actual,palette,0x11111111u,false,true)!=0) return false;
+    palette[2]^=0x7F;
+    if (uniform.write(actual,palette,0x11111111u,false,false)!=1) return false;
+    if (uniform.write(actual,palette,0x11111111u,false,true)!=1) return false;
+    gpu2dWriteOpaqueTextTile<4>(expected,palette,0x11111111u,false);
+    if (std::memcmp(actual,expected,sizeof(actual))) return false;
+    Gpu2DOpaqueTextCache<8,uint64_t> uniform8;
+    if (uniform8.write(actual,other,0xABABABABABABABABull,true,true)!=1) return false;
+    if (uniform8.write(actual,other,0xABABABABABABABABull,true,true)!=0) return false;
+    gpu2dWriteOpaqueTextTile<8>(expected,other,0xABABABABABABABABull,true);
+    if (std::memcmp(actual,expected,sizeof(actual))) return false;
+    // The expanded row and alpha caches have a 32-bit occupancy mask;
+    // exercise all slots and many collisions against cold/live values.
+    for(unsigned i=0;i<256;++i)
+    {
+        uint32_t addr=0x06000000u+i*32u, value=nextRandom();
+        rows.store(addr,value);
+        if (!rows.lookup(addr,row) || row!=value) return false;
+    }
     Gpu2DAlpha5Cache cache;
     uint8_t a[64], b[64];
     for(unsigned i=0;i<64;i++) {a[i]=i*7/16;b[i]=i*11/16;}

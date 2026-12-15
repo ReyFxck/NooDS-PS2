@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cstdint>
+#include <deque>
 
 #include "../src/scheduler_queue.h"
 
@@ -79,6 +80,42 @@ int main()
     // erase(begin()) path at the observed maximum queue depth.
     assert(cursorMoves * 50 < legacyMoves);
     assert(periodic.storageSize() < 80);
+
+    // Random deadlines, frequent ties and head-slot reuse must produce
+    // exactly the same stable sequence as the independent reference queue.
+    SchedulerQueue<Event> randomQueue;
+    std::deque<Event> reference;
+    uint32_t rng=0xA41C7D2Bu;
+    for (uint32_t i=0; i<100000; ++i)
+    {
+        rng=rng*1664525u+1013904223u;
+        if (reference.empty() || (reference.size()<24 && (rng&3u)))
+        {
+            Event value((rng>>16)&31u,i);
+            auto at=reference.begin();
+            bool tied=false;
+            while (at!=reference.end() && at->cycles<=value.cycles)
+            {
+                tied=at->cycles==value.cycles;
+                ++at;
+            }
+            assert(randomQueue.insert(value,true).tiedWithExisting==tied);
+            reference.insert(at,value);
+        }
+        else
+        {
+            assert(randomQueue.front().id==reference.front().id);
+            randomQueue.popFront();
+            reference.pop_front();
+        }
+        assert(randomQueue.size()==reference.size());
+    }
+    while (!reference.empty())
+    {
+        assert(randomQueue.front().id==reference.front().id);
+        randomQueue.popFront(); reference.pop_front();
+    }
+    assert(randomQueue.empty());
 
     uint32_t pending = 0;
     periodic.forEachPending([&](Event &) { pending++; });

@@ -113,6 +113,7 @@ test: $(TARGETS)
 	./gpu_geometry_ps2_test
 	./gpu_2d_text_test
 	./gpu_3d_render_test
+	python3 compare_ps2_profiles_test.py
 
 clean:
 	rm -f $(TARGETS) cartridge_io_test.nds cartridge_io_test.sav

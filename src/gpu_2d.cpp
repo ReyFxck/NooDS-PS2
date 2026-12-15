@@ -1265,7 +1265,13 @@ void Gpu2D::drawObjPixel(int line, int x, uint32_t pixel, int8_t priority)
 
 void Gpu2D::drawText(int bg, int line, int mosaicLine)
 {
-    if (windowMaskReady && !(windowAnyMask & BIT(bg))) return;
+    if (windowMaskReady && !(windowAnyMask & BIT(bg)))
+    {
+#ifdef NOODS_PS2_PORTABLE_TEST
+        if (!referenceTextRenderer)
+#endif
+            return;
+    }
     if (textTopOnly)
         drawTextOrdered<true, true>(bg, line, mosaicLine);
     else if (textBlendFast)
@@ -1554,7 +1560,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 return;
             }
             if (freeTile || (blendBits[0][x] >= 4 &&
-                bgPriority <= priorities[0][x]))
+                (!hasObjects || bgPriority <= priorities[0][x])))
             {
                 // A backdrop in slot zero implies slot one is already
                 // backdrop. Only an actual OBJ must move to the lower slot.
@@ -1568,7 +1574,8 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 layers[0][x] = gpu2dLoad16(pal, index * 2) | BIT(15);
                 blendBits[0][x] = bg;
             }
-            else if (blendBits[1][x] >= 4 && bgPriority <= priorities[1][x])
+            else if (blendBits[1][x] >= 4 &&
+                (!hasObjects || bgPriority <= priorities[1][x]))
             {
                 GPU2D_DETAIL_INC(textDetail, paletteReads, 1);
                 layers[1][x] = gpu2dLoad16(pal, index * 2) | BIT(15);
@@ -2818,6 +2825,16 @@ void Gpu2D::drawObjects(int line, bool window)
             order == static_cast<int>(windowCount))
         {
             buildWindowMask(line);
+        }
+
+        // Window sprites have already populated the mask. If normal
+        // DS OBJ pixels are disabled for the full line, none of the
+        // remaining sprites can change either layer or the window.
+        if (orderedCoverage && windowMaskReady && !(windowAnyMask & BIT(4)) &&
+            order >= static_cast<int>(windowCount))
+        {
+            GPU2D_DETAIL_INC(objDetail, culledSprites, orderedCount - order);
+            break;
         }
 
         const int i = (order < windowCount)

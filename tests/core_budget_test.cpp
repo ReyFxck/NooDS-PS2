@@ -410,6 +410,38 @@ namespace
             // Even identical bits cannot make a different mode reuse a decode.
             assert(!counter.get(pc,wide,[&](){return CounterLoop::decode(wide,2,pc);},hit).valid && !hit);
         }
+        {
+            bool hit=false;
+            const uint32_t pc = 0x02001200u;
+            uint32_t irq[] = {0xE10F1000u,0xE3C12080u,0xE1822000u,0xE121F002u};
+            LiveDecodeCache<Arm7IrqPrefix::Decoded,4> cache;
+            auto decode = [&] { return Arm7IrqPrefix::decode(irq); };
+            assert(cache.get(pc,irq,decode,hit).valid && !hit);
+            assert(cache.get(pc,irq,decode,hit).valid && hit);
+            for (unsigned i=0;i<4;i++)
+            {
+                uint32_t old=irq[i]; irq[i]=0xE1A00000u;
+                assert(!cache.get(pc,irq,decode,hit).valid && !hit);
+                assert(!cache.get(pc,irq,decode,hit).valid && hit);
+                irq[i]=old;
+                assert(cache.get(pc,irq,decode,hit).valid && !hit);
+            }
+            uint32_t fill[] = {0xE1500001u,0x34802004u,0x3AFFFFFCu};
+            LiveDecodeCache<Arm9FillLoop::Decoded,3> fillCache;
+            auto fillFn = [&] { return Arm9FillLoop::decode(fill); };
+            assert(fillCache.get(pc,fill,fillFn,hit).valid && !hit);
+            assert(fillCache.get(pc,fill,fillFn,hit).valid && hit);
+            fill[2]^=1;
+            assert(!fillCache.get(pc,fill,fillFn,hit).valid && !hit);
+            uint32_t walk[]={0xEE070F3Au,0xE2800020u,0xE1500001u,0xBAFFFFFBu};
+            LiveDecodeCache<Arm9CacheLoop::Decoded,4> walkCache;
+            auto walkFn = [&] { return Arm9CacheLoop::decode(walk); };
+            assert(walkCache.get(pc,walk,walkFn,hit).valid && !hit);
+            assert(walkCache.get(pc,walk,walkFn,hit).valid && hit);
+            walk[3]^=1;
+            assert(!walkCache.get(pc,walk,walkFn,hit).valid && !hit);
+        }
+        std::puts("IRQ, RAM fill and cache-walk decode signatures: OK");
         std::puts("Live poll/counter decode signatures, invalidation and ARM/Thumb separation: OK");
         // Sequential instruction fetches must reread live bytes, and the
         // two CPUs must retain independent mappings even on the same tag.
@@ -1282,8 +1314,9 @@ namespace
             assert(d.valid);
             for(unsigned i=0;i<5;i++) core->memory.write<uint32_t>(arm7,addr+i*4,ops[i]);
             for(unsigned trial=0;trial<1000;trial++)
-            for(unsigned entry=0;entry<2;entry++)
+            for(unsigned entry=0;entry<3;entry++)
             {
+                assert(Arm7IrqPrefix::entryIndex(ops[entry],ops[entry+1])==int(entry));
                 uint32_t r[16]={};
                 uint32_t cpsr=(rnd()&0xF00000C0u)|0x1Fu;
                 CpuBackendAccess::writeCpsr(cpu7,cpsr);
@@ -1323,16 +1356,26 @@ namespace
                 const uint32_t cpsr=(rnd()&0xF0000040u)|0x80u|mode, budget=trial%5;
                 CpuBackendAccess::writeCpsr(target,cpsr);
                 for (unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(target,i,r[i]=rnd());
-                CpuBackendAccess::branchTo(target,addr,false);
-                const unsigned n=Arm7IrqPrefix::run(d,r,cpsr,0,budget,!arm7);
-                assert(!Arm7IrqPrefix::run(d,r,cpsr,1,budget));
-                unsigned actual=0;
-                for (unsigned i=0;i<n;++i) actual+=target.runOpcode();
-                const unsigned cost=arm7?2u:3u;
-                assert(actual==(n?cost:0u) && n==(budget>=cost?2u:0u));
-                assert(CpuBackendAccess::readCpsr(target)==cpsr);
-                assert(CpuBackendAccess::nextInstructionAddress(target)==addr+n*4);
-                for (unsigned i=0;i<15;i++) assert(CpuBackendAccess::readReg(target,i)==r[i]);
+                // Recreate the same live state at each possible entry,
+                // including when the previous slot ran only MRS.
+                for (unsigned entry=0; entry<2; ++entry)
+                {
+                    assert(Arm7IrqPrefix::entryIndex(ops[entry],ops[entry+1])==int(entry));
+                    uint32_t expected[16];
+                    std::memcpy(expected,r,sizeof(expected));
+                    for (unsigned i=0;i<15;i++) CpuBackendAccess::writeReg(target,i,r[i]);
+                    CpuBackendAccess::branchTo(target,addr+entry*4,false);
+                    const unsigned n=Arm7IrqPrefix::run(d,expected,cpsr,entry,budget,!arm7);
+                    unsigned actual=0;
+                    for (unsigned i=0;i<n;++i) actual+=target.runOpcode();
+                    const unsigned firstCost=entry==0 && !arm7 ? 2u : 1u;
+                    const unsigned want=budget<firstCost?0u:(entry==0 && budget>firstCost?2u:1u);
+                    assert(n==want && actual==n+(n && entry==0 && !arm7 ? 1u:0u));
+                    assert(actual<=budget && entry+n<=2);
+                    assert(CpuBackendAccess::readCpsr(target)==cpsr);
+                    assert(CpuBackendAccess::nextInstructionAddress(target)==addr+(entry+n)*4);
+                    for (unsigned i=0;i<15;i++) assert(CpuBackendAccess::readReg(target,i)==expected[i]);
+                }
                 ops[2]^=0x10000u;
                 assert(!Arm7IrqPrefix::decode(ops).valid);
             }

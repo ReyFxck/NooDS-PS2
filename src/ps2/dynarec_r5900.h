@@ -7,6 +7,9 @@
 
 #include "arm_alu.h"
 #include "arm9_copy_loop.h"
+#include "arm9_fill_loop.h"
+#include "arm9_cache_loop.h"
+#include "arm7_irq_prefix.h"
 #include "arm9_poll_loop.h"
 #include "arm9_call_wait.h"
 #include "counter_loop.h"
@@ -95,6 +98,7 @@ struct R5900DynarecProfile
     uint64_t activeCacheWalks = 0, activeCacheWalkGuest = 0;
     uint64_t activePollResumes = 0, activeCacheWalkResumes = 0;
     uint64_t activePollDecodeReuses = 0, activeCounterDecodeReuses = 0;
+    uint64_t activeIrqDecodeReuses = 0, activeFillDecodeReuses = 0, activeCacheDecodeReuses = 0;
     uint64_t activeFillBlocks = 0, activeFillWords = 0, activeFillResumes = 0;
     uint64_t activeSmallRegionWriteChecks = 0, activeIrqPrefixes = 0;
     uint64_t activeDirectPolls = 0, activeDirectPollGuest = 0;
@@ -348,6 +352,9 @@ class DynarecR5900
         Arm9CallWait::Verified bootWait;
         LiveDecodeCache<Arm9PollLoop::Decoded, 3> pollDecode;
         LiveDecodeCache<CounterLoop::Decoded, 2> counterDecode;
+        LiveDecodeCache<Arm7IrqPrefix::Decoded, 4> irqDecode;
+        LiveDecodeCache<Arm9FillLoop::Decoded, 3> fillDecode;
+        LiveDecodeCache<Arm9CacheLoop::Decoded, 4> cacheWalkDecode;
         bool allowCompileAttempt(uint32_t key);
 
         size_t activeLookupSlot(uint32_t key) const

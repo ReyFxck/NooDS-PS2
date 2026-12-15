@@ -259,8 +259,8 @@ struct Gpu2DAlpha5Table
 // same palette-color pair on long runs of identical background pixels.
 struct Gpu2DAlpha5Cache
 {
-    uint32_t keys[16];
-    uint32_t values[16];
+    uint32_t keys[32];
+    uint32_t values[32];
     uint32_t valid = 0;
     unsigned coefficientKey = ~0u;
     uint32_t lastKey=~0u, lastValue=0;
@@ -285,7 +285,7 @@ struct Gpu2DAlpha5Cache
             return lastValue;
         }
         const unsigned slot = (key ^ (key >> 5) ^ (key >> 10) ^
-            (key >> 15) ^ (key >> 20) ^ (key >> 25)) & 15u;
+            (key >> 15) ^ (key >> 20) ^ (key >> 25)) & 31u;
         hit = (valid & (1u << slot)) && keys[slot] == key;
         if (!hit)
         {
@@ -608,12 +608,12 @@ struct Gpu2DSparseTextCache
 template<class Packed>
 struct Gpu2DTextRowCache
 {
-    uint32_t keys[8];
-    Packed rows[8];
+    uint32_t keys[16];
+    Packed rows[16];
     unsigned valid = 0;
     static unsigned slot(uint32_t address)
     {
-        return ((address >> 5) ^ (address >> 6) ^ (address >> 8)) & 7u;
+        return ((address >> 5) ^ (address >> 6) ^ (address >> 9)) & 15u;
     }
     bool lookup(uint32_t address, Packed &row) const
     {
@@ -634,22 +634,26 @@ struct Gpu2DOpaqueTextCache
 {
     const uint8_t *lastPalette = nullptr;
     Packed lastIndices = 0;
-    bool lastFlip = false;
+    bool lastFlip = false, lastUniform = false;
     uint32_t colors[8];
     unsigned write(uint32_t *out, const uint8_t *palette, Packed indices,
         bool flip, bool enabled)
     {
         if (enabled && lastPalette == palette && lastIndices == indices && lastFlip == flip)
         {
-            std::memcpy(out, colors, sizeof(colors));
+            if (lastUniform) gpu2dFill32(out, 8, colors[0]);
+            else std::memcpy(out, colors, sizeof(colors));
             return 0;
         }
         const unsigned reads = gpu2dWriteOpaqueTextTile<Bits>(out, palette, indices, flip);
-        if (enabled && reads == 8)
+        if (enabled)
         {
             lastPalette = palette; lastIndices = indices; lastFlip = flip;
-            std::memcpy(colors, out, sizeof(colors));
+            lastUniform = reads == 1;
+            if (lastUniform) colors[0] = out[0];
+            else std::memcpy(colors, out, sizeof(colors));
         }
+        else lastPalette = nullptr;
         return reads;
     }
 };

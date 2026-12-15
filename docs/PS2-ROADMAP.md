@@ -316,3 +316,52 @@ Não declarar 60 FPS nem estabilidade final apenas porque o CI passou.
   os ganhos em FPS, o boot e a estabilidade de uma sessão longa no PS2
   precisam de medidas. 3D/VU, quantum, frameskip e compatibilidade de
   ROMs grandes continuam inalterados.
+
+### Lote slots curtos, máscaras e caches — após 5df2b80
+
+Baseline recebido (ARMSX2, Profile nível 2; FPS do DS, não do anfitrião):
+
+| Frame | FPS da janela | Core ms | GPU2D A+B ms | GPU3D ms |
+|---:|---:|---:|---:|---:|
+| 60 | 4,06 | 245,31 | 1,05 | 0,01 |
+| 300 | 23,82 | 41,26 | 10,66 | 0,00 |
+| 600 | 10,74 | 92,37 | 22,35 | 0,00 |
+| 900 | 11,53 | 85,99 | 17,26 | 6,14 |
+| 1200 | 7,40 | 134,43 | 45,08 | 34,92 |
+| 1500 | 5,63 | 176,79 | 64,28 | 38,48 |
+
+Na última janela: cobertura JIT ARM9 75,86%, ARM7 68,97%;
+350.003/255.949 ofertas sem slot (ARM9/ARM7); 267 misses de ROM
+na sessão, nenhum na janela; cache de código ARM9 1.747.644/2.097.152
+bytes. A VU1 passou no autoteste, mas o EE foi mais rápido.
+
+- **7–9, 11–13, 17, 19–23, 29, 33:** os prefixos de máscara de IRQ
+  aceitam retomada no BIC/ORR imediato ou ORR de restauração, inclusive
+  quando só o MRS coube no slot anterior. O MSR continua no interpreter;
+  escreve-se apenas o conjunto de registradores realmente executado.
+  Os decoders de IRQ, fill RAM e cache walk memorizam assinaturas de código
+  completas (inclusive rejeições), rechecando as palavras vivas e pipeline
+  a cada entrada. Nenhum ponteiro, estado de registrador ou decisão de
+  agendamento é memorizado. Os slots mínimos e os prazos não foram ampliados.
+- **25, 26, 29, 32:** inserções antecipadas podem reutilizar a entrada
+  consumida antes da compactação; inserção imediatamente antes da última
+  tarefa evita busca binária. Empates permanecem FIFO, com teste de 100.000
+  operações contra uma fila independente.
+- **45–47, 49–51, 55:** cache de linhas de tiles 8→16 entradas e cache
+  de pares RGB5 16→32 entradas. Linhas opacas uniformes retêm apenas um
+  valor de cor para reutilização síncrona; desativar o cache invalida a
+  última linha. O desenho DS evita checagens de prioridade OBJ quando não
+  há OBJ e encerra a passagem normal de sprites se a janela já exclui
+  todos eles. A passagem de OBJ-window e o comportamento GBA são mantidos.
+  O renderer de referência agora não usa a saída antecipada de BG inteiro
+  mascarado, para comparar essa otimização de forma independente.
+- **85–92, 93–96:** os perfis incluem irqDecodeReuse, fillDecodeReuse e
+  cacheDecodeReuse. O comparador `python3 tools/compare_ps2_profiles.py
+  baseline.txt candidato.txt` alinha frames comuns, rejeita níveis
+  diferentes e reporta variações em FPS, tempos e pontos percentuais
+  de JIT. Testes adicionais cobrem retomadas IRQ, bancos e aliases,
+  assinatura modificada, cache uniforme, paleta viva e ordem de eventos.
+
+Nenhuma mudança em rasterização 3D/VU, quantum, frameskip ou qualidade.
+Os estados I/P/F/A da lista mestre continuam conservadores: falta medir
+o ganho no PS2/ARMSX2 e verificar sessões longas e novos títulos.

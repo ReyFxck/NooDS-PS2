@@ -36,6 +36,13 @@ class SchedulerQueue
         SchedulerInsertResult insert(T value, bool measure = false)
         {
             SchedulerInsertResult result;
+            // Strictly earlier events can reuse a dead entry before
+            // considering prefix compaction. Equal events remain FIFO.
+            if (head && !empty() && value < entries[head])
+            {
+                entries[--head] = std::move(value);
+                return result;
+            }
             result.compactedMoves = compactConsumedPrefix(measure,
                 &result.compactionTicks);
             // Periodic events most often append. Preserve FIFO for equal cycles.
@@ -46,17 +53,13 @@ class SchedulerQueue
                 entries.push_back(std::move(value));
                 return result;
             }
-            // A strictly earlier task may reuse one consumed slot instead of
-            // shifting every pending task. Equal deadlines still use upper_bound.
-            if (head && value < entries[head])
-            {
-                entries[--head] = std::move(value);
-                return result;
-            }
             typename std::vector<T>::iterator first =
                 entries.begin() + static_cast<std::ptrdiff_t>(head);
-            typename std::vector<T>::iterator position =
-                std::upper_bound(first, entries.end(), value);
+            // Inserting just before the last pending event needs no
+            // binary search, including a tie with the penultimate event.
+            typename std::vector<T>::iterator position = entries.end() - 1;
+            if (position != first && value < *(position - 1))
+                position = std::upper_bound(first, position, value);
             if (measure && position != first)
             {
                 const T &previous = *(position - 1);

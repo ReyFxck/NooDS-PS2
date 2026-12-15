@@ -491,3 +491,25 @@ the earlier stable settings, while retaining the new transactional stores,
 SWP support, and corrected ARM9 gate. ARM7 stores use a conservative
 compiled-page check instead of repeatedly scanning the full block cache.
 Profile logs expose compile throttling and cooldown separately.
+
+### Comparação reproduzível dos perfis PS2
+
+Guarde o arquivo `noods-ps2-profile-history.txt` de cada revisão e faça
+o mesmo percurso, com a mesma ROM, configurações, nível e entradas:
+
+```sh
+python3 tools/compare_ps2_profiles.py baseline.txt candidato.txt
+```
+
+A ferramenta compara apenas frames NDS presentes nos dois arquivos,
+rejeita níveis diferentes e não mistura o FPS do core com o FPS do
+emulador de PS2. Use nível 1 para medir desempenho e nível 2 para
+investigar gargalos. As diferenças de cobertura JIT são reportadas
+em pontos percentuais, não como diferença de velocidade.
+
+Os prefixos de IRQ, fill de RAM e cache maintenance reutilizam somente
+decodes de assinaturas verificadas com código vivo. O nível 2 registra
+`irqDecodeReuse`, `fillDecodeReuse` e `cacheDecodeReuse`. A execução
+ativa de ARM9/ARM7 continua guardada pelo interpreter e pelos prazos
+originais do scheduler; MSR, exceções e trocas de banco permanecem no
+interpreter. Ganhos neste lote ainda precisam de medição no hardware.

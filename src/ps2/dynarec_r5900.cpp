@@ -12109,8 +12109,13 @@ int DynarecR5900::runDirectIrqPrefix(Interpreter &cpu, uint32_t guestPc,
         (base >> 12) != (guestPc >> 12) || (base & 4095u) > 4076u) return 0;
     uint32_t ops[5];
     std::memcpy(ops,page+(base&4095u),sizeof(ops));
-    const auto d = Arm7IrqPrefix::decode(ops);
-    if (!d.valid || ops[entry]!=op0 || ops[entry+1]!=op1) return 0;
+    if (ops[entry]!=op0 || ops[entry+1]!=op1) return 0;
+    bool reused;
+    const auto &d = irqDecode.get(base, ops, [&] {
+        return Arm7IrqPrefix::decode(ops);
+    }, reused);
+    if (!d.valid) return 0;
+    DYNAREC_PROFILE(if (reused) profile.activeIrqDecodeReuses++);
     uint32_t regs[16];
     regs[d.mrs] = CpuBackendAccess::readReg(cpu,d.mrs);
     regs[d.bic] = CpuBackendAccess::readReg(cpu,d.bic);
@@ -12118,13 +12123,14 @@ int DynarecR5900::runDirectIrqPrefix(Interpreter &cpu, uint32_t guestPc,
     const uint32_t cpsr = CpuBackendAccess::readCpsr(cpu);
     const bool arm9 = CpuBackendAccess::isArm9(cpu);
     const unsigned extra = arm9 && entry == 0 ? 1u : 0u;
-    if (budget < 2u + extra) return -static_cast<int>(2u+extra);
     const unsigned n = Arm7IrqPrefix::run(d,regs,cpsr,entry,budget,arm9);
+    if (!n) return 0;
     const unsigned next = entry+n;
     const unsigned cycles = n + extra;
     const uint8_t writes[] = {d.mrs,d.bic};
-    if (!n || !CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
-        regs,writes+(entry!=0),entry?1:2,cpsr,base+next*4u,ops[next],ops[next+1])) return 0;
+    const unsigned count = (entry == 0 && n > 1) ? 2u : 1u;
+    if (!CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu,
+        regs,writes+(entry!=0),count,cpsr,base+next*4u,ops[next],ops[next+1])) return 0;
     if (guestInstructions) *guestInstructions = n;
     DYNAREC_PROFILE(profile.activeExecutions++; profile.activeCycles += cycles;
         profile.activeGuestInstructions += n; profile.activeIrqPrefixes++);
@@ -12876,49 +12882,56 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
         {
             uint32_t ops[5];
             std::memcpy(ops, page + (basePc & 4095u), sizeof(ops));
-            auto d = Arm9FillLoop::decode(ops);
-            if (d.valid && ops[fillEntry] == fillOp0 && ops[fillEntry+1] == fillOp1)
+            if (ops[fillEntry] == fillOp0 && ops[fillEntry+1] == fillOp1)
             {
-                uint32_t regs[16];
-                regs[d.address] = CpuBackendAccess::readReg(cpu, d.address);
-                regs[d.limit] = CpuBackendAccess::readReg(cpu, d.limit);
-                regs[d.value] = CpuBackendAccess::readReg(cpu, d.value);
-                uint32_t flags = CpuBackendAccess::readCpsr(cpu), cycles = 0, nextPc = guestPc;
-                unsigned words = 0;
-                const unsigned n = Arm9FillLoop::runFrom(d, regs, flags, basePc,
-                    fillEntry, nextPc, cycles, cycleBudget, words,
-                    [&](uint32_t address, uint32_t value, unsigned count) {
-                        uint8_t *dest = memory->getDirectWritePageCached(0, address);
-                        if (!dest || dest == page) return 0u;
-                        synchronizeMemoryMap();
-                        if (writeRangeOverlapsCode(address, count * 4u, dest)) return 0u;
-                        dest += address & 4095u;
-                        if (count == 1) std::memcpy(dest, &value, 4);
-                        else if (value == (value & 255u) * 0x01010101u)
-                            std::memset(dest, value & 255u, count * 4u);
-                        else
-                            for (unsigned i = 0; i < count; ++i)
-                                std::memcpy(dest + i * 4u, &value, 4);
-                        return count;
-                    });
-                if (n)
+                bool reused;
+                const auto &d = fillDecode.get(basePc, ops, [&] {
+                    return Arm9FillLoop::decode(ops);
+                }, reused);
+                if (d.valid)
                 {
-                    const unsigned next = (nextPc - basePc) / 4u;
-                    // The write callback excludes the code page by physical
-                    // identity, and the helper changes only NZCV/address.
-                    CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
-                        &d.address, 1, flags, nextPc, ops[next], ops[next+1]);
-                    if (guestInstructions) *guestInstructions = n;
-                    DYNAREC_PROFILE(profile.activeExecutions++;
-                        profile.activeGuestInstructions += n; profile.activeCycles += cycles;
-                        profile.activeFillBlocks++; profile.activeFillWords += words;
-                        if (fillEntry) profile.activeFillResumes++);
-                    return static_cast<int>(cycles);
+                    DYNAREC_PROFILE(if (reused) profile.activeFillDecodeReuses++);
+                    uint32_t regs[16];
+                    regs[d.address] = CpuBackendAccess::readReg(cpu, d.address);
+                    regs[d.limit] = CpuBackendAccess::readReg(cpu, d.limit);
+                    regs[d.value] = CpuBackendAccess::readReg(cpu, d.value);
+                    uint32_t flags = CpuBackendAccess::readCpsr(cpu), cycles = 0, nextPc = guestPc;
+                    unsigned words = 0;
+                    const unsigned n = Arm9FillLoop::runFrom(d, regs, flags, basePc,
+                        fillEntry, nextPc, cycles, cycleBudget, words,
+                        [&](uint32_t address, uint32_t value, unsigned count) {
+                            uint8_t *dest = memory->getDirectWritePageCached(0, address);
+                            if (!dest || dest == page) return 0u;
+                            synchronizeMemoryMap();
+                            if (writeRangeOverlapsCode(address, count * 4u, dest)) return 0u;
+                            dest += address & 4095u;
+                            if (count == 1) std::memcpy(dest, &value, 4);
+                            else if (value == (value & 255u) * 0x01010101u)
+                                std::memset(dest, value & 255u, count * 4u);
+                            else
+                                for (unsigned i = 0; i < count; ++i)
+                                    std::memcpy(dest + i * 4u, &value, 4);
+                            return count;
+                        });
+                    if (n)
+                    {
+                        const unsigned next = (nextPc - basePc) / 4u;
+                        // The write callback excludes the code page by physical
+                        // identity, and the helper changes only NZCV/address.
+                        CpuBackendAccess::commitBlockStateSparseKnownPipeline(cpu, regs,
+                            &d.address, 1, flags, nextPc, ops[next], ops[next+1]);
+                        if (guestInstructions) *guestInstructions = n;
+                        DYNAREC_PROFILE(profile.activeExecutions++;
+                            profile.activeGuestInstructions += n; profile.activeCycles += cycles;
+                            profile.activeFillBlocks++; profile.activeFillWords += words;
+                            if (fillEntry) profile.activeFillResumes++);
+                        return static_cast<int>(cycles);
+                    }
+                    // Do not compile a full generic loop just because this
+                    // scheduler slot ends before the taken branch.
+                    if (fillEntry == 2 && !(flags & 0x20000000u) && cycleBudget < 3)
+                        return -3;
                 }
-                // Do not compile a full generic loop just because this
-                // scheduler slot ends before the taken branch.
-                if (fillEntry == 2 && !(flags & 0x20000000u) && cycleBudget < 3)
-                    return -3;
             }
         }
     }
@@ -13118,9 +13131,13 @@ int DynarecR5900::runArm9ActiveBlock(Interpreter &cpu, uint32_t cycleBudget,
                 std::memcpy(ops, page + (basePc & 0xFFFu), sizeof(ops));
                 if (ops[entry] == fastOp0 && ops[entry+1] == fastOp1)
                 {
-                    const auto d = Arm9CacheLoop::decode(ops);
+                    bool reused;
+                    const auto &d = cacheWalkDecode.get(basePc, ops, [&] {
+                        return Arm9CacheLoop::decode(ops);
+                    }, reused);
                     if (d.valid)
                     {
+                        DYNAREC_PROFILE(if (reused) profile.activeCacheDecodeReuses++);
                         uint32_t regs[16];
                         regs[d.counter] = CpuBackendAccess::readReg(cpu, d.counter);
                         regs[d.limit] = CpuBackendAccess::readReg(cpu, d.limit);

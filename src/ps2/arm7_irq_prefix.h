@@ -15,8 +15,13 @@ inline int entryIndex(uint32_t first, uint32_t second)
     if ((first & 0xFFFF0FFFu) == 0xE10F0000u &&
         ((second & 0xFFF00FFFu) == 0xE3C00080u ||
          (second & 0xFFF00FFFu) == 0xE3800080u)) return 0;
+    const bool maskImmediate = (first & 0xFFF00FFFu) == 0xE3C00080u ||
+        (first & 0xFFF00FFFu) == 0xE3800080u;
+    const bool msr = (second & 0xFFFFFFF0u) == 0xE121F000u;
+    if (maskImmediate && msr) return 1;
     if ((first & 0xFFF00FFFu) == 0xE3C00080u &&
         (second & 0xFFF00FF0u) == 0xE1800000u) return 1;
+    if ((first & 0xFFF00FF0u) == 0xE1800000u && msr) return 2;
     return -1;
 }
 inline Decoded decode(const uint32_t *ops)
@@ -36,7 +41,8 @@ inline Decoded decode(const uint32_t *ops)
         return d;
     }
     // MRS; BIC #0x80; ORR Rm; MSR CPSR_c (restore saved IRQ mask).
-    if (entryIndex(ops[1], ops[2]) != 1 ||
+    if ((ops[1] & 0xFFF00FFFu) != 0xE3C00080u ||
+        (ops[2] & 0xFFF00FF0u) != 0xE1800000u ||
         (ops[3] & 0xFFFFFFF0u) != 0xE121F000u) return d;
     d.rm = ops[2] & 15;
     d.valid = d.rm < 15 && ((ops[2] >> 16) & 15) == d.bic &&
@@ -46,21 +52,30 @@ inline Decoded decode(const uint32_t *ops)
 inline unsigned run(const Decoded &d, uint32_t *regs, uint32_t cpsr,
     unsigned entry, uint32_t budget, bool arm9 = false)
 {
-    // MRS takes two cycles on ARM9, one on ARM7. Suffix entry does
-    // not pay for the already executed MRS.
-    const unsigned extra = arm9 && entry == 0 ? 1u : 0u;
-    if (!d.valid || entry > 1 || budget < 2u + extra || (d.immediateOnly && entry)) return 0;
-    if (d.immediateOnly)
-    {
-        regs[d.mrs] = cpsr;
-        regs[d.bic] = d.setMask ? (cpsr | 0x80u) : (cpsr & ~0x80u);
-        return 2;
-    }
+    // A precise slot may stop after any ALU instruction. Resume from
+    // the live registers, not the old CPSR, when MRS already ran.
+    const unsigned length = d.immediateOnly ? 2u : 3u;
+    if (!d.valid || entry >= length || !budget) return 0;
     unsigned n = 0;
-    if (entry == 0) { regs[d.mrs] = cpsr; ++n; }
-    regs[d.bic] = regs[d.mrs] & ~0x80u;
-    ++n;
-    if (n + extra < budget) { regs[d.bic] |= regs[d.rm]; ++n; }
+    if (entry == 0)
+    {
+        const unsigned cost = arm9 ? 2u : 1u;
+        if (budget < cost) return 0;
+        regs[d.mrs] = cpsr;
+        budget -= cost;
+        ++n;
+    }
+    if (entry <= 1 && budget)
+    {
+        const uint32_t value = regs[d.mrs];
+        regs[d.bic] = d.setMask ? (value | 0x80u) : (value & ~0x80u);
+        --budget; ++n;
+    }
+    if (!d.immediateOnly && budget)
+    {
+        regs[d.bic] |= regs[d.rm];
+        ++n;
+    }
     return n;
 }
 }
