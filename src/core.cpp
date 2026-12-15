@@ -256,17 +256,21 @@ void Core::runNdsFrame()
                 int arm9StepCycles = 0;
                 uint32_t arm9StepInstructions = 0;
 
-                if (arm9BlockRunner && arm9BlockHotCount &&
-                    (tasks.front().cycles - globalCycles < arm9RunnerMinimum ||
-                     (!syncQuantum && interpreter[1].shouldRun() &&
-                      (arm7Cycles <= globalCycles ||
-                       arm7Cycles - globalCycles < arm9RunnerMinimum))))
+                const bool arm9Offer = arm9BlockRunner && arm9BlockHotCount;
+                const uint32_t taskRoom = arm9Offer
+                    ? coreCyclesUntil(tasks.front().cycles, globalCycles) : 0;
+                const bool otherRuns = arm9Offer && interpreter[1].shouldRun();
+                const uint32_t otherDue = otherRuns
+                    ? coreCyclesUntil(arm7Cycles, globalCycles) : 0;
+                if (arm9Offer &&
+                    (taskRoom < arm9RunnerMinimum ||
+                     (!syncQuantum && otherRuns && otherDue < arm9RunnerMinimum)))
                 {
 #ifdef NOODS_PROFILE
                     if (profileEnabled) runProfile.arm9BlockNoSlot++;
 #endif
                 }
-                else if (arm9BlockRunner && arm9BlockHotCount)
+                else if (arm9Offer)
                 {
                     uint32_t guestPc =
                         CpuBackendAccess::nextInstructionAddress(interpreter[0]);
@@ -282,10 +286,7 @@ void Core::runNdsFrame()
                             runProfile.arm9BlockFilterHits++;
 #endif
                         uint32_t cycleBudget = coreBlockBudget(
-                            tasks.front().cycles - globalCycles,
-                            interpreter[1].shouldRun(),
-                            (arm7Cycles > globalCycles) ? arm7Cycles - globalCycles : 0,
-                            syncQuantum);
+                            taskRoom, otherRuns, otherDue, syncQuantum);
 
                         uint32_t minCycles = arm9BlockMinCycles[hotSlot];
                         if (minCycles < arm9RunnerMinimum)
@@ -566,17 +567,21 @@ void Core::runNdsFrame()
                 uint32_t arm7StepInstructions = 0;
                 uint32_t arm7CycleBudget = 0;
 
-                if (arm7BlockRunner && arm7BlockHotCount &&
-                    (tasks.front().cycles - globalCycles < arm7RunnerMinimum * 2u ||
-                     (!syncQuantum && interpreter[0].shouldRun() &&
-                      (arm9Cycles <= globalCycles ||
-                       arm9Cycles - globalCycles < arm7RunnerMinimum * 2u))))
+                const bool arm7Offer = arm7BlockRunner && arm7BlockHotCount;
+                const uint32_t taskRoom = arm7Offer
+                    ? coreCyclesUntil(tasks.front().cycles, globalCycles) : 0;
+                const bool otherRuns = arm7Offer && interpreter[0].shouldRun();
+                const uint32_t otherDue = otherRuns
+                    ? coreCyclesUntil(arm9Cycles, globalCycles) : 0;
+                if (arm7Offer &&
+                    (taskRoom < arm7RunnerMinimum * 2u ||
+                     (!syncQuantum && otherRuns && otherDue < arm7RunnerMinimum * 2u)))
                 {
 #ifdef NOODS_PROFILE
                     if (profileEnabled) runProfile.arm7BlockNoSlot++;
 #endif
                 }
-                else if (arm7BlockRunner && arm7BlockHotCount)
+                else if (arm7Offer)
                 {
                     uint32_t guestPc =
                         CpuBackendAccess::nextInstructionAddress(interpreter[1]);
@@ -592,10 +597,7 @@ void Core::runNdsFrame()
                             runProfile.arm7BlockFilterHits++;
 #endif
                         uint32_t globalBudget = coreBlockBudget(
-                            tasks.front().cycles - globalCycles,
-                            interpreter[0].shouldRun(),
-                            (arm9Cycles > globalCycles) ? arm9Cycles - globalCycles : 0,
-                            syncQuantum);
+                            taskRoom, otherRuns, otherDue, syncQuantum);
 
                         arm7CycleBudget = globalBudget >> 1;
                         uint32_t minCycles = arm7BlockMinCycles[hotSlot];
@@ -863,8 +865,9 @@ void Core::runNdsFrame()
             }
 
             // Count cycles up to the next soonest event
-            globalCycles = std::min((interpreter[0].shouldRun() ? arm9Cycles : tasks.front().cycles),
-                (interpreter[1].shouldRun() ? arm7Cycles : tasks.front().cycles));
+            const uint32_t deadline = tasks.front().cycles;
+            globalCycles = std::min((interpreter[0].shouldRun() ? arm9Cycles : deadline),
+                (interpreter[1].shouldRun() ? arm7Cycles : deadline));
         }
 
         // Jump to the next scheduled task

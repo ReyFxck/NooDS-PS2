@@ -36,6 +36,14 @@
 #define NOODS_SYNC_QUANTUM_DEFAULT 0
 #endif
 
+// A previous CPU operation can schedule a deadline at the current cycle.
+// Clamp overdue deadlines rather than treating unsigned subtraction as
+// a huge native execution slot.
+inline uint32_t coreCyclesUntil(uint32_t deadline, uint32_t now)
+{
+    return deadline > now ? deadline - now : 0;
+}
+
 // Cycle budget for one native block.
 //   taskBudget: cycles until the next scheduler task
 //   otherRuns:  whether the other CPU is currently executing

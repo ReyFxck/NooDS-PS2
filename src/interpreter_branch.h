@@ -29,7 +29,7 @@ FORCE_INLINE int Interpreter::bx(uint32_t opcode) // BX Rn
 
     // Branch to address and switch to THUMB if bit 0 is set
     if (op0 & BIT(0)) cpsr |= BIT(5);
-    *registers[15] = op0;
+    registersUsr[15] = op0;
     flushPipeline();
 
     return 3;
@@ -44,8 +44,8 @@ FORCE_INLINE int Interpreter::blxReg(uint32_t opcode) // BLX Rn
 
     // Branch to address with link and switch to THUMB if bit 0 is set
     if (op0 & BIT(0)) cpsr |= BIT(5);
-    *registers[14] = *registers[15] - 4;
-    *registers[15] = op0;
+    *registers[14] = registersUsr[15] - 4;
+    registersUsr[15] = op0;
     flushPipeline();
 
     return 3;
@@ -57,7 +57,7 @@ FORCE_INLINE int Interpreter::b(uint32_t opcode) // B label
     uint32_t op0 = ((opcode & BIT(23)) ? 0xFC000000 : 0) | ((opcode & 0x00FFFFFF) << 2);
 
     // Branch to offset
-    *registers[15] += op0;
+    registersUsr[15] += op0;
     flushPipeline();
 
     return 3;
@@ -69,8 +69,8 @@ FORCE_INLINE int Interpreter::bl(uint32_t opcode) // BL label
     uint32_t op0 = ((opcode & BIT(23)) ? 0xFC000000 : 0) | ((opcode & 0x00FFFFFF) << 2);
 
     // Branch to offset with link
-    *registers[14] = *registers[15] - 4;
-    *registers[15] += op0;
+    *registers[14] = registersUsr[15] - 4;
+    registersUsr[15] += op0;
     flushPipeline();
 
     return 3;
@@ -85,8 +85,8 @@ FORCE_INLINE int Interpreter::blx(uint32_t opcode) // BLX label
 
     // Branch to offset with link and switch to THUMB
     cpsr |= BIT(5);
-    *registers[14] = *registers[15] - 4;
-    *registers[15] += op0;
+    *registers[14] = registersUsr[15] - 4;
+    registersUsr[15] += op0;
     flushPipeline();
 
     return 3;
@@ -96,8 +96,8 @@ FORCE_INLINE int Interpreter::swi() // SWI #i
 {
     // Software interrupt
     setCpsr((cpsr & ~0x1F) | 0x93, true); // Supervisor, interrupts off
-    *registers[14] = *registers[15] - 4;
-    *registers[15] = ((cpu == 0) ? core->cp15.getExceptionAddr() : 0x00000000) + 0x08;
+    *registers[14] = registersUsr[15] - 4;
+    registersUsr[15] = ((cpu == 0) ? core->cp15.getExceptionAddr() : 0x00000000) + 0x08;
     flushPipeline();
 
     return 3;
@@ -110,7 +110,7 @@ FORCE_INLINE int Interpreter::bxRegT(uint16_t opcode) // BX Rs
 
     // Branch to address and switch to ARM mode if bit 0 is cleared
     if (!(op0 & BIT(0))) cpsr &= ~BIT(5);
-    *registers[15] = op0;
+    registersUsr[15] = op0;
     flushPipeline();
 
     return 3;
@@ -125,8 +125,8 @@ FORCE_INLINE int Interpreter::blxRegT(uint16_t opcode) // BLX Rs
 
     // Branch to address with link and switch to ARM mode if bit 0 is cleared
     if (!(op0 & BIT(0))) cpsr &= ~BIT(5);
-    *registers[14] = *registers[15] - 1;
-    *registers[15] = op0;
+    *registers[14] = registersUsr[15] - 1;
+    registersUsr[15] = op0;
     flushPipeline();
 
     return 3;
@@ -140,7 +140,7 @@ FORCE_INLINE int Interpreter::beqT(uint16_t opcode) // BEQ label
     // Branch to offset if equal
     if (cpsr & BIT(30))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -156,7 +156,7 @@ FORCE_INLINE int Interpreter::bneT(uint16_t opcode) // BNE label
     // Branch to offset if not equal
     if (!(cpsr & BIT(30)))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -172,7 +172,7 @@ FORCE_INLINE int Interpreter::bcsT(uint16_t opcode) // BCS label
     // Branch to offset if carry set
     if (cpsr & BIT(29))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -188,7 +188,7 @@ FORCE_INLINE int Interpreter::bccT(uint16_t opcode) // BCC label
     // Branch to offset if carry clear
     if (!(cpsr & BIT(29)))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -204,7 +204,7 @@ FORCE_INLINE int Interpreter::bmiT(uint16_t opcode) // BMI label
     // Branch to offset if negative
     if (cpsr & BIT(31))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -220,7 +220,7 @@ FORCE_INLINE int Interpreter::bplT(uint16_t opcode) // BPL label
     // Branch to offset if positive
     if (!(cpsr & BIT(31)))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -236,7 +236,7 @@ FORCE_INLINE int Interpreter::bvsT(uint16_t opcode) // BVS label
     // Branch to offset if overflow set
     if (cpsr & BIT(28))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -252,7 +252,7 @@ FORCE_INLINE int Interpreter::bvcT(uint16_t opcode) // BVC label
     // Branch to offset if overflow clear
     if (!(cpsr & BIT(28)))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -268,7 +268,7 @@ FORCE_INLINE int Interpreter::bhiT(uint16_t opcode) // BHI label
     // Branch to offset if higher
     if ((cpsr & BIT(29)) && !(cpsr & BIT(30)))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -284,7 +284,7 @@ FORCE_INLINE int Interpreter::blsT(uint16_t opcode) // BLS label
     // Branch to offset if lower or same
     if (!(cpsr & BIT(29)) || (cpsr & BIT(30)))
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -300,7 +300,7 @@ FORCE_INLINE int Interpreter::bgeT(uint16_t opcode) // BGE label
     // Branch to offset if signed greater or equal
     if ((cpsr & BIT(31)) == (cpsr & BIT(28)) << 3)
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -316,7 +316,7 @@ FORCE_INLINE int Interpreter::bltT(uint16_t opcode) // BLT label
     // Branch to offset if signed less than
     if ((cpsr & BIT(31)) != (cpsr & BIT(28)) << 3)
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -332,7 +332,7 @@ FORCE_INLINE int Interpreter::bgtT(uint16_t opcode) // BGT label
     // Branch to offset if signed greater than
     if (!(cpsr & BIT(30)) && (cpsr & BIT(31)) == (cpsr & BIT(28)) << 3)
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -348,7 +348,7 @@ FORCE_INLINE int Interpreter::bleT(uint16_t opcode) // BLE label
     // Branch to offset if signed less or equal
     if ((cpsr & BIT(30)) || (cpsr & BIT(31)) != (cpsr & BIT(28)) << 3)
     {
-        *registers[15] += op0;
+        registersUsr[15] += op0;
         flushPipeline();
         return 3;
     }
@@ -362,7 +362,7 @@ FORCE_INLINE int Interpreter::bT(uint16_t opcode) // B label
     uint32_t op0 = ((opcode & BIT(10)) ? 0xFFFFF000 : 0) | ((opcode & 0x07FF) << 1);
 
     // Branch to offset
-    *registers[15] += op0;
+    registersUsr[15] += op0;
     flushPipeline();
 
     return 3;
@@ -374,7 +374,7 @@ FORCE_INLINE int Interpreter::blSetupT(uint16_t opcode) // BL/BLX label
     uint32_t op0 = ((opcode & BIT(10)) ? 0xFFFFF000 : 0) | ((opcode & 0x07FF) << 1);
 
     // Set the upper 11 bits of the target address for a long BL/BLX
-    *registers[14] = *registers[15] + (op0 << 11);
+    *registers[14] = registersUsr[15] + (op0 << 11);
 
     return 1;
 }
@@ -385,8 +385,8 @@ FORCE_INLINE int Interpreter::blOffT(uint16_t opcode) // BL label
     uint32_t op0 = (opcode & 0x07FF) << 1;
 
     // Long branch to offset with link
-    uint32_t ret = *registers[15] - 1;
-    *registers[15] = *registers[14] + op0;
+    uint32_t ret = registersUsr[15] - 1;
+    registersUsr[15] = *registers[14] + op0;
     *registers[14] = ret;
     flushPipeline();
 
@@ -402,8 +402,8 @@ FORCE_INLINE int Interpreter::blxOffT(uint16_t opcode) // BLX label
 
     // Long branch to offset with link and switch to ARM mode
     cpsr &= ~BIT(5);
-    uint32_t ret = *registers[15] - 1;
-    *registers[15] = *registers[14] + op0;
+    uint32_t ret = registersUsr[15] - 1;
+    registersUsr[15] = *registers[14] + op0;
     *registers[14] = ret;
     flushPipeline();
 
@@ -414,8 +414,8 @@ FORCE_INLINE int Interpreter::swiT() // SWI #i
 {
     // Software interrupt
     setCpsr((cpsr & ~0x3F) | 0x93, true); // ARM, supervisor, interrupts off
-    *registers[14] = *registers[15] - 2;
-    *registers[15] = ((cpu == 0) ? core->cp15.getExceptionAddr() : 0x00000000) + 0x08;
+    *registers[14] = registersUsr[15] - 2;
+    registersUsr[15] = ((cpu == 0) ? core->cp15.getExceptionAddr() : 0x00000000) + 0x08;
     flushPipeline();
 
     return 3;

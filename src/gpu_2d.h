@@ -59,6 +59,7 @@ enum Gpu2DExtendedMode : uint8_t
 struct Gpu2DExtendedCounters
 {
     uint64_t pixels = 0;
+    uint64_t windowCulled = 0;
     uint64_t wrapped = 0;
     uint64_t rejected = 0;
     uint64_t vramReads = 0;
@@ -148,6 +149,7 @@ struct Gpu2DRunProfile
     uint64_t phaseTicks[GPU2D_PROFILE_PHASE_COUNT] = {};
     uint64_t phaseSamples[GPU2D_PROFILE_PHASE_COUNT] = {};
     uint32_t phaseSampleState[GPU2D_PROFILE_PHASE_COUNT] = {};
+    uint64_t affineHiddenLines = 0;
 #ifdef NOODS_PS2
     uint64_t objOrderHits = 0;
     uint64_t objOrderMisses = 0;

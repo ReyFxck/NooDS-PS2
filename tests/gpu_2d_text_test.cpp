@@ -406,14 +406,23 @@ int main()
             gpu.writeBgPC(bg, 0xFFFF, kind & 1 ? 0x0200 : 0xFF80);
             gpu.writeBgPB(bg, 0xFFFF, 0x0080);
             gpu.writeBgPD(bg, 0xFFFF, 0x0100);
-            std::array<std::array<uint32_t,256>,2> ref, raw;
+            std::array<std::array<uint32_t,256>,3> ref, raw;
             for (bool reference : {true,false})
             {
                 gpu.setReferenceTextRenderer(reference);
+                gpu.writeWinIn(0xFFFF, window == 1 ? 0x3Fu : 0);
+                gpu.writeWinOut(0xFFFF, window == 2 ? 0x3Fu : 0);
                 gpu.writeBgX(bg, ~0u, kind & 1 ? 0x8000u : 0x0FFFF800u);
                 gpu.writeBgY(bg, ~0u, 0x0400u);
-                for (unsigned line = 24; line < 26; ++line)
+                for (unsigned line = 24; line < 27; ++line)
                 {
+                    // Unmask the third line without resetting BGX or BGY.
+                    // Hidden scanlines must still advance the coordinates.
+                    if (line == 26)
+                    {
+                        gpu.writeWinIn(0xFFFF, 0x3Fu);
+                        gpu.writeWinOut(0xFFFF, 0x3Fu);
+                    }
                     gpu.drawScanline(line);
                     const auto *frame = gpu.getFramebuffer() + line * 256;
                     if (reference)

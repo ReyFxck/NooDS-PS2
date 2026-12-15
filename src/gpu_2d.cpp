@@ -146,6 +146,7 @@ void Gpu2D::endExtendedProfile(Gpu2DExtendedMode mode, clock_t start,
 
     Gpu2DExtendedCounters &total = runProfile.extendedCounters[mode];
     total.pixels += counters.pixels;
+    total.windowCulled += counters.windowCulled;
     total.wrapped += counters.wrapped;
     total.rejected += counters.rejected;
     total.vramReads += counters.vramReads;
@@ -1414,6 +1415,9 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
         (((bgCnt[bg] & BIT(6)) ? mosaicLine : line) + bgVOfs[bg]) &
         0x1FF;
     tileBase += (yOffset & 0xF8) << 3;
+    const unsigned row = yOffset & 7u;
+    const unsigned row4 = row * 4u, row4Flipped = (7u - row) * 4u;
+    const unsigned row8 = row * 8u, row8Flipped = (7u - row) * 8u;
 
     // If the Y-offset exceeds 256 and the background is 512 pixels tall, move to the next 256x256 section
     // If the background is 512 pixels wide, move 2 sections to skip the second X section
@@ -1718,7 +1722,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
                 : palette;
 
             // Get the palette indices for the current line of the tile, flipped vertically if enabled
-            uint32_t indexAddr = indexBase + (tile & 0x3FF) * 64 + ((tile & BIT(11)) ? (7 - (yOffset & 7)) : (yOffset & 7)) * 8;
+            uint32_t indexAddr = indexBase + (tile & 0x3FF) * 64 + ((tile & BIT(11)) ? row8Flipped : row8);
             uint64_t indices;
             page = nullptr;
             const bool rowHit = cacheRows && rowCache.lookup(indexAddr, indices);
@@ -1867,7 +1871,7 @@ void Gpu2D::drawTextOrdered(int bg, int line, int mosaicLine)
             uint8_t *pal = &palette[(tile & 0xF000) >> 7];
 
             // Get the palette indices for the current line of the tile, flipped vertically if enabled
-            uint32_t indexAddr = indexBase + (tile & 0x3FF) * 32 + ((tile & BIT(11)) ? (7 - (yOffset & 7)) : (yOffset & 7)) * 4;
+            uint32_t indexAddr = indexBase + (tile & 0x3FF) * 32 + ((tile & BIT(11)) ? row4Flipped : row4);
             uint32_t indices;
             page = nullptr;
             const bool rowHit = cacheRows && rowCache.lookup(indexAddr, indices);
@@ -1979,6 +1983,16 @@ void Gpu2D::drawAffine(int bg, int line)
     ProfileScope profile(this, GPU2D_PROFILE_AFFINE);
 #endif
 
+    if (cullWindow && !(windowAnyMask & BIT(bg)))
+    {
+#ifdef NOODS_PROFILE
+        if (profileEnabled) runProfile.affineHiddenLines++;
+#endif
+        internalX[bg - 2] += bgPB[bg - 2];
+        internalY[bg - 2] += bgPD[bg - 2];
+        return;
+    }
+
     // Get the base data addresses
     uint32_t tileBase  = bgVramAddr + ((bgCnt[bg] & 0x1F00) >> 8) * 0x0800 + ((dispCnt & 0x38000000) >> 27) * 0x10000;
     uint32_t indexBase = bgVramAddr + ((bgCnt[bg] & 0x003C) >> 2) * 0x4000 + ((dispCnt & 0x07000000) >> 24) * 0x10000;
@@ -2000,7 +2014,7 @@ void Gpu2D::drawAffine(int bg, int line)
     const int8_t bgPriority = bgCnt[bg] & 0x3;
     auto putBgPixel = [&](int x, uint32_t pixel)
     {
-        if (layerUnmasked)
+        if (layerUnmasked || cullWindow)
             drawBgPixelNoWindow(bg, x, pixel, bgPriority);
         else
             drawBgPixel(bg, line, x, pixel);
@@ -2108,6 +2122,31 @@ void Gpu2D::drawExtended(int bg, int line)
 #define GPU2D_EXT_COUNT(field, amount) do {} while (0)
 #endif
 
+    if (cullWindow && !(windowAnyMask & BIT(bg)))
+    {
+#ifdef NOODS_PROFILE
+        if (profileEnabled) runProfile.affineHiddenLines++;
+#if NOODS_PROFILE_LEVEL >= 2
+        GPU2D_EXT_COUNT(pixels, 256);
+        GPU2D_EXT_COUNT(windowCulled, 256);
+        if (extendedSampled) extendedSetupEnd = clock();
+        endExtendedProfile(extendedMode, extendedStart, extendedSetupEnd,
+            extendedSampled, extendedCounters);
+#endif
+#endif
+        internalX[affine] += bgPB[affine];
+        internalY[affine] += bgPD[affine];
+        return;
+    }
+    const bool precheckedWindow = cullWindow ||
+        !(dispCnt & 0x0000E000u) || (windowAllMask & BIT(bg));
+    const int8_t priority = control & 3;
+    auto putPixel = [&](int x, uint32_t color)
+    {
+        if (precheckedWindow) drawBgPixelNoWindow(bg, x, color, priority);
+        else drawBgPixel(bg, line, x, color);
+    };
+
     if (bitmap)
     {
         uint32_t dataBase = bgVramAddr;
@@ -2165,7 +2204,11 @@ void Gpu2D::drawExtended(int bg, int line)
                 int rotscaleY = coordinates.y();
                 coordinates.advance();
                 GPU2D_EXT_COUNT(pixels, 1);
-                if (cullWindow && !(windowMask[i] & BIT(bg))) continue;
+                if (cullWindow && !(windowMask[i] & BIT(bg)))
+                {
+                    GPU2D_EXT_COUNT(windowCulled, 1);
+                    continue;
+                }
 
                 // Handle display area overflow
                 if (wrap)
@@ -2199,7 +2242,7 @@ void Gpu2D::drawExtended(int bg, int line)
                 if (pixel & BIT(15))
                 {
                     GPU2D_EXT_COUNT(writes, 1);
-                    drawBgPixel(bg, line, i, pixel);
+                    putPixel(i, pixel);
                 }
                 else
                 {
@@ -2217,7 +2260,11 @@ void Gpu2D::drawExtended(int bg, int line)
                 int rotscaleY = coordinates.y();
                 coordinates.advance();
                 GPU2D_EXT_COUNT(pixels, 1);
-                if (cullWindow && !(windowMask[i] & BIT(bg))) continue;
+                if (cullWindow && !(windowMask[i] & BIT(bg)))
+                {
+                    GPU2D_EXT_COUNT(windowCulled, 1);
+                    continue;
+                }
 
                 // Handle display area overflow
                 if (wrap)
@@ -2253,7 +2300,7 @@ void Gpu2D::drawExtended(int bg, int line)
                 {
                     GPU2D_EXT_COUNT(paletteReads, 1);
                     GPU2D_EXT_COUNT(writes, 1);
-                    drawBgPixel(bg, line, i, gpu2dLoad16(palette, index * 2) | BIT(15));
+                    putPixel(i, gpu2dLoad16(palette, index * 2) | BIT(15));
                 }
                 else
                 {
@@ -2292,7 +2339,11 @@ void Gpu2D::drawExtended(int bg, int line)
             int rotscaleY = coordinates.y();
             coordinates.advance();
             GPU2D_EXT_COUNT(pixels, 1);
-            if (cullWindow && !(windowMask[i] & BIT(bg))) continue;
+            if (cullWindow && !(windowMask[i] & BIT(bg)))
+            {
+                GPU2D_EXT_COUNT(windowCulled, 1);
+                continue;
+            }
 
             // Handle display area overflow
             if (wrap)
@@ -2379,7 +2430,7 @@ void Gpu2D::drawExtended(int bg, int line)
             {
                 GPU2D_EXT_COUNT(paletteReads, 1);
                 GPU2D_EXT_COUNT(writes, 1);
-                drawBgPixel(bg, line, i, gpu2dLoad16(pal, index * 2) | BIT(15));
+                putPixel(i, gpu2dLoad16(pal, index * 2) | BIT(15));
             }
             else
             {
@@ -2411,6 +2462,16 @@ void Gpu2D::drawLarge(int bg, int line)
     ProfileScope profile(this, GPU2D_PROFILE_LARGE);
 #endif
 
+    if (cullWindow && !(windowAnyMask & BIT(bg)))
+    {
+#ifdef NOODS_PROFILE
+        if (profileEnabled) runProfile.affineHiddenLines++;
+#endif
+        internalX[bg - 2] += bgPB[bg - 2];
+        internalY[bg - 2] += bgPD[bg - 2];
+        return;
+    }
+
     // Get the bitmap size
     int sizeX, sizeY;
     if (((bgCnt[bg] & 0xC000) >> 14) == 0)
@@ -2427,16 +2488,28 @@ void Gpu2D::drawLarge(int bg, int line)
     Gpu2DAffineLineStepper coordinates(internalX[bg - 2], internalY[bg - 2],
         bgPA[bg - 2], bgPC[bg - 2]);
     Gpu2DDirectPageCache pageCache;
+    const bool wrap = bgCnt[bg] & BIT(13);
+    const bool precheckedWindow = cullWindow ||
+        !(dispCnt & 0x0000E000u) || (windowAllMask & BIT(bg));
+    const int8_t priority = bgCnt[bg] & 3;
     // Draw a line
     for (int i = 0; i < 256; i++)
     {
         int rotscaleX = coordinates.x();
         int rotscaleY = coordinates.y();
+#ifdef NOODS_PS2_PORTABLE_TEST
+        if (referenceTextRenderer)
+        {
+            // Independent original multiply-and-read path for the oracle.
+            rotscaleX = (internalX[bg - 2] + bgPA[bg - 2] * i) >> 8;
+            rotscaleY = (internalY[bg - 2] + bgPC[bg - 2] * i) >> 8;
+        }
+#endif
         coordinates.advance();
         if (cullWindow && !(windowMask[i] & BIT(bg))) continue;
 
         // Handle display area overflow
-        if (bgCnt[bg] & BIT(13)) // Wraparound
+        if (wrap) // Wraparound
         {
             // Large bitmap dimensions are always powers of two.
             rotscaleX &= sizeX - 1;
@@ -2456,6 +2529,11 @@ void Gpu2D::drawLarge(int bg, int line)
         const uint32_t addr = bgVramAddr + rotscaleY * sizeX + rotscaleX;
         uint8_t *page = nullptr;
         uint8_t index;
+#ifdef NOODS_PS2_PORTABLE_TEST
+        if (referenceTextRenderer)
+            index = core->memory.read<uint8_t>(0, addr);
+        else
+#endif
         if (pageCache.lookup(addr, page))
             index = page[addr & 0xFFFu];
         else if ((page = core->memory.getDirectReadPage(0, addr)))
@@ -2468,7 +2546,11 @@ void Gpu2D::drawLarge(int bg, int line)
 
         // Draw a pixel
         if (index)
-            drawBgPixel(bg, line, i, gpu2dLoad16(palette, index * 2) | BIT(15));
+        {
+            const uint32_t color = gpu2dLoad16(palette, index * 2) | BIT(15);
+            if (precheckedWindow) drawBgPixelNoWindow(bg, i, color, priority);
+            else drawBgPixel(bg, line, i, color);
+        }
     }
 
     // Increment the internal registers at the end of the scanline

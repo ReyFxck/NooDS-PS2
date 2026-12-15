@@ -1115,12 +1115,13 @@ void logGpu2DProfile(const char *label, const Gpu2DRunProfile &profile)
             1000000.0 / CLOCKS_PER_SEC / divisor;
         const Gpu2DExtendedCounters &counters = profile.extendedCounters[mode];
 
-        PS2_LOG("[PS2][PROF] %s extended-%s: calls=%llu samples=%llu avg-us=%.2f setup=%.2f body=%.2f sampledPixels=%llu wrap=%llu reject=%llu vram=%llu tileHit=%llu pageHit=%llu palette=%llu transparent=%llu writes=%llu\n",
+        PS2_LOG("[PS2][PROF] %s extended-%s: calls=%llu samples=%llu avg-us=%.2f setup=%.2f body=%.2f sampledPixels=%llu windowCulled=%llu wrap=%llu reject=%llu vram=%llu tileHit=%llu pageHit=%llu palette=%llu transparent=%llu writes=%llu\n",
             label, modeNames[mode],
             static_cast<unsigned long long>(profile.extendedModeCount[mode]),
             static_cast<unsigned long long>(samples),
             totalUs, setupUs, bodyUs,
             static_cast<unsigned long long>(counters.pixels),
+            static_cast<unsigned long long>(counters.windowCulled),
             static_cast<unsigned long long>(counters.wrapped),
             static_cast<unsigned long long>(counters.rejected),
             static_cast<unsigned long long>(counters.vramReads),
@@ -2816,12 +2817,13 @@ int main(int argc, char **argv)
                             phaseMs(GPU2D_PROFILE_BRIGHTNESS),
                             (unsigned long)core->gpu2D[engine].readDispCnt(),
                             (unsigned)core->gpu2D[engine].readBldCnt());
-                        appendReport("GPU2D_%c objCacheLines=%llu objCacheRebuilds=%llu objCacheAvoided=%llu backdropFastLines=%llu\n",
+                        appendReport("GPU2D_%c objCacheLines=%llu objCacheRebuilds=%llu objCacheAvoided=%llu backdropFastLines=%llu affineHiddenLines=%llu\n",
                             engine ? 'B' : 'A',
                             (unsigned long long)g.objOrderHits,
                             (unsigned long long)g.objOrderInvalidations,
                             (unsigned long long)g.objOrderAvoidedRebuilds,
-                            (unsigned long long)g.uniformBackdropLines);
+                            (unsigned long long)g.uniformBackdropLines,
+                            (unsigned long long)g.affineHiddenLines);
 #if NOODS_PROFILE_LEVEL >= 2
                         const auto &t = g.textDetail;
                         const auto &c = g.composeDetail;

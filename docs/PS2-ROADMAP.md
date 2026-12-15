@@ -254,3 +254,35 @@ Não declarar 60 FPS nem estabilidade final apenas porque o CI passou.
   um ciclo, cobertura de instruções privilegiadas e transferências, custo
   de composição mais complexa e validação longa. Itens 56–66 mantidos
   adiados; nenhum frameskip ou mudança de quantum.
+
+### Lote registradores, transferências e scanlines — após e6d6f8c
+
+- **2, 3, 16, 23, 27:** os acessos fixos a PC e aos registradores
+  invariantes R0–R7 (incluindo os operandos Thumb de três bits) usam
+  diretamente o banco compartilhado. A tabela de ponteiros permanece
+  para R8–R14 e operandos dinâmicos, preservando FIQ, IRQ e demais modos.
+- **4, 5, 18, 20:** 44 loops LDM/STM e PUSH/POP passam a percorrer
+  exclusivamente os bits presentes na lista, em ordem crescente. A
+  sequência de leituras/escritas, o writeback, as exceções do ARM7/ARM9
+  e o retorno por PC/SPSR continuam nos handlers originais.
+- **6, 10, 13, 21:** os dois caminhos de commit esparso do dynarec têm
+  fast paths para zero, um e dois destinos, sem varrer registradores
+  ausentes. Um índice inválido rejeita o commit inteiro antes de qualquer
+  escrita arquitetural. O commit por máscara visita só os destinos.
+- **25, 26, 29, 32, 33:** o primeiro oferecimento ao backend calcula
+  uma vez os prazos do evento e do outro processador; prazos vencidos
+  ou simultâneos têm orçamento zero e não sofrem underflow. Cada bloco
+  encadeado ainda revalida o estado e os prazos atualizados.
+- **45, 47, 49, 53:** offsets de linha normal/invertida são reutilizados
+  em tiles 4/8 bpp. BG affine/extended/large inteiramente bloqueado
+  pelas janelas não lê VRAM nem visita pixels, mas avança exatamente
+  BGX/BGY. Pixels já aceitos pela máscara dispensam a segunda checagem.
+- **85, 86, 89, 93–96:** o perfil conserva os tempos e contadores
+  existentes e acrescenta affineHiddenLines e windowCulled. Testes
+  dos 65536 masks, transferências ARM/Thumb com bancos distintos,
+  commits rejeitados e 288 linhas adicionais que revelam o BG depois
+  de duas linhas ocultas, sem reiniciar as coordenadas.
+- Os estados parciais continuam parciais: medir a intro no hardware
+  e avaliar regressões reais, principalmente para slots de um ciclo,
+  cobertura privilegiada, OBJ e composição. Itens 56–66 continuam
+  adiados; não há frameskip, alteração de quantum ou desativação de 3D.

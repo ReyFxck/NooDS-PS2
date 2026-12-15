@@ -61,7 +61,7 @@ class CpuBackendAccess
         // would execute at a scheduler boundary.
         static uint32_t nextInstructionAddress(const Interpreter &cpu)
         {
-            uint32_t pc = *cpu.registers[15];
+            uint32_t pc = cpu.registersUsr[15];
             return pc - ((cpu.cpsr & BIT(5)) ? 2u : 4u);
         }
 
@@ -97,17 +97,16 @@ class CpuBackendAccess
             // change. Conditional destinations are included in writeMask and
             // were initialized from live state before execution, so a failed
             // condition still preserves their original values exactly.
-            uint16_t mask = writeMask & 0x7FFFu;
-            for (int i = 0; i < 15; i++)
+            for (uint32_t mask = writeMask & 0x7FFFu; mask; mask &= mask - 1u)
             {
-                if (mask & static_cast<uint16_t>(1u << i))
-                    *cpu.registers[i] = regs[i];
+                const unsigned i = __builtin_ctz(mask);
+                *cpu.registers[i] = regs[i];
             }
 
             // BX may change T even when no ALU flags are written, so commit the
             // complete CPSR after the privileged-mode check above.
             cpu.cpsr = cpsr;
-            *cpu.registers[15] = nextPc;
+            cpu.registersUsr[15] = nextPc;
             cpu.flushPipeline();
             return true;
         }
@@ -118,6 +117,44 @@ class CpuBackendAccess
             return commitBlockState(cpu, regs, 0x7FFFu, cpsr, nextPc);
         }
 
+    private:
+        // The short native paths commonly commit no registers, one, or two.
+        // Validate the complete write set before modifying architectural
+        // state, so a malformed suffix cannot leave a partial commit.
+        static bool commitSparseRegisters(Interpreter &cpu,
+            const uint32_t regs[16], const uint8_t *indices, uint8_t count)
+        {
+            switch (count)
+            {
+                case 0: return true;
+                case 1:
+                {
+                    const unsigned a = indices[0];
+                    if (a >= 15) return false;
+                    *cpu.registers[a] = regs[a];
+                    return true;
+                }
+                case 2:
+                {
+                    const unsigned a = indices[0], b = indices[1];
+                    if (a >= 15 || b >= 15) return false;
+                    *cpu.registers[a] = regs[a];
+                    *cpu.registers[b] = regs[b];
+                    return true;
+                }
+                default:
+                    for (unsigned i = 0; i < count; ++i)
+                        if (indices[i] >= 15) return false;
+                    for (unsigned i = 0; i < count; ++i)
+                    {
+                        const unsigned r = indices[i];
+                        *cpu.registers[r] = regs[r];
+                    }
+                    return true;
+            }
+        }
+
+    public:
         // Fast path for JIT blocks whose architectural write set was already
         // decoded at compile time. Avoid scanning all 15 ARM GPRs on every
         // short hot-block commit.
@@ -129,16 +166,11 @@ class CpuBackendAccess
                 ((cpsr ^ cpu.cpsr) & 0x1Fu))
                 return false;
 
-            for (uint8_t i = 0; i < writeRegCount; i++)
-            {
-                uint8_t reg = writeRegs[i];
-                if (reg >= 15)
-                    return false;
-                *cpu.registers[reg] = regs[reg];
-            }
+            if (!commitSparseRegisters(cpu, regs, writeRegs, writeRegCount))
+                return false;
 
             cpu.cpsr = cpsr;
-            *cpu.registers[15] = nextPc;
+            cpu.registersUsr[15] = nextPc;
             if (!cpu.refillPipelineDirect())
                 cpu.flushPipeline();
             return true;
@@ -155,19 +187,14 @@ class CpuBackendAccess
                 ((cpsr ^ cpu.cpsr) & 0x1Fu))
                 return false;
 
-            for (uint8_t i = 0; i < writeRegCount; i++)
-            {
-                uint8_t reg = writeRegs[i];
-                if (reg >= 15)
-                    return false;
-                *cpu.registers[reg] = regs[reg];
-            }
+            if (!commitSparseRegisters(cpu, regs, writeRegs, writeRegCount))
+                return false;
 
             const bool thumb = (cpsr & BIT(5)) != 0;
             const uint32_t width = thumb ? 2u : 4u;
             const uint32_t pc = nextPc & ~(width - 1u);
             cpu.cpsr = cpsr;
-            *cpu.registers[15] = pc + width;
+            cpu.registersUsr[15] = pc + width;
             cpu.pipeline[0] = thumb ? (opcode0 & 0xFFFFu) : opcode0;
             cpu.pipeline[1] = thumb ? (opcode1 & 0xFFFFu) : opcode1;
             return true;
@@ -185,7 +212,7 @@ class CpuBackendAccess
             else       cpsr &= ~BIT(5);
 
             cpu.setCpsr(cpsr);
-            *cpu.registers[15] = address;
+            cpu.registersUsr[15] = address;
             cpu.flushPipeline();
         }
 

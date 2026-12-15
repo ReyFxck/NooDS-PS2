@@ -148,7 +148,7 @@ int Interpreter::runOpcode()
 
         if ((profile.instructions & 63u) == 0)
         {
-            const uint32_t pc = *registers[15] - (thumb ? 2u : 4u);
+            const uint32_t pc = registersUsr[15] - (thumb ? 2u : 4u);
             uint32_t index = ((pc >> 1) ^ (pc >> 9) ^ (pc >> 17)) & 0xFF;
             InterpreterHotPc &entry = profile.hotPc[index];
 
@@ -247,7 +247,7 @@ int Interpreter::runOpcode()
     if (cpsr & BIT(5)) // THUMB mode
     {
         // Fill the pipeline, incrementing the program counter
-        pipeline[1] = core->memory.fetch<uint16_t>(cpu, *registers[15] += 2);
+        pipeline[1] = core->memory.fetch<uint16_t>(cpu, registersUsr[15] += 2);
 
         // THUMB lookup table, based on the map found at http://imrannazar.com/ARM-Opcode-Map
         // Uses bits 15-8 of an opcode to find the appropriate instruction
@@ -504,7 +504,7 @@ int Interpreter::runOpcode()
     else // ARM mode
     {
         // Fill the pipeline, incrementing the program counter
-        pipeline[1] = core->memory.fetch<uint32_t>(cpu, *registers[15] += 4);
+        pipeline[1] = core->memory.fetch<uint32_t>(cpu, registersUsr[15] += 4);
 
         // Evaluate the current opcode's condition
         // AL is the overwhelmingly common condition. The table is still
@@ -2283,8 +2283,8 @@ void Interpreter::interrupt()
 #endif
         // Switch to interrupt mode, save the return address, and jump to the interrupt handler
         setCpsr((cpsr & ~0x3F) | 0x92, true); // ARM, IRQ, interrupts off
-        *registers[14] = *registers[15] + ((*spsr & BIT(5)) ? 2 : 0);
-        *registers[15] = ((cpu == 0) ? core->cp15.getExceptionAddr() : 0x00000000) + 0x18;
+        *registers[14] = registersUsr[15] + ((*spsr & BIT(5)) ? 2 : 0);
+        registersUsr[15] = ((cpu == 0) ? core->cp15.getExceptionAddr() : 0x00000000) + 0x18;
         flushPipeline();
 
         // Unhalt the CPU
@@ -2300,13 +2300,13 @@ void Interpreter::flushPipeline()
     // Adjust the program counter and refill the pipeline after a jump
     if (cpsr & BIT(5)) // THUMB mode
     {
-        *registers[15] = (*registers[15] & ~1) + 2;
-        core->memory.fetchPair<uint16_t>(cpu, *registers[15] - 2, pipeline[0], pipeline[1]);
+        registersUsr[15] = (registersUsr[15] & ~1) + 2;
+        core->memory.fetchPair<uint16_t>(cpu, registersUsr[15] - 2, pipeline[0], pipeline[1]);
     }
     else // ARM mode
     {
-        *registers[15] = (*registers[15] & ~3) + 4;
-        core->memory.fetchPair<uint32_t>(cpu, *registers[15] - 4, pipeline[0], pipeline[1]);
+        registersUsr[15] = (registersUsr[15] & ~3) + 4;
+        core->memory.fetchPair<uint32_t>(cpu, registersUsr[15] - 4, pipeline[0], pipeline[1]);
     }
 }
 
@@ -2319,7 +2319,7 @@ bool Interpreter::refillPipelineDirect()
     // flushPipeline() with exactly the original state.
     if (cpsr & BIT(5))
     {
-        uint32_t pc = *registers[15] & ~1u;
+        uint32_t pc = registersUsr[15] & ~1u;
         uint32_t next = pc + 2u;
         uint8_t *page0 = core->memory.getDirectReadPageCached(cpu, pc);
         uint8_t *page1 = ((pc ^ next) & ~0xFFFu)
@@ -2330,13 +2330,13 @@ bool Interpreter::refillPipelineDirect()
         uint16_t opcode0 = 0, opcode1 = 0;
         std::memcpy(&opcode0, page0 + (pc & 0xFFFu), sizeof(opcode0));
         std::memcpy(&opcode1, page1 + (next & 0xFFFu), sizeof(opcode1));
-        *registers[15] = pc + 2u;
+        registersUsr[15] = pc + 2u;
         pipeline[0] = opcode0;
         pipeline[1] = opcode1;
         return true;
     }
 
-    uint32_t pc = *registers[15] & ~3u;
+    uint32_t pc = registersUsr[15] & ~3u;
     uint32_t next = pc + 4u;
     uint8_t *page0 = core->memory.getDirectReadPageCached(cpu, pc);
     uint8_t *page1 = ((pc ^ next) & ~0xFFFu)
@@ -2347,7 +2347,7 @@ bool Interpreter::refillPipelineDirect()
     uint32_t opcode0 = 0, opcode1 = 0;
     std::memcpy(&opcode0, page0 + (pc & 0xFFFu), sizeof(opcode0));
     std::memcpy(&opcode1, page1 + (next & 0xFFFu), sizeof(opcode1));
-    *registers[15] = pc + 4u;
+    registersUsr[15] = pc + 4u;
     pipeline[0] = opcode0;
     pipeline[1] = opcode1;
     return true;
@@ -2468,16 +2468,16 @@ int Interpreter::handleReserved(uint32_t opcode)
         return 0;
 
     // If a DLDI function was jumped to, HLE it and return
-    if (core->dldi.isFunction(*registers[15] - 8))
+    if (core->dldi.isFunction(registersUsr[15] - 8))
     {
         switch (opcode)
         {
-            case DLDI_START:  *registers[0] = core->dldi.startup();                                                 break;
-            case DLDI_INSERT: *registers[0] = core->dldi.isInserted();                                              break;
-            case DLDI_READ:   *registers[0] = core->dldi.readSectors(*registers[0], *registers[1], *registers[2]);  break;
-            case DLDI_WRITE:  *registers[0] = core->dldi.writeSectors(*registers[0], *registers[1], *registers[2]); break;
-            case DLDI_CLEAR:  *registers[0] = core->dldi.clearStatus();                                             break;
-            case DLDI_STOP:   *registers[0] = core->dldi.shutdown();                                                break;
+            case DLDI_START:  registersUsr[0] = core->dldi.startup();                                                 break;
+            case DLDI_INSERT: registersUsr[0] = core->dldi.isInserted();                                              break;
+            case DLDI_READ:   registersUsr[0] = core->dldi.readSectors(registersUsr[0], registersUsr[1], registersUsr[2]);  break;
+            case DLDI_WRITE:  registersUsr[0] = core->dldi.writeSectors(registersUsr[0], registersUsr[1], registersUsr[2]); break;
+            case DLDI_CLEAR:  registersUsr[0] = core->dldi.clearStatus();                                             break;
+            case DLDI_STOP:   registersUsr[0] = core->dldi.shutdown();                                                break;
         }
         return bx(14);
     }

@@ -105,6 +105,8 @@ class Interpreter
         uint32_t pipeline[2] = {};
 
         uint32_t *registers[16]   = {};
+        // R0-R7 and R15 always refer to this bank, in every CPU mode.
+        // The pointer table remains authoritative for dynamic/high operands.
         uint32_t registersUsr[16] = {};
         uint32_t registersFiq[7]  = {};
         uint32_t registersSvc[2]  = {};

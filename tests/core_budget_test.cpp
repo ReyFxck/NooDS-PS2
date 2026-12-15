@@ -99,6 +99,14 @@ namespace
         assert(coreChainBudget(100, 7, 500, false, 0, 0, 0) == 93);
         assert(coreChainBudget(50, 7, 19, false, 0, 0, 1) == 2);
         assert(coreChainBudget(50, 7, 13, false, 0, 0, 1) == 0);
+        // A just-scheduled deadline at or before the current cycle never
+        // becomes a huge unsigned slot, even with a nonzero sync quantum.
+        assert(coreCyclesUntil(50,50)==0);
+        assert(coreCyclesUntil(49,50)==0);
+        assert(coreCyclesUntil(51,50)==1);
+        assert(coreCyclesUntil(0xFFFFFFFFu,0)==0xFFFFFFFFu);
+        assert(coreBlockBudget(coreCyclesUntil(49,50),false,0,0)==0);
+        assert(coreBlockBudget(coreCyclesUntil(49,50),true,123,64)==0);
         // No overflow with huge values
         assert(coreBlockBudget(0xFFFFFFFFu, true, 0xFFFFFFFFu, 0xFFFFFFFFu) == 0xFFFFFFFFu);
         assert(coreBlockBudget(100, true, 0xFFFFFFF0u, 0x100) == 100);
@@ -362,6 +370,151 @@ namespace
         std::puts("ARM9/ARM7 VRAM-only and executable map generations: OK");
         auto &cpu = core->interpreter[0];
         constexpr uint32_t pc = 0x02008000, ram = 0x02009000;
+
+        // Every possible register list is traversed in the same increasing
+        // order, including an empty list; no address is consumed for gaps.
+        for (unsigned mask=0;mask<=0xFFFFu;++mask)
+        {
+            unsigned remaining=mask;
+            for(unsigned r=0;r<16;++r)
+                if(mask&(1u<<r))
+                {
+                    assert(remaining && static_cast<unsigned>(__builtin_ctz(remaining))==r);
+                    remaining &= remaining-1u;
+                }
+            assert(!remaining);
+        }
+        // Independent architectural checks for all addressing modes,
+        // user-bank transfers, empty/sparse/dense masks, and FIQ/IRQ banks.
+        for (bool arm7 : {false,true})
+        for (unsigned mode : {0x1Fu,0x11u,0x12u})
+        for (unsigned flags=0;flags<32;++flags)
+        for (unsigned trial=0;trial<16;++trial)
+        {
+            auto &target=core->interpreter[arm7];
+            const bool p=flags&16, u=flags&8, user=flags&4, wb=flags&2, load=flags&1;
+            const unsigned rn=4;
+            const uint32_t mask=(trial==0?0u:trial==1?0x7FFFu:trial==2?0x4001u:rnd()&0x7FFFu)&~(1u<<rn);
+            const unsigned count=__builtin_popcount(mask);
+            const uint32_t base=ram+64, next=base+(u?count*4u:0u-count*4u);
+            uint32_t usr[15],active[15], expectedMem[33];
+            auto banked=[&](unsigned r){return (mode==0x11u && r>=8) || (mode==0x12u && r>=13);};
+            CpuBackendAccess::writeCpsr(target,0xDFu);
+            for(unsigned r=0;r<15;++r)
+            {
+                usr[r]=active[r]=r==rn?base:rnd();
+                CpuBackendAccess::writeReg(target,r,usr[r]);
+            }
+            const uint32_t cpsr=0x80u|mode|(rnd()&0xF0000000u);
+            CpuBackendAccess::writeCpsr(target,cpsr);
+            for(unsigned r=0;r<15;++r)
+                if(banked(r)) CpuBackendAccess::writeReg(target,r,active[r]=rnd());
+            for(unsigned j=0;j<33;++j)
+                core->memory.write<uint32_t>(arm7,ram+j*4u,expectedMem[j]=rnd());
+            const uint32_t opcode=0xE8000000u|(flags<<20)|(rn<<16)|mask;
+            core->memory.write<uint32_t>(arm7,pc,opcode);
+            CpuBackendAccess::branchTo(target,pc,false);
+            uint32_t addr=(u?base:base-count*4u)+(p==u?4u:0u);
+            for(unsigned r=0;r<15;++r)
+                if(mask&(1u<<r))
+                {
+                    unsigned j=(addr-ram)/4u;
+                    assert(j<33);
+                    if(load)
+                    {
+                        if(user || !banked(r)) usr[r]=expectedMem[j];
+                        if(!user || !banked(r)) active[r]=expectedMem[j];
+                    }
+                    else expectedMem[j]=user?usr[r]:active[r];
+                    addr+=4u;
+                }
+            if(wb) usr[rn]=active[rn]=next;
+            const unsigned cycles=count+(load?(arm7?2u:count>1?0u:1u):(arm7||count<=1?1u:0u));
+            assert(static_cast<unsigned>(target.runOpcode())==cycles);
+            assert(CpuBackendAccess::nextInstructionAddress(target)==pc+4u);
+            assert(CpuBackendAccess::readCpsr(target)==cpsr);
+            for(unsigned r=0;r<15;++r) assert(CpuBackendAccess::readReg(target,r)==active[r]);
+            CpuBackendAccess::writeCpsr(target,0xDFu);
+            for(unsigned r=0;r<15;++r) assert(CpuBackendAccess::readReg(target,r)==usr[r]);
+            for(unsigned j=0;j<33;++j)
+                assert(core->memory.read<uint32_t>(arm7,ram+j*4u)==expectedMem[j]);
+        }
+        // Every Thumb LDMIA/STMIA list, including base in the list. R0-R7
+        // stay unbanked across SYS/FIQ/IRQ; the two cores differ on writeback.
+        for (bool arm7 : {false,true})
+        for (unsigned mode : {0x1Fu,0x11u,0x12u})
+        for (bool load : {false,true})
+        for (unsigned mask=0;mask<256;++mask)
+        {
+            auto &target=core->interpreter[arm7];
+            const unsigned rn=3, count=__builtin_popcount(mask);
+            const uint32_t base=ram+64, end=base+4u*count;
+            uint32_t regs[8],mem[8];
+            CpuBackendAccess::writeCpsr(target,0x80u|mode);
+            for(unsigned r=0;r<8;++r)
+            {
+                CpuBackendAccess::writeReg(target,r,regs[r]=r==rn?base:rnd());
+                core->memory.write<uint32_t>(arm7,base+r*4u,mem[r]=rnd());
+            }
+            uint16_t opcode=(load?0xC800u:0xC000u)|(rn<<8)|mask;
+            core->memory.write<uint16_t>(arm7,pc,opcode);
+            CpuBackendAccess::branchTo(target,pc,true);
+            if(!load && arm7 && (mask&(1u<<rn)) && (mask&((1u<<rn)-1u))) regs[rn]=end;
+            unsigned j=0;
+            for(unsigned r=0;r<8;++r)
+                if(mask&(1u<<r))
+                {
+                    if(load) regs[r]=mem[j];
+                    else mem[j]=regs[r];
+                    ++j;
+                }
+            if(!load || !(mask&(1u<<rn)) || (!arm7 && (mask==(1u<<rn) || (mask&~((1u<<(rn+1))-1u)))))
+                regs[rn]=end;
+            const unsigned cycles=count+(load?(arm7?2u:count>1?0u:1u):(arm7||count<=1?1u:0u));
+            assert(static_cast<unsigned>(target.runOpcode())==cycles);
+            assert(CpuBackendAccess::nextInstructionAddress(target)==pc+2u);
+            for(unsigned r=0;r<8;++r)
+            {
+                assert(CpuBackendAccess::readReg(target,r)==regs[r]);
+                assert(core->memory.read<uint32_t>(arm7,base+r*4u)==mem[r]);
+            }
+        }
+        for(bool arm7 : {false,true}) CpuBackendAccess::writeCpsr(core->interpreter[arm7],0x1Fu);
+        std::puts("All 65536 register-list masks; ARM/Thumb transfers, modes and banks: OK");
+
+        // A rejected sparse native commit must not modify even the first
+        // valid destination. Check both pipeline paths and mixed banked GPRs.
+        for(bool arm7 : {false,true})
+        {
+            auto &target=core->interpreter[arm7];
+            CpuBackendAccess::writeCpsr(target,0xD1u);
+            core->memory.write<uint32_t>(arm7,pc,0xE1A00000u);
+            CpuBackendAccess::branchTo(target,pc,false);
+            uint32_t regs[16],before[15];
+            for(unsigned i=0;i<15;++i)
+            {
+                CpuBackendAccess::writeReg(target,i,before[i]=rnd());
+                regs[i]=~before[i];
+            }
+            const uint8_t invalid2[]={0,15},invalid3[]={8,13,255};
+            for(bool known : {false,true})
+            {
+                for(unsigned count : {2u,3u})
+                {
+                    const uint8_t *invalid=count==2?invalid2:invalid3;
+                    const bool ok=known?
+                        CpuBackendAccess::commitBlockStateSparseKnownPipeline(target,regs,invalid,count,0xD1u,pc+4u,0,0):
+                        CpuBackendAccess::commitBlockStateSparse(target,regs,invalid,count,0xD1u,pc+4u);
+                    assert(!ok);
+                    assert(CpuBackendAccess::nextInstructionAddress(target)==pc);
+                    assert(CpuBackendAccess::pipelineOpcode(target,0)==0xE1A00000u);
+                    assert(CpuBackendAccess::readCpsr(target)==0xD1u);
+                    for(unsigned r=0;r<15;++r) assert(CpuBackendAccess::readReg(target,r)==before[r]);
+                }
+            }
+            CpuBackendAccess::writeCpsr(target,0x1Fu);
+        }
+        std::puts("Sparse native state rejects invalid writes atomically: OK");
 
         // Run the exact emitted R5900 words against the actual NooDS
         // interpreter, not just the portable ALU model. Check both CPUs,

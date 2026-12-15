@@ -274,7 +274,7 @@ FORCE_INLINE int Interpreter::_and(uint32_t opcode, uint32_t op2) // AND Rd,Rn,o
     *op0 = op1 & op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -290,7 +290,7 @@ FORCE_INLINE int Interpreter::eor(uint32_t opcode, uint32_t op2) // EOR Rd,Rn,op
     *op0 = op1 ^ op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -306,7 +306,7 @@ FORCE_INLINE int Interpreter::sub(uint32_t opcode, uint32_t op2) // SUB Rd,Rn,op
     *op0 = op1 - op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -322,7 +322,7 @@ FORCE_INLINE int Interpreter::rsb(uint32_t opcode, uint32_t op2) // RSB Rd,Rn,op
     *op0 = op2 - op1;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -338,7 +338,7 @@ FORCE_INLINE int Interpreter::add(uint32_t opcode, uint32_t op2) // ADD Rd,Rn,op
     *op0 = op1 + op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -354,7 +354,7 @@ FORCE_INLINE int Interpreter::adc(uint32_t opcode, uint32_t op2) // ADC Rd,Rn,op
     *op0 = op1 + op2 + ((cpsr & BIT(29)) >> 29);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -370,7 +370,7 @@ FORCE_INLINE int Interpreter::sbc(uint32_t opcode, uint32_t op2) // SBC Rd,Rn,op
     *op0 = op1 - op2 - 1 + ((cpsr & BIT(29)) >> 29);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -386,7 +386,7 @@ FORCE_INLINE int Interpreter::rsc(uint32_t opcode, uint32_t op2) // RSC Rd,Rn,op
     *op0 = op2 - op1 - 1 + ((cpsr & BIT(29)) >> 29);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -463,7 +463,7 @@ FORCE_INLINE int Interpreter::orr(uint32_t opcode, uint32_t op2) // ORR Rd,Rn,op
     *op0 = op1 | op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -477,7 +477,7 @@ FORCE_INLINE int Interpreter::mov(uint32_t opcode, uint32_t op2) // MOV Rd,op2
     *op0 = op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -493,7 +493,7 @@ FORCE_INLINE int Interpreter::bic(uint32_t opcode, uint32_t op2) // BIC Rd,Rn,op
     *op0 = op1 & ~op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -507,7 +507,7 @@ FORCE_INLINE int Interpreter::mvn(uint32_t opcode, uint32_t op2) // MVN Rd,op2
     *op0 = ~op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -523,7 +523,7 @@ FORCE_INLINE int Interpreter::ands(uint32_t opcode, uint32_t op2) // ANDS Rd,Rn,
     *op0 = op1 & op2;
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -534,7 +534,7 @@ FORCE_INLINE int Interpreter::ands(uint32_t opcode, uint32_t op2) // ANDS Rd,Rn,
     cpsr = (cpsr & ~0xC0000000) | (*op0 & BIT(31)) | ((*op0 == 0) << 30);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -550,7 +550,7 @@ FORCE_INLINE int Interpreter::eors(uint32_t opcode, uint32_t op2) // EORS Rd,Rn,
     *op0 = op1 ^ op2;
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -561,7 +561,7 @@ FORCE_INLINE int Interpreter::eors(uint32_t opcode, uint32_t op2) // EORS Rd,Rn,
     cpsr = (cpsr & ~0xC0000000) | (*op0 & BIT(31)) | ((*op0 == 0) << 30);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -577,7 +577,7 @@ FORCE_INLINE int Interpreter::subs(uint32_t opcode, uint32_t op2) // SUBS Rd,Rn,
     *op0 = op1 - op2;
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -589,7 +589,7 @@ FORCE_INLINE int Interpreter::subs(uint32_t opcode, uint32_t op2) // SUBS Rd,Rn,
         (((op2 & BIT(31)) != (op1 & BIT(31)) && (*op0 & BIT(31)) == (op2 & BIT(31))) << 28);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -605,7 +605,7 @@ FORCE_INLINE int Interpreter::rsbs(uint32_t opcode, uint32_t op2) // RSBS Rd,Rn,
     *op0 = op2 - op1;
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -617,7 +617,7 @@ FORCE_INLINE int Interpreter::rsbs(uint32_t opcode, uint32_t op2) // RSBS Rd,Rn,
         (((op1 & BIT(31)) != (op2 & BIT(31)) && (*op0 & BIT(31)) == (op1 & BIT(31))) << 28);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -633,7 +633,7 @@ FORCE_INLINE int Interpreter::adds(uint32_t opcode, uint32_t op2) // ADDS Rd,Rn,
     *op0 = op1 + op2;
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -645,7 +645,7 @@ FORCE_INLINE int Interpreter::adds(uint32_t opcode, uint32_t op2) // ADDS Rd,Rn,
         (((op2 & BIT(31)) == (op1 & BIT(31)) && (*op0 & BIT(31)) != (op2 & BIT(31))) << 28);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -661,7 +661,7 @@ FORCE_INLINE int Interpreter::adcs(uint32_t opcode, uint32_t op2) // ADCS Rd,Rn,
     *op0 = op1 + op2 + ((cpsr & BIT(29)) >> 29);
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -674,7 +674,7 @@ FORCE_INLINE int Interpreter::adcs(uint32_t opcode, uint32_t op2) // ADCS Rd,Rn,
         (((op2 & BIT(31)) == (op1 & BIT(31)) && (*op0 & BIT(31)) != (op2 & BIT(31))) << 28);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -690,7 +690,7 @@ FORCE_INLINE int Interpreter::sbcs(uint32_t opcode, uint32_t op2) // SBCS Rd,Rn,
     *op0 = op1 - op2 - 1 + ((cpsr & BIT(29)) >> 29);
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -703,7 +703,7 @@ FORCE_INLINE int Interpreter::sbcs(uint32_t opcode, uint32_t op2) // SBCS Rd,Rn,
         (((op2 & BIT(31)) != (op1 & BIT(31)) && (*op0 & BIT(31)) == (op2 & BIT(31))) << 28);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -719,7 +719,7 @@ FORCE_INLINE int Interpreter::rscs(uint32_t opcode, uint32_t op2) // RSCS Rd,Rn,
     *op0 = op2 - op1 - 1 + ((cpsr & BIT(29)) >> 29);
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -732,7 +732,7 @@ FORCE_INLINE int Interpreter::rscs(uint32_t opcode, uint32_t op2) // RSCS Rd,Rn,
         (((op1 & BIT(31)) != (op2 & BIT(31)) && (*op0 & BIT(31)) == (op1 & BIT(31))) << 28);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -748,7 +748,7 @@ FORCE_INLINE int Interpreter::orrs(uint32_t opcode, uint32_t op2) // ORRS Rd,Rn,
     *op0 = op1 | op2;
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -759,7 +759,7 @@ FORCE_INLINE int Interpreter::orrs(uint32_t opcode, uint32_t op2) // ORRS Rd,Rn,
     cpsr = (cpsr & ~0xC0000000) | (*op0 & BIT(31)) | ((*op0 == 0) << 30);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -773,7 +773,7 @@ FORCE_INLINE int Interpreter::movs(uint32_t opcode, uint32_t op2) // MOVS Rd,op2
     *op0 = op2;
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -784,7 +784,7 @@ FORCE_INLINE int Interpreter::movs(uint32_t opcode, uint32_t op2) // MOVS Rd,op2
     cpsr = (cpsr & ~0xC0000000) | (*op0 & BIT(31)) | ((*op0 == 0) << 30);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -800,7 +800,7 @@ FORCE_INLINE int Interpreter::bics(uint32_t opcode, uint32_t op2) // BICS Rd,Rn,
     *op0 = op1 & ~op2;
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -811,7 +811,7 @@ FORCE_INLINE int Interpreter::bics(uint32_t opcode, uint32_t op2) // BICS Rd,Rn,
     cpsr = (cpsr & ~0xC0000000) | (*op0 & BIT(31)) | ((*op0 == 0) << 30);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -825,7 +825,7 @@ FORCE_INLINE int Interpreter::mvns(uint32_t opcode, uint32_t op2) // MVNS Rd,op2
     *op0 = ~op2;
 
     // Handle mode switching
-    if (op0 == registers[15] && spsr)
+    if (op0 == &registersUsr[15] && spsr)
     {
         setCpsr(*spsr);
         flushPipeline();
@@ -836,7 +836,7 @@ FORCE_INLINE int Interpreter::mvns(uint32_t opcode, uint32_t op2) // MVNS Rd,op2
     cpsr = (cpsr & ~0xC0000000) | (*op0 & BIT(31)) | ((*op0 == 0) << 30);
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -1522,9 +1522,9 @@ FORCE_INLINE int Interpreter::clz(uint32_t opcode) // CLZ Rd,Rm
 FORCE_INLINE int Interpreter::addRegT(uint16_t opcode) // ADD Rd,Rs,Rn
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Addition
     *op0 = op1 + op2;
@@ -1539,9 +1539,9 @@ FORCE_INLINE int Interpreter::addRegT(uint16_t opcode) // ADD Rd,Rs,Rn
 FORCE_INLINE int Interpreter::subRegT(uint16_t opcode) // SUB Rd,Rs,Rn
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Subtraction
     const ThumbArithmeticResult arithmetic = thumbSub(op1, op2);
@@ -1563,7 +1563,7 @@ FORCE_INLINE int Interpreter::addHT(uint16_t opcode) // ADD Rd,Rs
     *op0 += op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -1593,7 +1593,7 @@ FORCE_INLINE int Interpreter::movHT(uint16_t opcode) // MOV Rd,Rs
     *op0 = op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return 1;
+    if (op0 != &registersUsr[15]) return 1;
     flushPipeline();
     return 3;
 }
@@ -1601,8 +1601,8 @@ FORCE_INLINE int Interpreter::movHT(uint16_t opcode) // MOV Rd,Rs
 FORCE_INLINE int Interpreter::addPcT(uint16_t opcode) // ADD Rd,PC,#i
 {
     // Decode the operands
-    uint32_t *op0 = registers[(opcode & 0x0700) >> 8];
-    uint32_t op1 = *registers[15] & ~3;
+    uint32_t *op0 = &registersUsr[(opcode & 0x0700) >> 8];
+    uint32_t op1 = registersUsr[15] & ~3;
     uint32_t op2 = (opcode & 0x00FF) << 2;
 
     // Addition
@@ -1614,7 +1614,7 @@ FORCE_INLINE int Interpreter::addPcT(uint16_t opcode) // ADD Rd,PC,#i
 FORCE_INLINE int Interpreter::addSpT(uint16_t opcode) // ADD Rd,SP,#i
 {
     // Decode the operands
-    uint32_t *op0 = registers[(opcode & 0x0700) >> 8];
+    uint32_t *op0 = &registersUsr[(opcode & 0x0700) >> 8];
     uint32_t op1 = *registers[13];
     uint32_t op2 = (opcode & 0x00FF) << 2;
 
@@ -1639,8 +1639,8 @@ FORCE_INLINE int Interpreter::addSpImmT(uint16_t opcode) // ADD SP,#i
 FORCE_INLINE int Interpreter::lslImmT(uint16_t opcode) // LSL Rd,Rs,#i
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint8_t op2 = (opcode & 0x07C0) >> 6;
 
     // Logical shift left
@@ -1657,8 +1657,8 @@ FORCE_INLINE int Interpreter::lslImmT(uint16_t opcode) // LSL Rd,Rs,#i
 FORCE_INLINE int Interpreter::lsrImmT(uint16_t opcode) // LSR Rd,Rs,#i
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint8_t op2 = (opcode & 0x07C0) >> 6;
 
     // Logical shift right
@@ -1675,8 +1675,8 @@ FORCE_INLINE int Interpreter::lsrImmT(uint16_t opcode) // LSR Rd,Rs,#i
 FORCE_INLINE int Interpreter::asrImmT(uint16_t opcode) // ASR Rd,Rs,#i
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint8_t op2 = (opcode & 0x07C0) >> 6;
 
     // Arithmetic shift right
@@ -1693,8 +1693,8 @@ FORCE_INLINE int Interpreter::asrImmT(uint16_t opcode) // ASR Rd,Rs,#i
 FORCE_INLINE int Interpreter::addImm3T(uint16_t opcode) // ADD Rd,Rs,#i
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint32_t op2 = (opcode & 0x01C0) >> 6;
 
     // Addition
@@ -1710,8 +1710,8 @@ FORCE_INLINE int Interpreter::addImm3T(uint16_t opcode) // ADD Rd,Rs,#i
 FORCE_INLINE int Interpreter::subImm3T(uint16_t opcode) // SUB Rd,Rs,#i
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint32_t op2 = (opcode & 0x01C0) >> 6;
 
     // Subtraction
@@ -1727,8 +1727,8 @@ FORCE_INLINE int Interpreter::subImm3T(uint16_t opcode) // SUB Rd,Rs,#i
 FORCE_INLINE int Interpreter::addImm8T(uint16_t opcode) // ADD Rd,#i
 {
     // Decode the operands
-    uint32_t *op0 = registers[(opcode & 0x0700) >> 8];
-    uint32_t op1 = *registers[(opcode & 0x0700) >> 8];
+    uint32_t *op0 = &registersUsr[(opcode & 0x0700) >> 8];
+    uint32_t op1 = registersUsr[(opcode & 0x0700) >> 8];
     uint32_t op2 = opcode & 0x00FF;
 
     // Addition
@@ -1744,8 +1744,8 @@ FORCE_INLINE int Interpreter::addImm8T(uint16_t opcode) // ADD Rd,#i
 FORCE_INLINE int Interpreter::subImm8T(uint16_t opcode) // SUB Rd,#i
 {
     // Decode the operands
-    uint32_t *op0 = registers[(opcode & 0x0700) >> 8];
-    uint32_t op1 = *registers[(opcode & 0x0700) >> 8];
+    uint32_t *op0 = &registersUsr[(opcode & 0x0700) >> 8];
+    uint32_t op1 = registersUsr[(opcode & 0x0700) >> 8];
     uint32_t op2 = opcode & 0x00FF;
 
     // Subtraction
@@ -1762,7 +1762,7 @@ FORCE_INLINE int Interpreter::subImm8T(uint16_t opcode) // SUB Rd,#i
 FORCE_INLINE int Interpreter::cmpImm8T(uint16_t opcode) // CMP Rd,#i
 {
     // Decode the operands
-    uint32_t op1 = *registers[(opcode & 0x0700) >> 8];
+    uint32_t op1 = registersUsr[(opcode & 0x0700) >> 8];
     uint32_t op2 = opcode & 0x00FF;
 
     // Compare (SUBS without storing the result).
@@ -1777,7 +1777,7 @@ FORCE_INLINE int Interpreter::cmpImm8T(uint16_t opcode) // CMP Rd,#i
 FORCE_INLINE int Interpreter::movImm8T(uint16_t opcode) // MOV Rd,#i
 {
     // Decode the other operand
-    uint32_t *op0 = registers[(opcode & 0x0700) >> 8];
+    uint32_t *op0 = &registersUsr[(opcode & 0x0700) >> 8];
     uint32_t op2 = opcode & 0x00FF;
 
     // Move
@@ -1792,9 +1792,9 @@ FORCE_INLINE int Interpreter::movImm8T(uint16_t opcode) // MOV Rd,#i
 FORCE_INLINE int Interpreter::lslDpT(uint16_t opcode) // LSL Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[opcode & 0x0007];
-    uint8_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[opcode & 0x0007];
+    uint8_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Logical shift left
     // Shifts greater than 32 can be wonky on host systems, so they're handled explicitly
@@ -1811,9 +1811,9 @@ FORCE_INLINE int Interpreter::lslDpT(uint16_t opcode) // LSL Rd,Rs
 FORCE_INLINE int Interpreter::lsrDpT(uint16_t opcode) // LSR Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[opcode & 0x0007];
-    uint8_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[opcode & 0x0007];
+    uint8_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Logical shift right
     // Shifts greater than 32 can be wonky on host systems, so they're handled explicitly
@@ -1830,9 +1830,9 @@ FORCE_INLINE int Interpreter::lsrDpT(uint16_t opcode) // LSR Rd,Rs
 FORCE_INLINE int Interpreter::asrDpT(uint16_t opcode) // ASR Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[opcode & 0x0007];
-    uint8_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[opcode & 0x0007];
+    uint8_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Arithmetic shift right
     // Shifts greater than 32 can be wonky on host systems, so they're handled explicitly
@@ -1849,9 +1849,9 @@ FORCE_INLINE int Interpreter::asrDpT(uint16_t opcode) // ASR Rd,Rs
 FORCE_INLINE int Interpreter::rorDpT(uint16_t opcode) // ROR Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[opcode & 0x0007];
-    uint8_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[opcode & 0x0007];
+    uint8_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Rotate right
     const unsigned rotate = op2 & 31u;
@@ -1868,8 +1868,8 @@ FORCE_INLINE int Interpreter::rorDpT(uint16_t opcode) // ROR Rd,Rs
 FORCE_INLINE int Interpreter::andDpT(uint16_t opcode) // AND Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Bitwise and
     *op0 &= op2;
@@ -1883,8 +1883,8 @@ FORCE_INLINE int Interpreter::andDpT(uint16_t opcode) // AND Rd,Rs
 FORCE_INLINE int Interpreter::eorDpT(uint16_t opcode) // EOR Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Bitwise exclusive or
     *op0 ^= op2;
@@ -1898,9 +1898,9 @@ FORCE_INLINE int Interpreter::eorDpT(uint16_t opcode) // EOR Rd,Rs
 FORCE_INLINE int Interpreter::adcDpT(uint16_t opcode) // ADC Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Addition with carry
     const ThumbArithmeticResult arithmetic = thumbAddWithCarry(
@@ -1916,9 +1916,9 @@ FORCE_INLINE int Interpreter::adcDpT(uint16_t opcode) // ADC Rd,Rs
 FORCE_INLINE int Interpreter::sbcDpT(uint16_t opcode) // SBC Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Subtraction with carry (C is NOT-borrow).
     const ThumbArithmeticResult arithmetic = thumbSubWithCarry(
@@ -1934,8 +1934,8 @@ FORCE_INLINE int Interpreter::sbcDpT(uint16_t opcode) // SBC Rd,Rs
 FORCE_INLINE int Interpreter::tstDpT(uint16_t opcode) // TST Rd,Rs
 {
     // Decode the operands
-    uint32_t op1 = *registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t op1 = registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Test bits
     uint32_t res = op1 & op2;
@@ -1949,8 +1949,8 @@ FORCE_INLINE int Interpreter::tstDpT(uint16_t opcode) // TST Rd,Rs
 FORCE_INLINE int Interpreter::cmpDpT(uint16_t opcode) // CMP Rd,Rs
 {
     // Decode the operands
-    uint32_t op1 = *registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t op1 = registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Compare (SUBS without storing the result).
     const ThumbArithmeticResult arithmetic = thumbSub(op1, op2);
@@ -1964,8 +1964,8 @@ FORCE_INLINE int Interpreter::cmpDpT(uint16_t opcode) // CMP Rd,Rs
 FORCE_INLINE int Interpreter::cmnDpT(uint16_t opcode) // CMN Rd,Rs
 {
     // Decode the operands
-    uint32_t op1 = *registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t op1 = registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Compare negative
     uint32_t res = op1 + op2;
@@ -1980,8 +1980,8 @@ FORCE_INLINE int Interpreter::cmnDpT(uint16_t opcode) // CMN Rd,Rs
 FORCE_INLINE int Interpreter::orrDpT(uint16_t opcode) // ORR Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Bitwise or
     *op0 |= op2;
@@ -1995,8 +1995,8 @@ FORCE_INLINE int Interpreter::orrDpT(uint16_t opcode) // ORR Rd,Rs
 FORCE_INLINE int Interpreter::bicDpT(uint16_t opcode) // BIC Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Bit clear
     *op0 &= ~op2;
@@ -2010,8 +2010,8 @@ FORCE_INLINE int Interpreter::bicDpT(uint16_t opcode) // BIC Rd,Rs
 FORCE_INLINE int Interpreter::mvnDpT(uint16_t opcode) // MVN Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Move negative
     *op0 = ~op2;
@@ -2025,9 +2025,9 @@ FORCE_INLINE int Interpreter::mvnDpT(uint16_t opcode) // MVN Rd,Rs
 FORCE_INLINE int Interpreter::negDpT(uint16_t opcode) // NEG Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
     uint32_t op1 = 0;
-    uint32_t op2 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x0038) >> 3];
 
     // Negation
     const ThumbArithmeticResult arithmetic = thumbSub(op1, op2);
@@ -2042,9 +2042,9 @@ FORCE_INLINE int Interpreter::negDpT(uint16_t opcode) // NEG Rd,Rs
 FORCE_INLINE int Interpreter::mulDpT(uint16_t opcode) // MUL Rd,Rs
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    int32_t op2 = *registers[opcode & 0x0007];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    int32_t op2 = registersUsr[opcode & 0x0007];
 
     // Multiplication
     *op0 = op1 * op2;

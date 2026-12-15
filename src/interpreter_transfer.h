@@ -114,7 +114,7 @@ FORCE_INLINE int Interpreter::ldrsbOf(uint32_t opcode, uint32_t op2) // LDRSB Rd
     *op0 = (int8_t)core->memory.read<uint8_t>(cpu, op1 + op2);
 
     // Handle pipelining
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     flushPipeline();
     return 5;
 }
@@ -133,7 +133,7 @@ FORCE_INLINE int Interpreter::ldrshOf(uint32_t opcode, uint32_t op2) // LDRSH Rd
         *op0 = (int16_t)*op0 >> 8;
 
     // Handle pipelining
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     flushPipeline();
     return 5;
 }
@@ -148,7 +148,7 @@ FORCE_INLINE int Interpreter::ldrbOf(uint32_t opcode, uint32_t op2) // LDRB Rd,[
     *op0 = core->memory.read<uint8_t>(cpu, op1 + op2);
 
     // Handle pipelining and THUMB switching
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     if (cpu == 0 && (*op0 & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return 5;
@@ -181,7 +181,7 @@ FORCE_INLINE int Interpreter::ldrhOf(uint32_t opcode, uint32_t op2) // LDRH Rd,[
         *op0 = (*op0 << 24) | (*op0 >> 8);
 
     // Handle pipelining
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     flushPipeline();
     return 5;
 }
@@ -216,7 +216,7 @@ FORCE_INLINE int Interpreter::ldrOf(uint32_t opcode, uint32_t op2) // LDR Rd,[Rn
     }
 
     // Handle pipelining and THUMB switching
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     if (cpu == 0 && (*op0 & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return 5;
@@ -278,7 +278,7 @@ FORCE_INLINE int Interpreter::ldrsbPr(uint32_t opcode, uint32_t op2) // LDRSB Rd
     *op0 = (int8_t)core->memory.read<uint8_t>(cpu, *op1);
 
     // Handle pipelining
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     flushPipeline();
     return 5;
 }
@@ -299,7 +299,7 @@ FORCE_INLINE int Interpreter::ldrshPr(uint32_t opcode, uint32_t op2) // LDRSH Rd
         *op0 = (int16_t)*op0 >> 8;
 
     // Handle pipelining
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     flushPipeline();
     return 5;
 }
@@ -315,7 +315,7 @@ FORCE_INLINE int Interpreter::ldrbPr(uint32_t opcode, uint32_t op2) // LDRB Rd,[
     *op0 = core->memory.read<uint8_t>(cpu, *op1);
 
     // Handle pipelining and THUMB switching
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     if (cpu == 0 && (*op0 & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return 5;
@@ -351,7 +351,7 @@ FORCE_INLINE int Interpreter::ldrhPr(uint32_t opcode, uint32_t op2) // LDRH Rd,[
         *op0 = (*op0 << 24) | (*op0 >> 8);
 
     // Handle pipelining
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     flushPipeline();
     return 5;
 }
@@ -389,7 +389,7 @@ FORCE_INLINE int Interpreter::ldrPr(uint32_t opcode, uint32_t op2) // LDR Rd,[Rn
     }
 
     // Handle pipelining and THUMB switching
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     if (cpu == 0 && (*op0 & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return 5;
@@ -454,7 +454,7 @@ FORCE_INLINE int Interpreter::ldrsbPt(uint32_t opcode, uint32_t op2) // LDRSB Rd
     if (op0 != op1) *op1 += op2;
 
     // Handle pipelining
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     flushPipeline();
     return 5;
 }
@@ -475,7 +475,7 @@ FORCE_INLINE int Interpreter::ldrshPt(uint32_t opcode, uint32_t op2) // LDRSH Rd
         *op0 = (int16_t)*op0 >> 8;
 
     // Handle pipelining
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     flushPipeline();
     return 5;
 }
@@ -491,7 +491,7 @@ FORCE_INLINE int Interpreter::ldrbPt(uint32_t opcode, uint32_t op2) // LDRB Rd,[
     if (op0 != op1) *op1 += op2;
 
     // Handle pipelining and THUMB switching
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     if (cpu == 0 && (*op0 & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return 5;
@@ -527,7 +527,7 @@ FORCE_INLINE int Interpreter::ldrhPt(uint32_t opcode, uint32_t op2) // LDRH Rd,[
         *op0 = (*op0 << 24) | (*op0 >> 8);
 
     // Handle pipelining
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     flushPipeline();
     return 5;
 }
@@ -567,7 +567,7 @@ FORCE_INLINE int Interpreter::ldrPt(uint32_t opcode, uint32_t op2) // LDR Rd,[Rn
     if (op0 != op1) *op1 += op2;
 
     // Handle pipelining and THUMB switching
-    if (op0 != registers[15]) return ((cpu == 0) ? 1 : 3);
+    if (op0 != &registersUsr[15]) return ((cpu == 0) ? 1 : 3);
     if (cpu == 0 && (*op0 & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return 5;
@@ -663,18 +663,16 @@ FORCE_INLINE int Interpreter::ldmda(uint32_t opcode) // LDMDA Rn, <Rlist>
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16] - n * 4;
 
     // Block load, post-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
     }
 
     // Handle pipelining and THUMB switching
     if (!(opcode & BIT(15))) return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -686,13 +684,11 @@ FORCE_INLINE int Interpreter::stmda(uint32_t opcode) // STMDA Rn, <Rlist>
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16] - n * 4;
 
     // Block store, post-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        core->memory.write<uint32_t>(cpu, op0, *registers[i]);
     }
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
@@ -705,18 +701,16 @@ FORCE_INLINE int Interpreter::ldmia(uint32_t opcode) // LDMIA Rn, <Rlist>
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16];
 
     // Block load, post-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
 
     // Handle pipelining and THUMB switching
     if (!(opcode & BIT(15))) return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -728,13 +722,11 @@ FORCE_INLINE int Interpreter::stmia(uint32_t opcode) // STMIA Rn, <Rlist>
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16];
 
     // Block store, post-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, *registers[i]);
+        op0 += 4;
     }
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
@@ -747,18 +739,16 @@ FORCE_INLINE int Interpreter::ldmdb(uint32_t opcode) // LDMDB Rn, <Rlist>
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16] - n * 4;
 
     // Block load, pre-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
 
     // Handle pipelining and THUMB switching
     if (!(opcode & BIT(15))) return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -770,13 +760,11 @@ FORCE_INLINE int Interpreter::stmdb(uint32_t opcode) // STMDB Rn, <Rlist>
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16] - n * 4;
 
     // Block store, pre-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, *registers[i]);
+        op0 += 4;
     }
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
@@ -789,18 +777,16 @@ FORCE_INLINE int Interpreter::ldmib(uint32_t opcode) // LDMIB Rn, <Rlist>
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16];
 
     // Block load, pre-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
     }
 
     // Handle pipelining and THUMB switching
     if (!(opcode & BIT(15))) return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -812,13 +798,11 @@ FORCE_INLINE int Interpreter::stmib(uint32_t opcode) // STMIB Rn, <Rlist>
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16];
 
     // Block store, pre-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        core->memory.write<uint32_t>(cpu, op0, *registers[i]);
     }
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
@@ -834,13 +818,11 @@ FORCE_INLINE int Interpreter::ldmdaW(uint32_t opcode) // LDMDA Rn!, <Rlist>
     uint32_t writeback = op0;
 
     // Block load, post-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
     }
 
     // Writeback
@@ -851,7 +833,7 @@ FORCE_INLINE int Interpreter::ldmdaW(uint32_t opcode) // LDMDA Rn!, <Rlist>
 
     // Handle pipelining and THUMB switching
     if (!(opcode & BIT(15))) return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -871,13 +853,11 @@ FORCE_INLINE int Interpreter::stmdaW(uint32_t opcode) // STMDA Rn!, <Rlist>
         *registers[m] = writeback;
 
     // Block store, post-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        core->memory.write<uint32_t>(cpu, op0, *registers[i]);
     }
 
     // Writeback
@@ -926,7 +906,7 @@ FORCE_INLINE int Interpreter::ldmiaW(uint32_t opcode) // LDMIA Rn!, <Rlist>
 
     // Handle pipelining and THUMB switching
     if (!(opcode & BIT(15))) return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -984,13 +964,11 @@ FORCE_INLINE int Interpreter::ldmdbW(uint32_t opcode) // LDMDB Rn!, <Rlist>
     uint32_t writeback = op0;
 
     // Block load, pre-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
 
     // Writeback
@@ -1001,7 +979,7 @@ FORCE_INLINE int Interpreter::ldmdbW(uint32_t opcode) // LDMDB Rn!, <Rlist>
 
     // Handle pipelining and THUMB switching
     if (!(opcode & BIT(15))) return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1021,13 +999,11 @@ FORCE_INLINE int Interpreter::stmdbW(uint32_t opcode) // STMDB Rn!, <Rlist>
         *registers[m] = writeback;
 
     // Block store, pre-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, *registers[i]);
+        op0 += 4;
     }
 
     // Writeback
@@ -1044,13 +1020,11 @@ FORCE_INLINE int Interpreter::ldmibW(uint32_t opcode) // LDMIB Rn!, <Rlist>
     uint32_t op0 = *registers[m];
 
     // Block load, pre-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
     }
 
     // Writeback
@@ -1061,7 +1035,7 @@ FORCE_INLINE int Interpreter::ldmibW(uint32_t opcode) // LDMIB Rn!, <Rlist>
 
     // Handle pipelining and THUMB switching
     if (!(opcode & BIT(15))) return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1079,13 +1053,11 @@ FORCE_INLINE int Interpreter::stmibW(uint32_t opcode) // STMIB Rn!, <Rlist>
         *registers[m] = op0 + n * 4;
 
     // Block store, pre-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        core->memory.write<uint32_t>(cpu, op0, *registers[i]);
     }
 
     // Writeback
@@ -1103,26 +1075,22 @@ FORCE_INLINE int Interpreter::ldmdaU(uint32_t opcode) // LDMDA Rn, <Rlist>^
     if (!(opcode & BIT(15))) // PC not in Rlist
     {
         // Block load, post-decrement (user registers)
-        for (int i = 0; i < 16; i++)
+        for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
         {
-            if (opcode & BIT(i))
-            {
-                op0 += 4;
-                registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
-            }
+            const int i = __builtin_ctz(pending);
+            op0 += 4;
+            registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
         }
 
         return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
     }
 
     // Block load, post-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
     }
 
     // Restore the SPSR
@@ -1130,7 +1098,7 @@ FORCE_INLINE int Interpreter::ldmdaU(uint32_t opcode) // LDMDA Rn, <Rlist>^
         setCpsr(*spsr);
 
     // Handle pipelining and THUMB switching
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1142,13 +1110,11 @@ FORCE_INLINE int Interpreter::stmdaU(uint32_t opcode) // STMDA Rn, <Rlist>^
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16] - n * 4;
 
     // Block store, post-decrement (user registers)
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
     }
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
@@ -1163,26 +1129,22 @@ FORCE_INLINE int Interpreter::ldmiaU(uint32_t opcode) // LDMIA Rn, <Rlist>^
     if (!(opcode & BIT(15))) // PC not in Rlist
     {
         // Block load, post-increment (user registers)
-        for (int i = 0; i < 16; i++)
+        for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
         {
-            if (opcode & BIT(i))
-            {
-                registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
-                op0 += 4;
-            }
+            const int i = __builtin_ctz(pending);
+            registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
+            op0 += 4;
         }
 
         return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
     }
 
     // Block load, post-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
 
     // Restore the SPSR
@@ -1190,7 +1152,7 @@ FORCE_INLINE int Interpreter::ldmiaU(uint32_t opcode) // LDMIA Rn, <Rlist>^
         setCpsr(*spsr);
 
     // Handle pipelining and THUMB switching
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1202,13 +1164,11 @@ FORCE_INLINE int Interpreter::stmiaU(uint32_t opcode) // STMIA Rn, <Rlist>^
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16];
 
     // Block store, post-increment (user registers)
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
+        op0 += 4;
     }
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
@@ -1223,26 +1183,22 @@ FORCE_INLINE int Interpreter::ldmdbU(uint32_t opcode) // LDMDB Rn, <Rlist>^
     if (!(opcode & BIT(15))) // PC not in Rlist
     {
         // Block load, pre-decrement (user registers)
-        for (int i = 0; i < 16; i++)
+        for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
         {
-            if (opcode & BIT(i))
-            {
-                registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
-                op0 += 4;
-            }
+            const int i = __builtin_ctz(pending);
+            registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
+            op0 += 4;
         }
 
         return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
     }
 
     // Block load, pre-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
 
     // Restore the SPSR
@@ -1250,7 +1206,7 @@ FORCE_INLINE int Interpreter::ldmdbU(uint32_t opcode) // LDMDB Rn, <Rlist>^
         setCpsr(*spsr);
 
     // Handle pipelining and THUMB switching
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1262,13 +1218,11 @@ FORCE_INLINE int Interpreter::stmdbU(uint32_t opcode) // STMDB Rn, <Rlist>^
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16] - n * 4;
 
     // Block store, pre-decrement (user registers)
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
+        op0 += 4;
     }
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
@@ -1283,26 +1237,22 @@ FORCE_INLINE int Interpreter::ldmibU(uint32_t opcode) // LDMIB Rn, <Rlist>^
     if (!(opcode & BIT(15))) // PC not in Rlist
     {
         // Block load, pre-increment (user registers)
-        for (int i = 0; i < 16; i++)
+        for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
         {
-            if (opcode & BIT(i))
-            {
-                op0 += 4;
-                registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
-            }
+            const int i = __builtin_ctz(pending);
+            op0 += 4;
+            registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
         }
 
         return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
     }
 
     // Block load, pre-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
     }
 
     // Restore the SPSR
@@ -1310,7 +1260,7 @@ FORCE_INLINE int Interpreter::ldmibU(uint32_t opcode) // LDMIB Rn, <Rlist>^
         setCpsr(*spsr);
 
     // Handle pipelining and THUMB switching
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1322,13 +1272,11 @@ FORCE_INLINE int Interpreter::stmibU(uint32_t opcode) // STMIB Rn, <Rlist>^
     uint32_t op0 = *registers[(opcode & 0x000F0000) >> 16];
 
     // Block store, pre-increment (user registers)
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
     }
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
@@ -1346,13 +1294,11 @@ FORCE_INLINE int Interpreter::ldmdaUW(uint32_t opcode) // LDMDA Rn!, <Rlist>^
     if (!(opcode & BIT(15))) // PC not in Rlist
     {
         // Block load, post-decrement (user registers)
-        for (int i = 0; i < 16; i++)
+        for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
         {
-            if (opcode & BIT(i))
-            {
-                op0 += 4;
-                registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
-            }
+            const int i = __builtin_ctz(pending);
+            op0 += 4;
+            registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
         }
 
         // Writeback
@@ -1365,13 +1311,11 @@ FORCE_INLINE int Interpreter::ldmdaUW(uint32_t opcode) // LDMDA Rn!, <Rlist>^
     }
 
     // Block load, post-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
     }
 
     // Writeback
@@ -1385,7 +1329,7 @@ FORCE_INLINE int Interpreter::ldmdaUW(uint32_t opcode) // LDMDA Rn!, <Rlist>^
         setCpsr(*spsr);
 
     // Handle pipelining and THUMB switching
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1405,13 +1349,11 @@ FORCE_INLINE int Interpreter::stmdaUW(uint32_t opcode) // STMDA Rn!, <Rlist>^
         *registers[m] = writeback;
 
     // Block store, post-decrement (user registers)
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
     }
 
     // Writeback
@@ -1430,13 +1372,11 @@ FORCE_INLINE int Interpreter::ldmiaUW(uint32_t opcode) // LDMIA Rn!, <Rlist>^
     if (!(opcode & BIT(15))) // PC not in Rlist
     {
         // Block load, post-increment (user registers)
-        for (int i = 0; i < 16; i++)
+        for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
         {
-            if (opcode & BIT(i))
-            {
-                registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
-                op0 += 4;
-            }
+            const int i = __builtin_ctz(pending);
+            registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
+            op0 += 4;
         }
 
         // Writeback
@@ -1449,13 +1389,11 @@ FORCE_INLINE int Interpreter::ldmiaUW(uint32_t opcode) // LDMIA Rn!, <Rlist>^
     }
 
     // Block load, post-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
 
     // Writeback
@@ -1469,7 +1407,7 @@ FORCE_INLINE int Interpreter::ldmiaUW(uint32_t opcode) // LDMIA Rn!, <Rlist>^
         setCpsr(*spsr);
 
     // Handle pipelining and THUMB switching
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1487,13 +1425,11 @@ FORCE_INLINE int Interpreter::stmiaUW(uint32_t opcode) // STMIA Rn!, <Rlist>^
         *registers[m] = op0 + n * 4;
 
     // Block store, post-increment (user registers)
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
+        op0 += 4;
     }
 
     // Writeback
@@ -1514,13 +1450,11 @@ FORCE_INLINE int Interpreter::ldmdbUW(uint32_t opcode) // LDMDB Rn!, <Rlist>^
     if (!(opcode & BIT(15))) // PC not in Rlist
     {
         // Block load, pre-decrement (user registers)
-        for (int i = 0; i < 16; i++)
+        for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
         {
-            if (opcode & BIT(i))
-            {
-                registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
-                op0 += 4;
-            }
+            const int i = __builtin_ctz(pending);
+            registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
+            op0 += 4;
         }
 
         // Writeback
@@ -1533,13 +1467,11 @@ FORCE_INLINE int Interpreter::ldmdbUW(uint32_t opcode) // LDMDB Rn!, <Rlist>^
     }
 
     // Block load, pre-decrement
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
 
     // Writeback
@@ -1553,7 +1485,7 @@ FORCE_INLINE int Interpreter::ldmdbUW(uint32_t opcode) // LDMDB Rn!, <Rlist>^
         setCpsr(*spsr);
 
     // Handle pipelining and THUMB switching
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1573,13 +1505,11 @@ FORCE_INLINE int Interpreter::stmdbUW(uint32_t opcode) // STMDB Rn!, <Rlist>^
         *registers[m] = writeback;
 
     // Block store, pre-decrement (user registers)
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
+        op0 += 4;
     }
 
     // Writeback
@@ -1598,13 +1528,11 @@ FORCE_INLINE int Interpreter::ldmibUW(uint32_t opcode) // LDMIB Rn!, <Rlist>^
     if (!(opcode & BIT(15))) // PC not in Rlist
     {
         // Block load, pre-increment (user registers)
-        for (int i = 0; i < 16; i++)
+        for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
         {
-            if (opcode & BIT(i))
-            {
-                op0 += 4;
-                registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
-            }
+            const int i = __builtin_ctz(pending);
+            op0 += 4;
+            registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
         }
 
         // Writeback
@@ -1617,13 +1545,11 @@ FORCE_INLINE int Interpreter::ldmibUW(uint32_t opcode) // LDMIB Rn!, <Rlist>^
     }
 
     // Block load, pre-increment
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        *registers[i] = core->memory.read<uint32_t>(cpu, op0);
     }
 
     // Writeback
@@ -1637,7 +1563,7 @@ FORCE_INLINE int Interpreter::ldmibUW(uint32_t opcode) // LDMIB Rn!, <Rlist>^
         setCpsr(*spsr);
 
     // Handle pipelining and THUMB switching
-    if (cpu == 0 && (*registers[15] & BIT(0))) cpsr |= BIT(5);
+    if (cpu == 0 && (registersUsr[15] & BIT(0))) cpsr |= BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -1655,13 +1581,11 @@ FORCE_INLINE int Interpreter::stmibUW(uint32_t opcode) // STMIB Rn!, <Rlist>^
         *registers[m] = op0 + n * 4;
 
     // Block store, pre-increment (user registers)
-    for (int i = 0; i < 16; i++)
+    for (uint32_t pending = opcode & 0xFFFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            op0 += 4;
-            core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
-        }
+        const int i = __builtin_ctz(pending);
+        op0 += 4;
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
     }
 
     // Writeback
@@ -1813,9 +1737,9 @@ FORCE_INLINE int Interpreter::mcr(uint32_t opcode) // MCR Pn,<cpopc>,Rd,Cn,Cm,<c
 FORCE_INLINE int Interpreter::ldrsbRegT(uint16_t opcode) // LDRSB Rd,[Rb,Ro]
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Signed byte load, pre-adjust without writeback
     *op0 = (int8_t)core->memory.read<uint8_t>(cpu, op1 + op2);
@@ -1826,9 +1750,9 @@ FORCE_INLINE int Interpreter::ldrsbRegT(uint16_t opcode) // LDRSB Rd,[Rb,Ro]
 FORCE_INLINE int Interpreter::ldrshRegT(uint16_t opcode) // LDRSH Rd,[Rb,Ro]
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Signed half-word load, pre-adjust without writeback
     *op0 = (int16_t)core->memory.read<uint16_t>(cpu, op1 += op2);
@@ -1843,9 +1767,9 @@ FORCE_INLINE int Interpreter::ldrshRegT(uint16_t opcode) // LDRSH Rd,[Rb,Ro]
 FORCE_INLINE int Interpreter::ldrbRegT(uint16_t opcode) // LDRB Rd,[Rb,Ro]
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Byte load, pre-adjust without writeback
     *op0 = core->memory.read<uint8_t>(cpu, op1 + op2);
@@ -1856,9 +1780,9 @@ FORCE_INLINE int Interpreter::ldrbRegT(uint16_t opcode) // LDRB Rd,[Rb,Ro]
 FORCE_INLINE int Interpreter::strbRegT(uint16_t opcode) // STRB Rd,[Rb,Ro]
 {
     // Decode the operands
-    uint32_t op0 = *registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t op0 = registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Byte write, pre-adjust without writeback
     core->memory.write<uint8_t>(cpu, op1 + op2, op0);
@@ -1869,9 +1793,9 @@ FORCE_INLINE int Interpreter::strbRegT(uint16_t opcode) // STRB Rd,[Rb,Ro]
 FORCE_INLINE int Interpreter::ldrhRegT(uint16_t opcode) // LDRH Rd,[Rb,Ro]
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Half-word load, pre-adjust without writeback
     *op0 = core->memory.read<uint16_t>(cpu, op1 += op2);
@@ -1886,9 +1810,9 @@ FORCE_INLINE int Interpreter::ldrhRegT(uint16_t opcode) // LDRH Rd,[Rb,Ro]
 FORCE_INLINE int Interpreter::strhRegT(uint16_t opcode) // STRH Rd,[Rb,Ro]
 {
     // Decode the operands
-    uint32_t op0 = *registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t op0 = registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Half-word write, pre-adjust without writeback
     core->memory.write<uint16_t>(cpu, op1 + op2, op0);
@@ -1899,9 +1823,9 @@ FORCE_INLINE int Interpreter::strhRegT(uint16_t opcode) // STRH Rd,[Rb,Ro]
 FORCE_INLINE int Interpreter::ldrRegT(uint16_t opcode) // LDR Rd,[Rb,Ro]
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Word load, pre-adjust without writeback
     *op0 = core->memory.read<uint32_t>(cpu, op1 += op2);
@@ -1919,9 +1843,9 @@ FORCE_INLINE int Interpreter::ldrRegT(uint16_t opcode) // LDR Rd,[Rb,Ro]
 FORCE_INLINE int Interpreter::strRegT(uint16_t opcode) // STR Rd,[Rb,Ro]
 {
     // Decode the operands
-    uint32_t op0 = *registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
-    uint32_t op2 = *registers[(opcode & 0x01C0) >> 6];
+    uint32_t op0 = registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
+    uint32_t op2 = registersUsr[(opcode & 0x01C0) >> 6];
 
     // Word write, pre-adjust without writeback
     core->memory.write<uint32_t>(cpu, op1 + op2, op0);
@@ -1932,8 +1856,8 @@ FORCE_INLINE int Interpreter::strRegT(uint16_t opcode) // STR Rd,[Rb,Ro]
 FORCE_INLINE int Interpreter::ldrbImm5T(uint16_t opcode) // LDRB Rd,[Rb,#i]
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint32_t op2 = (opcode & 0x07C0) >> 6;
 
     // Byte load, pre-adjust without writeback
@@ -1945,8 +1869,8 @@ FORCE_INLINE int Interpreter::ldrbImm5T(uint16_t opcode) // LDRB Rd,[Rb,#i]
 FORCE_INLINE int Interpreter::strbImm5T(uint16_t opcode) // STRB Rd,[Rb,#i]
 {
     // Decode the operands
-    uint32_t op0 = *registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t op0 = registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint32_t op2 = (opcode & 0x07C0) >> 6;
 
     // Byte store, pre-adjust without writeback
@@ -1958,8 +1882,8 @@ FORCE_INLINE int Interpreter::strbImm5T(uint16_t opcode) // STRB Rd,[Rb,#i]
 FORCE_INLINE int Interpreter::ldrhImm5T(uint16_t opcode) // LDRH Rd,[Rb,#i]
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint32_t op2 = (opcode & 0x07C0) >> 5;
 
     // Half-word load, pre-adjust without writeback
@@ -1975,8 +1899,8 @@ FORCE_INLINE int Interpreter::ldrhImm5T(uint16_t opcode) // LDRH Rd,[Rb,#i]
 FORCE_INLINE int Interpreter::strhImm5T(uint16_t opcode) // STRH Rd,[Rb,#i]
 {
     // Decode the operands
-    uint32_t op0 = *registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t op0 = registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint32_t op2 = (opcode & 0x07C0) >> 5;
 
     // Half-word store, pre-adjust without writeback
@@ -1988,8 +1912,8 @@ FORCE_INLINE int Interpreter::strhImm5T(uint16_t opcode) // STRH Rd,[Rb,#i]
 FORCE_INLINE int Interpreter::ldrImm5T(uint16_t opcode) // LDR Rd,[Rb,#i]
 {
     // Decode the operands
-    uint32_t *op0 = registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t *op0 = &registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint32_t op2 = (opcode & 0x07C0) >> 4;
 
     // Word load, pre-adjust without writeback
@@ -2008,8 +1932,8 @@ FORCE_INLINE int Interpreter::ldrImm5T(uint16_t opcode) // LDR Rd,[Rb,#i]
 FORCE_INLINE int Interpreter::strImm5T(uint16_t opcode) // STR Rd,[Rb,#i]
 {
     // Decode the operands
-    uint32_t op0 = *registers[opcode & 0x0007];
-    uint32_t op1 = *registers[(opcode & 0x0038) >> 3];
+    uint32_t op0 = registersUsr[opcode & 0x0007];
+    uint32_t op1 = registersUsr[(opcode & 0x0038) >> 3];
     uint32_t op2 = (opcode & 0x07C0) >> 4;
 
     // Word store, pre-adjust without writeback
@@ -2021,8 +1945,8 @@ FORCE_INLINE int Interpreter::strImm5T(uint16_t opcode) // STR Rd,[Rb,#i]
 FORCE_INLINE int Interpreter::ldrPcT(uint16_t opcode) // LDR Rd,[PC,#i]
 {
     // Decode the operands
-    uint32_t *op0 = registers[(opcode & 0x0700) >> 8];
-    uint32_t op1 = *registers[15] & ~3;
+    uint32_t *op0 = &registersUsr[(opcode & 0x0700) >> 8];
+    uint32_t op1 = registersUsr[15] & ~3;
     uint32_t op2 = (opcode & 0x00FF) << 2;
 
     // Word load, pre-adjust without writeback
@@ -2041,7 +1965,7 @@ FORCE_INLINE int Interpreter::ldrPcT(uint16_t opcode) // LDR Rd,[PC,#i]
 FORCE_INLINE int Interpreter::ldrSpT(uint16_t opcode) // LDR Rd,[SP,#i]
 {
     // Decode the operands
-    uint32_t *op0 = registers[(opcode & 0x0700) >> 8];
+    uint32_t *op0 = &registersUsr[(opcode & 0x0700) >> 8];
     uint32_t op1 = *registers[13];
     uint32_t op2 = (opcode & 0x00FF) << 2;
 
@@ -2061,7 +1985,7 @@ FORCE_INLINE int Interpreter::ldrSpT(uint16_t opcode) // LDR Rd,[SP,#i]
 FORCE_INLINE int Interpreter::strSpT(uint16_t opcode) // STR Rd,[SP,#i]
 {
     // Decode the operands
-    uint32_t op0 = *registers[(opcode & 0x0700) >> 8];
+    uint32_t op0 = registersUsr[(opcode & 0x0700) >> 8];
     uint32_t op1 = *registers[13];
     uint32_t op2 = (opcode & 0x00FF) << 2;
 
@@ -2076,23 +2000,21 @@ FORCE_INLINE int Interpreter::ldmiaT(uint16_t opcode) // LDMIA Rb!,<Rlist>
     // Decode the operand
     int m = (opcode & 0x0700) >> 8;
     int n = bitCount[opcode & 0xFF];
-    uint32_t op0 = *registers[m];
+    uint32_t op0 = registersUsr[m];
 
     // Block load, post-increment
-    for (int i = 0; i < 8; i++)
+    for (uint32_t pending = opcode & 0xFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
 
     // Writeback
     // On ARM9, if Rn is in Rlist, writeback only happens if Rn is the only register, or not the last
     // On ARM7, if Rn is in Rlist, writeback never happens
     if (!(opcode & BIT(m)) || (cpu == 0 && ((opcode & 0x00FF) == BIT(m) || (opcode & 0x00FF & ~(BIT(m + 1) - 1)))))
-        *registers[m] = op0;
+        registersUsr[m] = op0;
 
     return n + ((cpu == 0) ? ((n > 1) ? 0 : 1) : 2);
 }
@@ -2102,25 +2024,23 @@ FORCE_INLINE int Interpreter::stmiaT(uint16_t opcode) // STMIA Rb!,<Rlist>
     // Decode the operand
     int m = (opcode & 0x0700) >> 8;
     int n = bitCount[opcode & 0xFF];
-    uint32_t op0 = *registers[m];
+    uint32_t op0 = registersUsr[m];
 
     // On ARM9, if Rn is in Rlist, the writeback value is never stored
     // On ARM7, if Rn is in Rlist, the writeback value is stored if Rn is not the first register
     if (cpu == 1 && (opcode & BIT(m)) && (opcode & (BIT(m) - 1)))
-        *registers[m] = op0 + n * 4;
+        registersUsr[m] = op0 + n * 4;
 
     // Block store, post-increment
-    for (int i = 0; i < 8; i++)
+    for (uint32_t pending = opcode & 0xFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
+        op0 += 4;
     }
 
     // Writeback
-    *registers[m] = op0;
+    registersUsr[m] = op0;
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
 }
@@ -2132,13 +2052,11 @@ FORCE_INLINE int Interpreter::popT(uint16_t opcode) // POP <Rlist>
     uint32_t op0 = *registers[13];
 
     // Block load, post-increment
-    for (int i = 0; i < 8; i++)
+    for (uint32_t pending = opcode & 0xFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
 
     // Writeback
@@ -2157,13 +2075,11 @@ FORCE_INLINE int Interpreter::pushT(uint16_t opcode) // PUSH <Rlist>
     *registers[13] = op0;
 
     // Block store, pre-decrement
-    for (int i = 0; i < 8; i++)
+    for (uint32_t pending = opcode & 0xFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
+        op0 += 4;
     }
 
     return n + ((cpu == 0 && n > 1) ? 0 : 1);
@@ -2176,21 +2092,19 @@ FORCE_INLINE int Interpreter::popPcT(uint16_t opcode) // POP <Rlist>,PC
     uint32_t op0 = *registers[13];
 
     // Block load, post-increment
-    for (int i = 0; i < 8; i++)
+    for (uint32_t pending = opcode & 0xFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            *registers[i] = core->memory.read<uint32_t>(cpu, op0);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        registersUsr[i] = core->memory.read<uint32_t>(cpu, op0);
+        op0 += 4;
     }
-    *registers[15] = core->memory.read<uint32_t>(cpu, op0);
+    registersUsr[15] = core->memory.read<uint32_t>(cpu, op0);
 
     // Writeback
     *registers[13] = op0 + 4;
 
     // Handle pipelining
-    if (cpu == 0 && !(*registers[15] & BIT(0))) cpsr &= ~BIT(5);
+    if (cpu == 0 && !(registersUsr[15] & BIT(0))) cpsr &= ~BIT(5);
     flushPipeline();
     return n + 4;
 }
@@ -2205,13 +2119,11 @@ FORCE_INLINE int Interpreter::pushLrT(uint16_t opcode) // PUSH <Rlist>,LR
     *registers[13] = op0;
 
     // Block store, pre-decrement
-    for (int i = 0; i < 8; i++)
+    for (uint32_t pending = opcode & 0xFFu; pending; pending &= pending - 1u)
     {
-        if (opcode & BIT(i))
-        {
-            core->memory.write<uint32_t>(cpu, op0, *registers[i]);
-            op0 += 4;
-        }
+        const int i = __builtin_ctz(pending);
+        core->memory.write<uint32_t>(cpu, op0, registersUsr[i]);
+        op0 += 4;
     }
     core->memory.write<uint32_t>(cpu, op0, *registers[14]);
 
