@@ -1850,6 +1850,49 @@ namespace
         CpuBackendAccess::branchTo(fast->interpreter[0],0x02008000,true);
         assert(!fast->tryIdlePairUntil(fast->globalCycles+12));
         CpuBackendAccess::branchTo(fast->interpreter[0],0x02008000,false);
+        // Only one CPU is active: the halted CPU's pipeline and deadline
+        // stay untouched until a scheduled wake. Compare both directions,
+        // with the sleeping CPU's prefetched word deliberately stale.
+        for(unsigned sleeping=0;sleeping<2;++sleeping)
+        {
+            auto a=makeCore(false), b=makeCore(true);
+            for(auto *c:{a.get(),b.get()})
+            {
+                c->interpreter[sleeping].halt(0);
+                c->memory.write<uint32_t>(sleeping,0x02008004+sleeping*0x1000,0xE2800001u);
+            }
+            a->runNdsFrame(); b->runNdsFrame();
+            assert(a->globalCycles==b->globalCycles);
+            assert(a->arm9Cycles==b->arm9Cycles && a->arm7Cycles==b->arm7Cycles);
+            assert(a->getRunProfile().arm9Opcodes==b->getRunProfile().arm9Opcodes);
+            assert(a->getRunProfile().arm7Opcodes==b->getRunProfile().arm7Opcodes);
+            assert((sleeping?b->getRunProfile().arm7IdleBranches:b->getRunProfile().arm9IdleBranches)==0);
+            assert((sleeping?b->getRunProfile().arm9IdleBranches:b->getRunProfile().arm7IdleBranches)>0);
+            auto wake=[sleeping](Core &c) {
+                // Restore the sleeping CPU's live code before waking it.
+                c.memory.write<uint32_t>(sleeping,0x02008004+sleeping*0x1000,0xE1A00000u);
+                c.interpreter[sleeping].unhalt(0);
+            };
+            std::function<void()> wa=[&]{wake(*a);},wb=[&]{wake(*b);};
+            a->schedule(Task(&wa,37,TASK_PROFILE_OTHER));
+            b->schedule(Task(&wb,37,TASK_PROFILE_OTHER));
+            a->runNdsFrame(); b->runNdsFrame();
+            assert(a->globalCycles==b->globalCycles);
+            assert(a->arm9Cycles==b->arm9Cycles && a->arm7Cycles==b->arm7Cycles);
+            assert(a->getRunProfile().taskExecutions==b->getRunProfile().taskExecutions);
+            assert(a->getRunProfile().arm9Opcodes==b->getRunProfile().arm9Opcodes);
+            assert(a->getRunProfile().arm7Opcodes==b->getRunProfile().arm7Opcodes);
+            for(unsigned cpu=0;cpu<2;++cpu)
+            {
+                auto &ia=a->interpreter[cpu], &ib=b->interpreter[cpu];
+                assert(CpuBackendAccess::readCpsr(ia)==CpuBackendAccess::readCpsr(ib));
+                for(unsigned i=0;i<16;++i)
+                    assert(CpuBackendAccess::readReg(ia,i)==CpuBackendAccess::readReg(ib,i));
+                for(unsigned i=0;i<2;++i)
+                    assert(CpuBackendAccess::pipelineOpcode(ia,i)==CpuBackendAccess::pipelineOpcode(ib,i));
+                assert(ia.getProfile().instructions==ib.getProfile().instructions);
+            }
+        }
         unlink(b9.c_str()); unlink(b7.c_str()); unlink(fw.c_str());
         // During the second frame a scheduled event replaces the idle
         // opcodes. The old prefetched branch may execute once as usual,
@@ -1891,7 +1934,7 @@ namespace
                 if(frame==1) assert(CpuBackendAccess::readReg(b,0)==7);
             }
         }
-        std::puts("Exact dual ARM idle branches preserve event deadlines and CPU state: OK");
+        std::puts("Exact dual/single ARM idle branches preserve event deadlines and CPU state: OK");
     }
 
     void testFrameDeferred()
