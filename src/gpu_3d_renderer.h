@@ -42,6 +42,7 @@ struct Gpu3DDetailProfile
     uint64_t sampledPixels = 0;
     uint64_t indexedSpanCalls = 0, indexedSpanPixels = 0;
     uint64_t indexedExtendedCalls = 0, indexedExtendedPixels = 0;
+    uint64_t indexedPerspectiveCalls = 0, indexedPerspectivePixels = 0;
     uint64_t indexedAaCalls = 0, indexedEqualCalls = 0, indexedBackWrites = 0;
     uint64_t indexedDecalCalls = 0, indexedToonCalls = 0;
     uint64_t indexed2bppCalls = 0, indexed8bppCalls = 0;

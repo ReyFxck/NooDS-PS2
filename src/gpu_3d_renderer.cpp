@@ -1406,30 +1406,6 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
         !(polygon->sizeT&(polygon->sizeT-1u)) &&
         textureBytes<=0x20000u-(polygon->textureAddr&0x1FFFFu)
         ? getTexture(polygon->textureAddr) : nullptr;
-    // Other indexed opaque spans can use a direct palette-index shader
-    // cache while preserving the AA and equal-depth rules. Keep the
-    // previously qualified no-AA 4bpp loop intact below.
-    const bool indexedTexture = textureFormat >= 2 && textureFormat <= 4;
-    const unsigned paletteBytes = textureFormat == 2 ? 8 :
-        textureFormat == 3 ? 32 : 512;
-    const bool indexedPaletteFits =
-        (polygon->paletteAddr & 0x3FFFu) <= 0x4000u - paletteBytes;
-    const bool indexedEligible = indexedTexture && directTexture &&
-        indexedPaletteFits && flatColor && linearFill && polygon->alpha == 63 &&
-        polygon->mode < 3 && (polygon->wBuffer || linearZExact);
-#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-    if (profileEnabled && reuseTexel && indexedTexture)
-    {
-        // Exclusive first rejection reason, recorded once per polygon span.
-        detailProfile.indexedCandidates++;
-        if (!directTexture) detailProfile.indexedRejectMapping++;
-        else if (!indexedPaletteFits) detailProfile.indexedRejectPalette++;
-        else if (polygon->alpha != 63 || polygon->mode >= 3) detailProfile.indexedRejectMode++;
-        else if (!flatColor) detailProfile.indexedRejectColor++;
-        else if (!linearFill) detailProfile.indexedRejectPerspective++;
-        else if (!polygon->wBuffer && !linearZExact) detailProfile.indexedRejectDepth++;
-    }
-#endif
     // Opaque 4bpp modulation with flat lighting and linear ST needs neither
     // the generic shader nor the second AA layer. Keep the exact depth and
     // coordinate steppers; all other polygon types retain the general path.
@@ -1438,6 +1414,9 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
         !polygon->depthTestEqual && (polygon->wBuffer || linearZExact) &&
         (polygon->paletteAddr & 0x3FFFu) <= 0x4000u - 32u)
     {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+        if (profileEnabled) detailProfile.indexedCandidates++;
+#endif
         const uint32_t startX = std::max(beginX, x1e);
         const uint32_t stopX = std::min(endX, x4e);
         if (startX >= stopX) return;
@@ -1529,6 +1508,32 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
         }
         return;
     }
+    // Other indexed opaque spans can use a direct palette-index shader
+    // cache while preserving the AA and equal-depth rules. Keep the
+    // previously qualified no-AA 4bpp loop intact below.
+    const bool indexedTexture = textureFormat >= 2 && textureFormat <= 4;
+    const unsigned paletteBytes = textureFormat == 2 ? 8 :
+        textureFormat == 3 ? 32 : 512;
+    const bool indexedPaletteFits =
+        (polygon->paletteAddr & 0x3FFFu) <= 0x4000u - paletteBytes;
+    const bool perspectiveSafe = linearFill ||
+        Gpu3DPerspectiveStepper::eligible(w1, w2, fillSpan);
+    const bool indexedEligible = indexedTexture && directTexture &&
+        indexedPaletteFits && flatColor && perspectiveSafe && polygon->alpha == 63 &&
+        polygon->mode < 3 && (polygon->wBuffer || linearZExact);
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+    if (profileEnabled && reuseTexel && indexedTexture)
+    {
+        // Exclusive first rejection reason, recorded once per polygon span.
+        detailProfile.indexedCandidates++;
+        if (!directTexture) detailProfile.indexedRejectMapping++;
+        else if (!indexedPaletteFits) detailProfile.indexedRejectPalette++;
+        else if (polygon->alpha != 63 || polygon->mode >= 3) detailProfile.indexedRejectMode++;
+        else if (!flatColor) detailProfile.indexedRejectColor++;
+        else if (!perspectiveSafe) detailProfile.indexedRejectPerspective++;
+        else if (!polygon->wBuffer && !linearZExact) detailProfile.indexedRejectDepth++;
+    }
+#endif
     if (indexedEligible
 #ifdef NOODS_PS2_PORTABLE_TEST
         && extendedIndexedRasterizer
@@ -1538,11 +1543,21 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
         const uint32_t startX = std::max(beginX, x1e);
         const uint32_t stopX = std::min(endX, x4e);
         if (startX >= stopX) return;
-        linearS.advanceBy(startX - x1);
-        linearT.advanceBy(startX - x1);
+        Gpu3DPerspectiveStepper perspective;
+        if (!linearFill)
+            perspective.reset(w1, w2, fillSpan, startX - x1);
+        else
+        {
+            linearS.advanceBy(startX - x1);
+            linearT.advanceBy(startX - x1);
+        }
+        const uint32_t biasedS1 = static_cast<uint32_t>(s1 + 0xFFFF);
+        const uint32_t biasedS2 = static_cast<uint32_t>(s2 + 0xFFFF);
+        const uint32_t biasedT1 = static_cast<uint32_t>(t1 + 0xFFFF);
+        const uint32_t biasedT2 = static_cast<uint32_t>(t2 + 0xFFFF);
         linearZ.advanceBy(startX - x1);
         int32_t wDepth = static_cast<int32_t>(w1);
-        if (polygon->wBuffer)
+        if (polygon->wBuffer && linearFill)
         {
             if (polygon->wShift > 0) wDepth <<= polygon->wShift;
             else if (polygon->wShift < 0) wDepth >>= -polygon->wShift;
@@ -1577,6 +1592,11 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
             detailProfile.indexedSpanPixels += stopX - startX;
             detailProfile.indexedExtendedCalls++;
             detailProfile.indexedExtendedPixels += stopX - startX;
+            if (!linearFill)
+            {
+                detailProfile.indexedPerspectiveCalls++;
+                detailProfile.indexedPerspectivePixels += stopX - startX;
+            }
             if (aa) detailProfile.indexedAaCalls++;
             if (equalDepth) detailProfile.indexedEqualCalls++;
             if (decal) detailProfile.indexedDecalCalls++;
@@ -1585,17 +1605,30 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
             if (textureFormat == 4) detailProfile.indexed8bppCalls++;
         }
 #endif
-        for (uint32_t x = startX; x < stopX;
-            ++x, linearS.advance(), linearT.advance(), linearZ.advance())
+        auto advance = [&]()
+        {
+            if (linearFill) { linearS.advance(); linearT.advance(); }
+            else perspective.advance();
+            linearZ.advance();
+        };
+        for (uint32_t x = startX; x < stopX; ++x, advance())
         {
             const int i = lineBase + x;
-            const int32_t depth = polygon->wBuffer ? wDepth :
+            int32_t depth = polygon->wBuffer ? wDepth :
                 static_cast<int32_t>(linearZ.current());
+            const uint32_t factor = perspective.current();
+            if (polygon->wBuffer && !linearFill)
+            {
+                depth = static_cast<int32_t>(gpu3dPerspectiveValue(w1, w2, factor));
+                if (polygon->wShift > 0) depth <<= polygon->wShift;
+                else if (polygon->wShift < 0) depth >>= -polygon->wShift;
+            }
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
             if (profileSampled)
             {
                 detailProfile.sampledPixels++;
-                detailProfile.linearPixels++;
+                if (linearFill) detailProfile.linearPixels++;
+                else detailProfile.perspectivePixels++;
                 detailProfile.depthTests++;
             }
 #endif
@@ -1611,8 +1644,10 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
                 }
                 layer = 1;
             }
-            const int s = static_cast<int>(linearS.current()) - 0xFFFF;
-            const int t = static_cast<int>(linearT.current()) - 0xFFFF;
+            const int s = static_cast<int>(linearFill ? linearS.current() :
+                gpu3dPerspectiveValue(biasedS1, biasedS2, factor)) - 0xFFFF;
+            const int t = static_cast<int>(linearFill ? linearT.current() :
+                gpu3dPerspectiveValue(biasedT1, biasedT2, factor)) - 0xFFFF;
             const unsigned us = gpu3dTextureCoord(s >> 4, polygon->sizeS, polygon->repeatS, polygon->flipS);
             const unsigned ut = gpu3dTextureCoord(t >> 4, polygon->sizeT, polygon->repeatT, polygon->flipT);
             const unsigned offset = (ut << textureSizeShiftS) + us;

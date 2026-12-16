@@ -56,6 +56,15 @@ class FixtureTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_3d_rom(*options)
 
+    def test_perspective_fixture(self):
+        fixtures = [build_3d_rom(4, aa, 0, perspective, w_buffer)
+                    for aa in (False, True) for perspective in (False, True)
+                    for w_buffer in (False, True)]
+        self.assertEqual(len(set(fixtures)), 8)
+        for rom in fixtures:
+            self.assertEqual(len(rom), 0x7000)
+            self.assertEqual(struct.unpack_from("<H", rom, 0x15E)[0], crc16(rom[:0x15E]))
+
     def test_header_and_programs(self):
         rom = build_rom()
         self.assertEqual(rom, build_rom())

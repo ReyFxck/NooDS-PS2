@@ -99,14 +99,15 @@ int main(int argc, char **argv)
     std::vector<int32_t> depth(2 * pixels);
     std::vector<uint8_t> stencil(pixels);
     unsigned varied = 0;
-    uint64_t extendedCalls = 0, sampledBackWrites = 0;
+    uint64_t extendedCalls = 0, sampledBackWrites = 0, perspectiveCalls = 0;
     double benchBeforeMs = 0.0, benchAfterMs = 0.0;
     unsigned benchPairs = 0;
-    for (unsigned scene = 0; scene < 73; scene++)
+    for (unsigned scene = 0; scene < 109; scene++)
     {
         const bool indexed = scene >= 25;
         const bool extended = scene >= 37;
-        const unsigned variant = extended ? scene - 37 : 0;
+        const bool perspective = scene >= 73;
+        const unsigned variant = extended ? (scene - 37) % 36 : 0;
         const bool aa = extended ? (variant / 9) & 1 : (!indexed && (scene & 2));
         core->gpu3D.polygonCountOut = scene == 24 ? 0 : count;
         for (int j = 0; j < count; j++)
@@ -161,7 +162,8 @@ int main(int argc, char **argv)
                 v.x = xs[k]; v.y = ys[k];
                 v.z = extended && variant >= 18 ? 0x100000 + (j % 4) * 0x80 :
                     0x100000 + j * 0x2000 + int(rnd() & 0x1FFF);
-                v.w = (!indexed && (scene & 1)) ? 1024 + (rnd() & 127) : 1024;
+                v.w = perspective ? (j % 7 == 0 ? 1025 : 512 + int(rnd() % 4096)) :
+                    ((!indexed && (scene & 1)) ? 1024 + (rnd() & 127) : 1024);
                 v.color = indexed || (j & 1) ? flat : rnd() & 0x3FFFF;
                 v.s = (j % 5 == 1) ? 32 : int(rnd() % 256) - 64;
                 v.t = (j % 5 == 1) ? 32 : int(rnd() % 256) - 64;
@@ -205,7 +207,9 @@ int main(int argc, char **argv)
             const auto &p = r.getDetailProfile();
             extendedCalls += p.indexedExtendedCalls;
             sampledBackWrites += p.indexedBackWrites;
-            const bool previousOnly = variant == 3; // modulation / 4bpp / no AA / strict
+            perspectiveCalls += p.indexedPerspectiveCalls;
+            if (perspective) assert(p.indexedPerspectiveCalls > 0);
+            const bool previousOnly = variant == 3 && !perspective; // modulation / 4bpp / no AA / strict
             if (!previousOnly) assert(p.indexedExtendedCalls > 0);
             if (aa) assert(p.indexedAaCalls > 0);
             if (variant >= 18) assert(p.indexedEqualCalls > 0);
@@ -276,6 +280,8 @@ int main(int argc, char **argv)
 #if NOODS_PROFILE_LEVEL >= 2
     assert(extendedCalls > 0);
     assert(sampledBackWrites > 0);
+    assert(perspectiveCalls > 0);
+    std::printf("perspective: %llu specialized spans\n", static_cast<unsigned long long>(perspectiveCalls));
     std::printf("indexed extension: %llu spans, %llu sampled AA back writes\n",
         static_cast<unsigned long long>(extendedCalls),
         static_cast<unsigned long long>(sampledBackWrites));
@@ -283,5 +289,5 @@ int main(int argc, char **argv)
     if (benchmark)
         std::printf("host-only paired benchmark: %u pairs, baseline %.3f ms, extension %.3f ms\n",
             benchPairs, benchBeforeMs, benchAfterMs);
-    std::printf("gpu_3d_render_test: OK (73 full frames, %u varied pixels)\n", varied);
+    std::printf("gpu_3d_render_test: OK (109 full frames, %u varied pixels)\n", varied);
 }

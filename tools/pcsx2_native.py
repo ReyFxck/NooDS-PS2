@@ -72,7 +72,8 @@ GPU3D_FIELDS = {
         "aa": "gpu3dIndexedAaCalls", "equal": "gpu3dIndexedEqualCalls",
         "backWrites": "gpu3dIndexedBackWrites", "decal": "gpu3dIndexedDecalCalls",
         "toon": "gpu3dIndexedToonCalls", "fmt2": "gpu3dIndexed2bppCalls",
-        "fmt4": "gpu3dIndexed8bppCalls"},
+        "fmt4": "gpu3dIndexed8bppCalls",
+        "persp": "gpu3dIndexedPerspectiveCalls", "perspPixels": "gpu3dIndexedPerspectivePixels"},
     "gpu3d-indexed-eligibility": {
         "candidates": "gpu3dIndexedCandidates", "mapping": "gpu3dIndexedRejectMapping",
         "palette": "gpu3dIndexedRejectPalette", "mode": "gpu3dIndexedRejectMode",

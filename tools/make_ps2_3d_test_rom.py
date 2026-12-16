@@ -7,7 +7,7 @@ import struct
 from make_ps2_test_rom import ArmProgram, crc16
 
 
-def build_rom(bits=4, aa=False, mode=0):
+def build_rom(bits=4, aa=False, mode=0, perspective=False, w_buffer=False):
     if bits not in (2, 4, 8) or mode not in (0, 1, 2):
         raise ValueError("unsupported indexed fixture configuration")
     p = ArmProgram()
@@ -41,7 +41,13 @@ def build_rom(bits=4, aa=False, mode=0):
     p.store(0x04001000, 0x00010000)  # sub normal backdrop
     p.store(0x05000400, 0x001F, 2)
     p.store(0x04000440, 0)  # projection
-    p.store(0x04000454, 0)  # identity
+    if perspective:
+        # Positive varying W: w=4096+x/4, all corners remain in the
+        # clip volume. This forces the horizontal perspective raster path.
+        for value in (4096,0,0,1024, 0,4096,0,0, 0,0,4096,0, 0,0,0,4096):
+            p.store(0x04000458, value)
+    else:
+        p.store(0x04000454, 0)  # identity
     p.store(0x04000440, 1)  # position
     p.store(0x04000454, 0)
     p.store(0x04000580, 0xBFFF0000)  # full viewport
@@ -57,7 +63,7 @@ def build_rom(bits=4, aa=False, mode=0):
         p.store(0x0400048C, (x & 0xFFFF) | ((y & 0xFFFF) << 16))
         p.store(0x0400048C, 0)
     p.store(0x04000504, 0)
-    p.store(0x04000540, 0)  # swap, Z buffer
+    p.store(0x04000540, 2 if w_buffer else 0)  # swap, W/Z buffer
     # SWAP halts geometry until V-blank, repeatedly submitting the same
     # original scene rather than only rasterizing a single initial frame.
     p.emit(0xEA000000 | ((loop - len(p.words) - 2) & 0xFFFFFF))
@@ -84,5 +90,7 @@ if __name__ == "__main__":
     parser.add_argument("--bits", type=int, choices=(2, 4, 8), default=4)
     parser.add_argument("--aa", action="store_true")
     parser.add_argument("--mode", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--perspective", action="store_true")
+    parser.add_argument("--w-buffer", action="store_true")
     args = parser.parse_args()
-    args.output.write_bytes(build_rom(args.bits, args.aa, args.mode))
+    args.output.write_bytes(build_rom(args.bits, args.aa, args.mode, args.perspective, args.w_buffer))

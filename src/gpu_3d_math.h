@@ -108,6 +108,67 @@ private:
     bool increasing = true;
 };
 
+// Exact 8-bit perspective quotient for a qualified DS scanline. The
+// original numerator fits in uint32_t for positive 16-bit W and spans
+// <=256; both denominator and residual step are <= 65535*256.
+// Advancing the remainder avoids repeated EE integer division. Very
+// short or steep spans can jump several quotients with one division.
+class Gpu3DPerspectiveStepper
+{
+public:
+    static bool eligible(uint32_t w1, uint32_t w2, uint32_t span)
+    {
+        return w1 && w2 && w1 <= 0xFFFFu && w2 <= 0xFFFFu &&
+            span && span <= 256u;
+    }
+
+    void reset(uint32_t w1, uint32_t w2, uint32_t span, uint32_t offset)
+    {
+        delta = static_cast<int32_t>(w1) - static_cast<int32_t>(w2);
+        denominator = w1 * offset + w2 * (span - offset);
+        const uint32_t numerator = (w1 * offset) << 8;
+        factor = numerator / denominator;
+        residual = numerator - factor * denominator;
+        increment = (w1 << 8) - factor * delta;
+    }
+
+    uint32_t current() const { return factor; }
+
+    void advance()
+    {
+        denominator += delta;
+        residual += increment;
+        if (residual < denominator) return;
+        uint32_t count = 1;
+        residual -= denominator;
+        if (residual >= denominator)
+        {
+            residual -= denominator;
+            count++;
+            if (residual >= denominator)
+            {
+                const uint32_t extra = residual / denominator;
+                residual -= extra * denominator;
+                count += extra;
+            }
+        }
+        factor += count;
+        increment -= count * delta;
+    }
+
+private:
+    uint32_t denominator = 1, factor = 0, residual = 0, increment = 0;
+    int32_t delta = 0;
+};
+
+// Use the same directional rounding as interpolateFill, not a signed
+// difference (which rounds decreasing coordinates differently).
+inline uint32_t gpu3dPerspectiveValue(uint32_t a, uint32_t b, uint32_t factor)
+{
+    if (a <= b) return a + (((b - a) * factor) >> 8);
+    return b + (((a - b) * (0x100u - factor)) >> 8);
+}
+
 // For 6-bit channels, n <= 63*63. This identity is exact for every
 // possible weighted sum; no hardware division is needed.
 inline uint32_t gpu3dDivide63(uint32_t n)
