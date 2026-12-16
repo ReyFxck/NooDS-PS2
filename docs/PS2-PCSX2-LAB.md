@@ -933,10 +933,10 @@ python3 tools/pcsx2_suite.py \
   --candidate /builds/candidato --out ./native-suite-01
 ```
 
-O padrão executa oito homebrews originais (2bpp toon, 4bpp AA,
+O padrão executa nove homebrews originais (2bpp toon, 4bpp AA,
 8bpp AA decal, perspectiva Z, perspectiva W/AA, texto com janela, ARM9
-em HALT e ARM7 em HALT), 120 frames cada, em Level 2.
-Os três fixtures 2D/espera novos também exigem os hashes CT16
+em HALT, ARM7 em HALT e cópia condicional), 120 frames cada, em Level 2.
+Os quatro fixtures 2D/espera/cópia também exigem os hashes CT16
 calculados independentemente pelo gerador. Os fixtures são gerados em diretórios temporários
 privados utilizando os dumps pessoais já disponíveis, sem save inicial.
 A bateria exige VU1, CT16/ciclos e contagens de CPU equivalentes,
@@ -952,7 +952,7 @@ bateria oferecem `--max-core-regression-pct`, `--max-gpu3d-regression-pct`,
 Na bateria, a média das medianas por janela é calculada sobre todos os
 repeats de cada variante, com equivalência exigida também entre repeats.
 O limite GPU3D aplica-se apenas aos cinco fixtures 3D e aos casos pessoais
-(os três fixtures 2D/espera não executam GPU3D).
+(os quatro fixtures 2D/espera/cópia não executam GPU3D).
 O resultado JSON inclui o gate e o processo retorna erro em regressão,
 comparação incompleta, perfis diferentes, VU1 não qualificado ou métrica
 ausente/zero no baseline. O limiar é escolhido explicitamente pelo
@@ -1148,3 +1148,107 @@ composição em builds independentes; investigar layout/cache de
 instruções EE e o custo GPU3D, sem assumir a causa a partir do perfil.
 O preset permanece sem frameskip/speedhacks; áudio de saída nulo e
 hardware real ainda não qualificado.
+
+### Isolamento das mudanças de runtime e layout do ELF
+
+Referência: master `1e138d4a3737`, CI 49848795702 verde.
+Um novo L2 (banner `1e138d4a3737`) reproduziu exatamente a sessão
+pessoal de 1500 frames do ELF de referência `634142b24a4e`:
+25/25 CT16/ciclos e janelas CPU, VU1 aprovado, médias core 98,287,
+GPU2D A 14,682, GPU2D B 8,536 e GPU3D 3,818 ms/f nas 19 janelas
+após frame 360, sem mudança nos quatro tempos. [Repetição da baseline](benchmarks/2026-12-16-isolation-master-long.json).
+
+O novo `tools/compare_ps2_elf_layout.py` usa `readelf -Ws` para
+comparar funções definidas e não ambíguas de ELFs MIPS32 little-endian
+não removidos de símbolos. Registra SHA256 dos ELFs, endereços, tamanhos
+e resíduos de alinhamento configurável (64 bytes por padrão, não uma
+simulação de I-cache). O diagnóstico exclui símbolos ambíguos e
+não inclui caminhos de arquivos de entrada, ROM/BIOS ou logs.
+Os 51 símbolos de GPU2D/3D/core selecionados entre as duas builds
+da baseline não mudaram de posição ou tamanho.
+[Layout da baseline](benchmarks/2026-12-16-isolation-master-layout.json).
+
+Duas candidatas isoladas com CI e bundle verdes, mesmo preset e
+sessão de 1500 frames, 25/25 checkpoints e janelas de CPU equivalentes:
+
+| Candidata | Core ms/f | GPU2D A ms/f | GPU2D B ms/f | GPU3D ms/f | Gate 2% |
+| --- | --- | --- | --- | --- | --- |
+| Scheduler apenas (`9efc1b1c3192`, CI 49859538392) | 98,252 (-0,036%) | 14,682 (+0,004%) | 8,538 (+0,031%) | 3,819 (+0,014%) | aprovado |
+| Janela apenas (`27dd8f81a4d5`, CI 49859528900) | 98,405 (+0,119%) | 14,688 (+0,047%) | 8,535 (-0,006%) | 3,958 (+3,666%) | reprovado |
+
+[Scheduler longo](benchmarks/2026-12-16-isolation-idle-only-long.json) ·
+[Janela longa](benchmarks/2026-12-16-isolation-window-only-long.json).
+
+O scheduler isolado deslocou 26 de 28 símbolos GPU3D comparáveis em
+160 bytes, sem alterar tamanhos. O runtime de janelas sozinho alterou
+a posição de todos os 28 símbolos e aumentou o tamanho de
+`Gpu3DRenderer::drawPolygon` em 200 bytes, embora o código-fonte 3D
+não tenha sido modificado. Isto é evidência de alteração do resultado
+do LTO, não prova de um mecanismo específico de cache.
+[Layout scheduler](benchmarks/2026-12-16-isolation-idle-only-layout.json) ·
+[Layout janela](benchmarks/2026-12-16-isolation-window-only-layout.json).
+O exportador passou a incluir o maior delta absoluto e percentual
+de janela por métrica, sem mudar a decisão do gate de média. A janela
+com tempo zero na baseline não possui percentual definido.
+
+A terceira candidata `32cee27ed892`, CI 49861156105, mantém o
+scheduler e otimiza apenas grupos de quatro pixels com a máscara
+de efeitos completamente desligada; janelas com quaisquer efeitos
+habilitados preservam o caminho escalar anterior. O layout mostra
+`drawPolygon` com o mesmo tamanho que a baseline, deslocado
+296 bytes. [Layout conservador](benchmarks/2026-12-16-isolation-masked-layout.json).
+
+A candidata conservadora foi aprovada no teste pessoal de 1500 frames:
+25/25 checkpoints CT16/ciclos, 25/25 janelas CPU iguais, VU1 aprovado.
+Após 360, core 98,287 → 98,285 ms/f (-0,003%), GPU2D A 14,682 →
+14,672 (-0,065%), GPU2D B 8,536 → 8,533 (-0,031%) e GPU3D 3,818 →
+3,818 (-0,014%). Os quatro gates de 2% passaram.
+[Relatório longo conservador](benchmarks/2026-12-16-isolation-masked-long.json).
+
+No Battle Menu, a mesma candidata conservadora (banner ELF `2b989606a7b4`)
+atingiu 1020 frames, VU1 aprovado, 17/17 CT16/ciclos e 17/17 janelas CPU
+iguais. A referência de menu é o ELF `634142b24a4e` da mesma
+base de runtime (repetição de 1500 frames e posições dos símbolos
+reproduzidas na master atual). Após 360, core 138,416 → 138,427
+(+0,008%), GPU2D A 22,379 → 22,370 (-0,041%), GPU2D B 22,945 →
+22,945 (+0,004%), GPU3D 12,409 → 12,405 (-0,037%). Todos os gates
+passaram; não alegar aumento de FPS nesse jogo.
+[Menu conservador](benchmarks/2026-12-16-isolation-masked-menu.json).
+
+Homebrews finais de 120 frames (L2, VU1 e hashes independentes),
+comparados com as baselines sanitizadas de `634142b24a4e` da bateria
+anterior; esses resultados retêm os hashes dos ELFs reais, não são
+novos boots de referência. Todos os checkpoints CT16/ciclos e contagens
+ARM coincidem, gates de core e GPU2D A/B de 2% aprovados:
+
+| Fixture | Core anterior → conservador (ms/f) | Redução |
+| --- | ---: | ---: |
+| Janela | 84,30 → 81,70 | 3,08% |
+| ARM9 HALT | 228,58 → 93,87 | 58,93% |
+| ARM7 HALT | 334,15 → 93,86 | 71,91% |
+
+[Janela](benchmarks/2026-12-16-isolation-masked-window.json) ·
+[HALT ARM9](benchmarks/2026-12-16-isolation-masked-halt9.json) ·
+[HALT ARM7](benchmarks/2026-12-16-isolation-masked-halt7.json).
+Release/L1 alcançaram frame 60 no fixture de janela com CT16
+AB8485C5/A53967C5, ciclos 33.611.400 e VU1 aprovado.
+A candidata conservadora passou na suíte portátil e nos quatro
+builds/bundle da CI 49861156105. A execução pessoal longa também
+preservou o FPS da última janela (8,95 → 8,95); a meta de velocidade
+nativa permanece aberta, assim como a validação no console físico.
+
+O novo fixture original `conditional-copy` verifica transferências
+condicionais LDMIA/STMIA com writeback, condição falsa e 64 palavras
+em RAM. Teste nativo L2 de 120 frames com baselines e candidata
+executadas nesta sessão: 2/2 checkpoints CT16/ciclos e janelas CPU
+iguais, VU1 aprovado, core 361,925 → 361,685 ms/f (-0,066%),
+GPU2D A -0,245%, GPU2D B -0,316%; gate aprovado. O fixture expõe
+36.031 e 37.921 fallbacks de orçamento ARM9 nas duas janelas da
+referência. O controle negativo `conditional-copy-fail` altera um
+registrador de origem e confirmou a assinatura de falha esperada
+9AFEDDC5/E4EF2DC5 ao frame 60; VU1 aprovado.
+[Relatório de cópia](benchmarks/2026-12-16-isolation-masked-conditional-copy.json) ·
+[Controle negativo](benchmarks/2026-12-16-isolation-conditional-copy-fail.json).
+A suíte portátil atual teve 39 testes aprovados. O scheduler
+assimétrico e os grupos de janela conservadores foram aceitos para
+master; a variante completa de janela permanece rejeitada.

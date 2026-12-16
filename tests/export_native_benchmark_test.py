@@ -60,5 +60,23 @@ class ExportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate_report(report,{"coreMs":float("nan")})
 
+    def test_gate_reports_absolute_and_relative_window_hotspots(self):
+        base = {"status":"target-reached","profile_level":2,"vu1_self_test":"passed",
+                "fps":[],"frames": [{"frame":i,"top":"A","bottom":"B","cycles":i}
+                                     for i in (60,120,180)],
+                "windows":[{"end_frame":i,"arm9Instr":100,"arm7Instr":20,"gpu3dMs":x}
+                           for i,x in zip((60,120,180),(0,100,1))]}
+        cand = dict(base,windows=[dict(w,gpu3dMs=x) for w,x in zip(base["windows"],(.4,102,1.25))])
+        metric = gate_report(export(base,cand,"fixture",0),{"gpu3dMs":5})["metrics"]["gpu3dMs"]
+        self.assertEqual(metric["largest_window_delta"]["end_frame"],120)
+        self.assertEqual(metric["largest_window_delta"]["delta"],2)
+        self.assertEqual(metric["largest_window_change_pct"]["end_frame"],180)
+        self.assertEqual(metric["largest_window_change_pct"]["change_pct"],25)
+        self.assertEqual(metric["zero_baseline_windows"],1)
+        cand["windows"][0]["gpu3dMs"] = 3
+        metric = gate_report(export(base,cand,"fixture",0),{"gpu3dMs":10})["metrics"]["gpu3dMs"]
+        self.assertEqual(metric["largest_window_delta"]["end_frame"],60)
+        self.assertIsNone(metric["largest_window_delta"]["change_pct"])
+
 if __name__ == "__main__":
     unittest.main()

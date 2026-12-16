@@ -1,0 +1,774 @@
+{
+  "baseline_elf_sha256": "15c461aa039175062737df8d06815000b2f22fa3603ae5dbebb1ed65d43cbffe",
+  "candidate_elf_sha256": "284ddc9a8cc1380c09fdbf8d14c384086632d761746cc881d2719d6ee520e324",
+  "match": "Gpu3D|Gpu2D|Core.*(?:runNdsFrame|tryIdlePairUntil)|Interpreter.*(?:runOpcode|execute)",
+  "alignment_bytes": 64,
+  "ambiguous_excluded": [],
+  "symbols": [
+    {
+      "name": "_ZN12_GLOBAL__N_1L15logGpu2DProfileEPKcRK15Gpu2DRunProfile",
+      "baseline": {
+        "address": 1056568,
+        "size": 2336,
+        "alignment_offset": 56
+      },
+      "candidate": {
+        "address": 1056568,
+        "size": 2336,
+        "alignment_offset": 56
+      },
+      "address_delta": 0,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN13Gpu3DRenderer11drawPolygonEiiRNS_12PaletteCacheE",
+      "baseline": {
+        "address": 1721480,
+        "size": 44864,
+        "alignment_offset": 8
+      },
+      "candidate": {
+        "address": 1721640,
+        "size": 44864,
+        "alignment_offset": 40
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN13Gpu3DRenderer12drawThreadedEi",
+      "baseline": {
+        "address": 1778912,
+        "size": 580,
+        "alignment_offset": 32
+      },
+      "candidate": {
+        "address": 1779072,
+        "size": 580,
+        "alignment_offset": 0
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN13Gpu3DRenderer12rgba5ToRgba6Em",
+      "baseline": {
+        "address": 1713840,
+        "size": 104,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1714000,
+        "size": 104,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN13Gpu3DRenderer13drawScanline1Ei",
+      "baseline": {
+        "address": 1771200,
+        "size": 3848,
+        "alignment_offset": 0
+      },
+      "candidate": {
+        "address": 1771360,
+        "size": 3848,
+        "alignment_offset": 32
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN13Gpu3DRenderer14finishScanlineEi",
+      "baseline": {
+        "address": 1775416,
+        "size": 3492,
+        "alignment_offset": 56
+      },
+      "candidate": {
+        "address": 1775576,
+        "size": 3492,
+        "alignment_offset": 24
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN13Gpu3DRenderer16interpolateColorEmmmmm.constprop.0",
+      "baseline": {
+        "address": 1713944,
+        "size": 372,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1714104,
+        "size": 372,
+        "alignment_offset": 56
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN13Gpu3DRenderer7getLineEi",
+      "baseline": {
+        "address": 1775048,
+        "size": 368,
+        "alignment_offset": 8
+      },
+      "candidate": {
+        "address": 1775208,
+        "size": 368,
+        "alignment_offset": 40
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN13Gpu3DRendererD1Ev",
+      "baseline": {
+        "address": 1771008,
+        "size": 188,
+        "alignment_offset": 0
+      },
+      "candidate": {
+        "address": 1771168,
+        "size": 188,
+        "alignment_offset": 32
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN13Gpu3DRendererD2Ev",
+      "baseline": {
+        "address": 1771008,
+        "size": 188,
+        "alignment_offset": 0
+      },
+      "candidate": {
+        "address": 1771168,
+        "size": 188,
+        "alignment_offset": 32
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN18Gpu3DLinearStepper9advanceByEm",
+      "baseline": {
+        "address": 1713056,
+        "size": 780,
+        "alignment_offset": 32
+      },
+      "candidate": {
+        "address": 1713216,
+        "size": 780,
+        "alignment_offset": 0
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN20Gpu2DOpaqueTextCacheILj4EmE5writeEPmPKhmbb",
+      "baseline": {
+        "address": 1637168,
+        "size": 1088,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1637328,
+        "size": 1088,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN20Gpu2DOpaqueTextCacheILj8EyE5writeEPmPKhybb",
+      "baseline": {
+        "address": 1636032,
+        "size": 1136,
+        "alignment_offset": 0
+      },
+      "candidate": {
+        "address": 1636192,
+        "size": 1136,
+        "alignment_offset": 32
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN4Core11runNdsFrameEv",
+      "baseline": {
+        "address": 1476608,
+        "size": 10608,
+        "alignment_offset": 0
+      },
+      "candidate": {
+        "address": 1476608,
+        "size": 10768,
+        "alignment_offset": 0
+      },
+      "address_delta": 0,
+      "size_delta": 160
+    },
+    {
+      "name": "_ZN5Gpu2D10drawAffineEii",
+      "baseline": {
+        "address": 1567080,
+        "size": 9520,
+        "alignment_offset": 40
+      },
+      "candidate": {
+        "address": 1567240,
+        "size": 9520,
+        "alignment_offset": 8
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D11drawObjectsEib",
+      "baseline": {
+        "address": 1596552,
+        "size": 32208,
+        "alignment_offset": 8
+      },
+      "candidate": {
+        "address": 1596712,
+        "size": 32208,
+        "alignment_offset": 40
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D12drawExtendedEii",
+      "baseline": {
+        "address": 1576600,
+        "size": 13916,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1576760,
+        "size": 13916,
+        "alignment_offset": 56
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D12drawObjPixelEiima",
+      "baseline": {
+        "address": 1564824,
+        "size": 432,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1564984,
+        "size": 432,
+        "alignment_offset": 56
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D12drawScanlineEib",
+      "baseline": {
+        "address": 1496040,
+        "size": 35796,
+        "alignment_offset": 40
+      },
+      "candidate": {
+        "address": 1496200,
+        "size": 35796,
+        "alignment_offset": 8
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D15drawGbaScanlineEi",
+      "baseline": {
+        "address": 1487280,
+        "size": 8632,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1487440,
+        "size": 8632,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D15drawTextOrderedILb0ELb0ELb0EEEviii",
+      "baseline": {
+        "address": 1701440,
+        "size": 11180,
+        "alignment_offset": 0
+      },
+      "candidate": {
+        "address": 1701600,
+        "size": 11180,
+        "alignment_offset": 32
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D15drawTextOrderedILb1ELb0ELb0EEEviii",
+      "baseline": {
+        "address": 1689072,
+        "size": 12364,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1689232,
+        "size": 12364,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D15drawTextOrderedILb1ELb0ELb1EEEviii",
+      "baseline": {
+        "address": 1671760,
+        "size": 17308,
+        "alignment_offset": 16
+      },
+      "candidate": {
+        "address": 1671920,
+        "size": 17308,
+        "alignment_offset": 48
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D15drawTextOrderedILb1ELb1ELb0EEEviii",
+      "baseline": {
+        "address": 1656984,
+        "size": 14776,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1657144,
+        "size": 14776,
+        "alignment_offset": 56
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D15endProfilePhaseE17Gpu2DProfilePhasemb.part.0",
+      "baseline": {
+        "address": 2590456,
+        "size": 100,
+        "alignment_offset": 56
+      },
+      "candidate": {
+        "address": 2590616,
+        "size": 100,
+        "alignment_offset": 24
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D18endExtendedProfileE17Gpu2DExtendedModemmbRK21Gpu2DExtendedCounters.part.0",
+      "baseline": {
+        "address": 1712624,
+        "size": 372,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1712784,
+        "size": 372,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D8drawTextEiii",
+      "baseline": {
+        "address": 1566952,
+        "size": 128,
+        "alignment_offset": 40
+      },
+      "candidate": {
+        "address": 1567112,
+        "size": 128,
+        "alignment_offset": 8
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2D9drawLargeEii.constprop.0",
+      "baseline": {
+        "address": 1590520,
+        "size": 6032,
+        "alignment_offset": 56
+      },
+      "candidate": {
+        "address": 1590680,
+        "size": 6032,
+        "alignment_offset": 24
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2DC1EP4Coreb",
+      "baseline": {
+        "address": 1555608,
+        "size": 1344,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1555768,
+        "size": 1344,
+        "alignment_offset": 56
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu2DC2EP4Coreb",
+      "baseline": {
+        "address": 1555608,
+        "size": 1344,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1555768,
+        "size": 1344,
+        "alignment_offset": 56
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3D10addPolygonEv",
+      "baseline": {
+        "address": 1631448,
+        "size": 4584,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1631608,
+        "size": 4584,
+        "alignment_offset": 56
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3D10boxTestCmdERSt6vectorImSaImEE.isra.0",
+      "baseline": {
+        "address": 1642368,
+        "size": 1708,
+        "alignment_offset": 0
+      },
+      "candidate": {
+        "address": 1642528,
+        "size": 1708,
+        "alignment_offset": 32
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3D10runCommandEv",
+      "baseline": {
+        "address": 1644080,
+        "size": 12904,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1644240,
+        "size": 12904,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3D11clipPolygonEP6VertexS1_Pi",
+      "baseline": {
+        "address": 1630480,
+        "size": 968,
+        "alignment_offset": 16
+      },
+      "candidate": {
+        "address": 1630640,
+        "size": 968,
+        "alignment_offset": 48
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3D11writeGxFifoEmm",
+      "baseline": {
+        "address": 1767088,
+        "size": 896,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1767248,
+        "size": 896,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3D12intersectionEP6VertexS1_ll",
+      "baseline": {
+        "address": 1629432,
+        "size": 1048,
+        "alignment_offset": 56
+      },
+      "candidate": {
+        "address": 1629592,
+        "size": 1048,
+        "alignment_offset": 24
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3D17readClipMtxResultEi",
+      "baseline": {
+        "address": 1767984,
+        "size": 3024,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1768144,
+        "size": 3024,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3D8addEntryE5Entry",
+      "baseline": {
+        "address": 1766392,
+        "size": 696,
+        "alignment_offset": 56
+      },
+      "candidate": {
+        "address": 1766552,
+        "size": 696,
+        "alignment_offset": 24
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3D9addVertexEv",
+      "baseline": {
+        "address": 1640984,
+        "size": 1380,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1641144,
+        "size": 1380,
+        "alignment_offset": 56
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3DD1Ev",
+      "baseline": {
+        "address": 1091432,
+        "size": 80,
+        "alignment_offset": 40
+      },
+      "candidate": {
+        "address": 1091432,
+        "size": 80,
+        "alignment_offset": 40
+      },
+      "address_delta": 0,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZN5Gpu3DD2Ev.lto_priv.0",
+      "baseline": {
+        "address": 1091432,
+        "size": 80,
+        "alignment_offset": 40
+      },
+      "candidate": {
+        "address": 1091432,
+        "size": 80,
+        "alignment_offset": 40
+      },
+      "address_delta": 0,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZNSt17_Function_handlerIFvvESt5_BindIFM5Gpu3DFvvEPS2_EEE10_M_managerERSt9_Any_dataRKS9_St18_Manager_operation",
+      "baseline": {
+        "address": 1714416,
+        "size": 188,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1714576,
+        "size": 188,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZNSt17_Function_handlerIFvvESt5_BindIFM5Gpu3DFvvEPS2_EEE9_M_invokeERKSt9_Any_data",
+      "baseline": {
+        "address": 1713000,
+        "size": 52,
+        "alignment_offset": 40
+      },
+      "candidate": {
+        "address": 1713160,
+        "size": 52,
+        "alignment_offset": 8
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZNSt6thread11_State_implINS_8_InvokerISt5tupleIJM13Gpu3DRendererFviEPS3_iEEEEE6_M_runEv",
+      "baseline": {
+        "address": 1714360,
+        "size": 52,
+        "alignment_offset": 56
+      },
+      "candidate": {
+        "address": 1714520,
+        "size": 52,
+        "alignment_offset": 24
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZNSt6thread11_State_implINS_8_InvokerISt5tupleIJM13Gpu3DRendererFviEPS3_iEEEEED0Ev",
+      "baseline": {
+        "address": 1766344,
+        "size": 44,
+        "alignment_offset": 8
+      },
+      "candidate": {
+        "address": 1766504,
+        "size": 44,
+        "alignment_offset": 40
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZNSt6thread11_State_implINS_8_InvokerISt5tupleIJM13Gpu3DRendererFviEPS3_iEEEEED1Ev.lto_priv.0",
+      "baseline": {
+        "address": 1779496,
+        "size": 16,
+        "alignment_offset": 40
+      },
+      "candidate": {
+        "address": 1779656,
+        "size": 16,
+        "alignment_offset": 8
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZNSt6thread11_State_implINS_8_InvokerISt5tupleIJM13Gpu3DRendererFviEPS3_iEEEEED2Ev.lto_priv.0",
+      "baseline": {
+        "address": 1779496,
+        "size": 16,
+        "alignment_offset": 40
+      },
+      "candidate": {
+        "address": 1779656,
+        "size": 16,
+        "alignment_offset": 8
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZZN13Gpu3DRenderer11drawPolygonEiiRNS_12PaletteCacheEENKUliiE_clEii",
+      "baseline": {
+        "address": 1715312,
+        "size": 6164,
+        "alignment_offset": 48
+      },
+      "candidate": {
+        "address": 1715472,
+        "size": 6164,
+        "alignment_offset": 16
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZZN5Gpu2D11drawObjectsEibENKUlimaE_clEima",
+      "baseline": {
+        "address": 1566360,
+        "size": 592,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1566520,
+        "size": 592,
+        "alignment_offset": 56
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZZN5Gpu2D12drawExtendedEiiENKUlimE_clEim.isra.0",
+      "baseline": {
+        "address": 1565256,
+        "size": 1104,
+        "alignment_offset": 8
+      },
+      "candidate": {
+        "address": 1565416,
+        "size": 1104,
+        "alignment_offset": 40
+      },
+      "address_delta": 160,
+      "size_delta": 0
+    },
+    {
+      "name": "_ZZN5Gpu2D12drawScanlineEibENKUlmmE_clEmm",
+      "baseline": {
+        "address": 1470680,
+        "size": 1056,
+        "alignment_offset": 24
+      },
+      "candidate": {
+        "address": 1470680,
+        "size": 1056,
+        "alignment_offset": 24
+      },
+      "address_delta": 0,
+      "size_delta": 0
+    }
+  ]
+}

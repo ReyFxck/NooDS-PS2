@@ -68,6 +68,70 @@ class ArmProgram:
         self.emit(0xE3110102)  # TST r1,#0x80000000
         self.emit(0x1A000000 | ((loop - len(self.words) - 2) & 0xFFFFFF))
 
+    def conditional_copy_workload(self, inject_fault=False):
+        # Original bounded workload. Each copy executes conditional,
+        # single-register LDMIA/STMIA with writeback, followed by a
+        # deliberately false condition at the end. Validate every word
+        # and the final writeback addresses before repeating.
+        # Engine A stays dark until the first full verification succeeds.
+        self.store(0x0400006C, 0x8010, 2)
+        self.emit(0xE3A0A000)   # MOV r10,#0 (no successful copy yet)
+        self.constant(6, 0x02200000)
+        self.constant(7, 0x02201000)
+        self.constant(8, 0x02200100)
+        self.constant(9, 0x02201100)
+        self.emit(0xE1A00006)   # MOV r0,r6
+        self.emit(0xE3A02040)   # MOV r2,#64
+        self.constant(3, 0xA5A50000)
+        initialize = len(self.words)
+        self.emit(0xE4803004)   # STR r3,[r0],#4
+        self.emit(0xE2833001)   # ADD r3,r3,#1
+        self.emit(0xE2522001)   # SUBS r2,r2,#1
+        self.emit(0x1A000000 | ((initialize - len(self.words) - 2) & 0xFFFFFF))
+        repeat = len(self.words)
+        self.emit(0xE1A00006)   # MOV r0,r6
+        self.emit(0xE1A01007)   # MOV r1,r7
+        self.emit(0xE3A02040)   # MOV r2,#64
+        copy = len(self.words)
+        self.emit(0xE3520000)   # CMP r2,#0
+        self.emit(0x18B00010)   # LDMNEIA r0!,{r4}
+        # Fault fixture writes r5 instead of the loaded r4, so its
+        # own verification must detect the deliberate incorrect data.
+        self.emit(0x18A10020 if inject_fault else 0x18A10010)
+        self.emit(0xE2522001)   # SUBS r2,r2,#1
+        self.emit(0x1A000000 | ((copy - len(self.words) - 2) & 0xFFFFFF))
+        self.emit(0x18B00010)   # false condition: no read/writeback
+        self.emit(0x18A10010)   # false condition: no write/writeback
+        fail_branches = []
+        self.emit(0xE1500008)   # CMP r0,r8
+        fail_branches.append(len(self.words)); self.emit(0)
+        self.emit(0xE1510009)   # CMP r1,r9
+        fail_branches.append(len(self.words)); self.emit(0)
+        self.emit(0xE1A00006)
+        self.emit(0xE1A01007)
+        self.emit(0xE3A02040)
+        self.constant(3, 0xA5A50000)
+        verify = len(self.words)
+        self.emit(0xE4904004)   # LDR r4,[r0],#4
+        self.emit(0xE4915004)   # LDR r5,[r1],#4
+        self.emit(0xE1540003)   # CMP r4,r3 (source remains intact)
+        fail_branches.append(len(self.words)); self.emit(0)
+        self.emit(0xE1550003)   # CMP r5,r3 (destination is correct)
+        fail_branches.append(len(self.words)); self.emit(0)
+        self.emit(0xE2833001)
+        self.emit(0xE2522001)
+        self.emit(0x1A000000 | ((verify - len(self.words) - 2) & 0xFFFFFF))
+        self.emit(0xE35A0000)   # CMP r10,#0
+        self.emit(0x1A000000 | ((repeat - len(self.words) - 2) & 0xFFFFFF))
+        self.emit(0xE3A0A001)   # MOV r10,#1
+        self.store(0x0400006C, 0, 2)
+        self.emit(0xEA000000 | ((repeat - len(self.words) - 2) & 0xFFFFFF))
+        failure = len(self.words)
+        for index in fail_branches:
+            self.words[index] = 0x1A000000 | ((failure - index - 2) & 0xFFFFFF)
+        # Permanent bright white A is a distinct CT16 failure signal.
+        self.store(0x0400006C, 0x4010, 2)
+
     def finish(self):
         self.emit(0xEAFFFFFE)  # B . ; do not execute literal pool
         for index, reg, value in self.literals:
@@ -79,7 +143,7 @@ class ArmProgram:
         return struct.pack("<" + "I" * len(self.words), *self.words)
 
 
-SCENARIOS = ("text", "fade-a", "capture-a", "obj", "window", "halt9", "halt7")
+SCENARIOS = ("text", "fade-a", "capture-a", "obj", "window", "halt9", "halt7", "conditional-copy", "conditional-copy-fail")
 
 
 def build_rom(scenario="text"):
@@ -148,10 +212,12 @@ def build_rom(scenario="text"):
             arm9.wait_capture()
             arm9.store(0x0400006C, 0, 2)
             arm9.store(0x04000000, 0x000E0000)
+    if scenario in ("conditional-copy", "conditional-copy-fail"):
+        arm9.conditional_copy_workload(scenario == "conditional-copy-fail")
     if scenario == "halt9":
         arm9.emit(0xEE070F90)  # MCR p15,0,r0,c7,c0,4; ARM9 wait-for-IRQ
     binary9 = arm9.finish()
-    if scenario == "halt7":
+    if scenario in ("halt7", "conditional-copy", "conditional-copy-fail"):
         arm7 = ArmProgram()
         arm7.store(0x04000301, 0x80, 1)  # ARM7 HALTCNT; halt, not GBA or sleep
         binary7 = arm7.finish()
@@ -211,6 +277,8 @@ def expected_ct16_hashes(scenario="text"):
                     color = 0x7C1F if engine else 0x03E0
                 if engine == 0 and scenario == "fade-a":
                     color = 0
+                if engine == 0 and scenario == "conditional-copy-fail":
+                    color = 0x7FFF
                 value = ((value ^ (0x8000 | color)) * 16777619) & 0xFFFFFFFF
         hashes.append(f"{value:08X}")
     return hashes

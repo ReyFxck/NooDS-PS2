@@ -286,18 +286,20 @@ void Core::runGbaFrame()
     }
 }
 
-// When *both* CPUs execute the unconditional ARM B . in ordinary RAM,
-// their entire architectural state is invariant. Neither can change the
-// other's code or schedule an event. Validate both prefetched words and
-// all three instruction fetch addresses before counting their original
-// atomic execution slots up to (not including) the next scheduled event.
+// If each running CPU executes unconditional ARM B . in ordinary RAM,
+// neither can change code, wake a halted CPU or schedule an event.
+// A halted CPU remains halted until a scheduled event, and its next due
+// cycle and pipeline must remain untouched. Validate live instruction
+// fetches before counting the original atomic slots before that event.
 bool Core::tryIdlePairUntil(uint32_t deadline)
 {
-    if (!idlePairBatching || syncQuantum || deadline <= globalCycles ||
-        !interpreter[0].shouldRun() || !interpreter[1].shouldRun())
+    if (!idlePairBatching || syncQuantum || deadline <= globalCycles)
         return false;
+    const bool running[2]={interpreter[0].shouldRun(),interpreter[1].shouldRun()};
+    if (!running[0] && !running[1]) return false;
     for (unsigned cpu=0; cpu<2; ++cpu)
     {
+        if (!running[cpu]) continue;
         auto &interp = interpreter[cpu];
         if (CpuBackendAccess::isThumb(interp) ||
             CpuBackendAccess::pipelineOpcode(interp,0) != 0xEAFFFFFEu)
@@ -317,9 +319,9 @@ bool Core::tryIdlePairUntil(uint32_t deadline)
             ops[1] != CpuBackendAccess::pipelineOpcode(interp,1))
             return false;
     }
-    uint32_t next9, next7, count9, count7;
-    if (!coreIdleBranchSlots(globalCycles, deadline, arm9Cycles, 3, next9, count9) ||
-        !coreIdleBranchSlots(globalCycles, deadline, arm7Cycles, 6, next7, count7))
+    uint32_t next9=arm9Cycles, next7=arm7Cycles, count9=0, count7=0;
+    if ((running[0] && !coreIdleBranchSlots(globalCycles, deadline, arm9Cycles, 3, next9, count9)) ||
+        (running[1] && !coreIdleBranchSlots(globalCycles, deadline, arm7Cycles, 6, next7, count7)))
         return false;
     arm9Cycles = next9;
     arm7Cycles = next7;
@@ -365,10 +367,14 @@ void Core::runNdsFrame()
 
         // Check once per scheduled deadline, not once per instruction.
         // Common game code does not enter this path.
-        if (idlePairBatching &&
-            CpuBackendAccess::pipelineOpcode(interpreter[0],0) == 0xEAFFFFFEu &&
-            CpuBackendAccess::pipelineOpcode(interpreter[1],0) == 0xEAFFFFFEu)
-            tryIdlePairUntil(tasks.front().cycles);
+        if (idlePairBatching)
+        {
+            const bool branch9=CpuBackendAccess::pipelineOpcode(interpreter[0],0)==0xEAFFFFFEu;
+            const bool branch7=CpuBackendAccess::pipelineOpcode(interpreter[1],0)==0xEAFFFFFEu;
+            if ((branch9 && (branch7 || !interpreter[1].shouldRun())) ||
+                (branch7 && !interpreter[0].shouldRun()))
+                tryIdlePairUntil(tasks.front().cycles);
+        }
 
         // Run the CPUs until the next scheduled task
         while (tasks.front().cycles > globalCycles)

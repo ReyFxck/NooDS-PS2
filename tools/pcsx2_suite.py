@@ -24,6 +24,7 @@ FIXTURES = {
     "text-window": dict(scenario="window"),
     "idle-arm9-halted": dict(scenario="halt9"),
     "idle-arm7-halted": dict(scenario="halt7"),
+    "conditional-copy": dict(scenario="conditional-copy"),
 }
 PERSONAL = ("personal-no-input", "personal-battle-menu")
 CASES = tuple(FIXTURES) + PERSONAL

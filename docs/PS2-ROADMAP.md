@@ -744,3 +744,35 @@ Os hashes, ciclos e contagens de CPU foram idênticos, e o core variou
 `lab/window-idle-text`; somente ferramentas, fixtures e relatórios
 entram na master. Não alterar o status dos objetivos de runtime até
 isolar a causa e repetir as comparações.
+
+### Isolamento e recuperação da otimização de espera ARM (13, 23, 25–26, 31, 34, 49–50, 55, 92, 94–95, 98–100)
+
+- CI anterior da master e referência de 1500 frames reproduzidas; posições
+  e tamanhos dos 51 símbolos selecionados iguais à build anterior.
+- A candidata de scheduler isolada passou no teste longo (+0,014%
+  GPU3D, -0,036% core). A candidata de janelas isolada reproduziu
+  a regressão (+3,666% GPU3D). O diagnóstico de layout revelou alteração
+  do código produzido por LTO, inclusive tamanho de drawPolygon.
+- A versão conservadora mantém o scheduler e acelera somente grupos de
+  quatro pixels com os efeitos de janela desligados; outros grupos
+  preservam o caminho anterior. Passou no teste longo (+0,0% core,
+  -0,014% GPU3D, 25/25 CT16/ciclos/CPU). A qualificação final
+  também inclui o Battle Menu e homebrews independentes.
+- Relatórios incluem o maior delta absoluto e percentual por janela.
+  Novo comparador de layout dos ELFs documenta deslocamentos, tamanhos
+  e alinhamento sem inferir causalidade de I-cache.
+- Próximo alvo CPU identificado por perfil: transferências condicionais
+  LDMIA/STMIA de um registrador em slots curtos. Um homebrew original
+  verifica cópia de 64 palavras, condição falsa e writeback em RAM;
+  falha deliberada possui uma assinatura gráfica diferente.
+
+- Qualificação conservadora final: Battle Menu 17/17 CT16/ciclos/CPU,
+  GPU3D -0,037%, core +0,008%; homebrews de janela, HALT ARM9 e
+  HALT ARM7 reduziram core 3,08%, 58,93% e 71,91%, respectivamente.
+  Cópia condicional original: 2/2 CT16/ciclos/CPU, core -0,066%;
+  controle negativo reconheceu a assinatura de erro esperada.
+- Publicação aceita: scheduler assimétrico e grupos de janela
+  conservadores. A variante ampla de janela continua rejeitada.
+  Os resultados são do PCSX2, não medições de hardware físico.
+  Os 60 FPS, precisão de áudio e compatibilidade ampla continuam
+  pendentes; não alterar a contagem de objetivos concluídos.

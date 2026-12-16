@@ -32,6 +32,25 @@ class FixtureTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_rom("invalid")
 
+    def test_conditional_copy_fixture(self):
+        rom = build_rom("conditional-copy")
+        self.assertEqual(expected_ct16_hashes("conditional-copy"), expected_ct16_hashes())
+        self.assertEqual(rom.count(struct.pack("<I", 0x18B00010)), 2)
+        self.assertEqual(rom.count(struct.pack("<I", 0x18A10010)), 2)
+        self.assertIn(struct.pack("<I", 0xE1500008), rom)
+        self.assertIn(struct.pack("<I", 0xE1510009), rom)
+        self.assertIn(struct.pack("<I", 0xA5A50000), rom)
+        self.assertIn(struct.pack("<I", 0xE3A0A001), rom)
+        self.assertIn(struct.pack("<I", 0x8010), rom)
+        self.assertIn(struct.pack("<I", 0x4010), rom)
+        self.assertGreater(struct.unpack_from("<I", rom, 0x3C)[0], 4)
+        self.assertNotEqual(rom, build_rom("halt7"))
+        bad = build_rom("conditional-copy-fail")
+        self.assertEqual(bad, rom.replace(struct.pack("<I",0x18A10010),
+                                          struct.pack("<I",0x18A10020),1))
+        self.assertEqual(expected_ct16_hashes("conditional-copy-fail"),
+                         ["9AFEDDC5","E4EF2DC5"])
+
     def test_original_3d_fixture(self):
         rom = build_3d_rom()
         self.assertEqual(rom, build_3d_rom())

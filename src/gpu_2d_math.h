@@ -556,6 +556,13 @@ inline int gpu2dUniformAlphaAction4(const int8_t *top, const int8_t *lower,
     return actions[(t << 3) | l];
 }
 
+// In mode 0/1 without 3D, four pixels with effects disabled can
+// bypass per-pixel alpha selection. Other groups retain the old path.
+inline bool gpu2dWindowMasksAllEffects4(const uint8_t *window)
+{
+    return (gpu2dLoad32(window, 0) & 0x20202020u) == 0;
+}
+
 // Test for transparent texels without unpacking the entire row.
 // The subtraction idiom detects whether ANY byte is zero (not its position).
 inline bool gpu2dTextRowOpaque8(uint64_t indices)

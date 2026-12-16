@@ -97,9 +97,23 @@ def gate_report(report, limits):
         change = (new - old) * 100 / old
         ok = change <= max_regression
         passed &= ok
+        # A mean can hide a slow individual scene. Report the largest
+        # absolute and relative increases independently; they may occur
+        # at different checkpoints. Zero-duration baselines have no
+        # meaningful percentage, but still contribute to absolute deltas.
+        def detail(index):
+            x, y = base[index], cand[index]
+            return {"end_frame": windows[index]["end_frame"], "baseline": x,
+                    "candidate": y, "delta": y - x,
+                    "change_pct": (y - x) * 100 / x if x else None}
+        absolute = max(range(len(base)), key=lambda i: cand[i] - base[i])
+        relative = max((i for i, x in enumerate(base) if x > 0),
+                       key=lambda i: (cand[i] - base[i]) / base[i])
         results[metric] = {"baseline_mean": old, "candidate_mean": new,
                            "change_pct": change, "max_regression_pct": max_regression,
-                           "passed": ok}
+                           "passed": ok, "largest_window_delta": detail(absolute),
+                           "largest_window_change_pct": detail(relative),
+                           "zero_baseline_windows": sum(x == 0 for x in base)}
     return {"status": "passed" if passed else "regression", "metrics": results}
 
 
