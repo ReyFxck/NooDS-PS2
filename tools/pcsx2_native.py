@@ -209,6 +209,9 @@ def run(args, source, variant, out):
                 mismatch = unexpected_ct16(result["frames"], args.expect_ct16, args.expect_from, args.frames)
                 if mismatch is not None:
                     result.update(status="unexpected-ct16", unexpected_checkpoint=mismatch)
+            if result["status"] == "target-reached":
+                result["frames"] = [f for f in result["frames"] if f["frame"] <= args.frames]
+                result["windows"] = [w for w in result["windows"] if w["end_frame"] <= args.frames]
             if result["status"] == "target-reached" and result["profile_level"] != expected_level:
                 result["status"] = "wrong-variant"
             if result["status"] == "target-reached" and args.require_vu1 and result["vu1_self_test"] != "passed":
@@ -224,19 +227,47 @@ def compare_native(a, b):
     if a["status"] != "target-reached" or b["status"] != "target-reached":
         return {"status": "incomplete", "baseline_phase": a["last_phase"],
                 "candidate_phase": b["last_phase"]}
-    common = [f for f in a["frames"] if f["frame"] <= b["frames"][-1]["frame"]]
-    candidate = {f["frame"]: f for f in b["frames"]}
-    for f in common:
-        if candidate.get(f["frame"]) != f:
-            return {"status": "checkpoint-mismatch", "first_frame": f["frame"],
-                    "baseline": f, "candidate": candidate.get(f["frame"])}
-    if not common:
+    # Refuse matching prefixes with different checkpoint coverage.
+    # Each native run below is clipped to its requested target; trailing
+    # frames written while the host stops PCSX2 must not affect comparison.
+    af, bf = a["frames"], b["frames"]
+    if not af or not bf:
         return {"status": "no-common-checkpoints"}
+    for x, y in zip(af, bf):
+        if x != y:
+            return {"status": "checkpoint-mismatch", "first_frame": min(x["frame"], y["frame"]),
+                    "baseline": x, "candidate": y}
+    if len(af) != len(bf):
+        return {"status": "checkpoint-coverage-mismatch",
+                "baseline_checkpoints": len(af), "candidate_checkpoints": len(bf)}
     # Direct mode deliberately does not freeze the NDS RTC or manipulate input.
     # Return raw native profiler observations, not a declared optimization gain.
-    return {"status": "checkpoints-match", "common_checkpoints": len(common),
+    return {"status": "checkpoints-match", "common_checkpoints": len(af),
             "baseline_last_native_fps": a["fps"][-1] if a["fps"] else None,
             "candidate_last_native_fps": b["fps"][-1] if b["fps"] else None}
+
+
+def compare_workload(a, b, measure_from=0):
+    """Require identical CPU work for every intended profiled checkpoint."""
+    comparison = compare_native(a, b)
+    if comparison["status"] != "checkpoints-match":
+        return comparison
+    frames = [f["frame"] for f in a["frames"] if f["frame"] > measure_from]
+    if not frames:
+        return {"status": "no-measured-windows"}
+    maps = []
+    for run in (a, b):
+        windows = [w for w in run.get("windows", []) if w["end_frame"] > measure_from]
+        if [w["end_frame"] for w in windows] != frames:
+            return {"status": "window-coverage-mismatch"}
+        maps.append(windows)
+    for x, y in zip(*maps):
+        for key in ("arm9Instr", "arm7Instr"):
+            if key not in x or key not in y:
+                return {"status": "missing-instruction-count", "first_frame": x["end_frame"], "field": key}
+            if x[key] != y[key]:
+                return {"status": "instruction-count-mismatch", "first_frame": x["end_frame"], "field": key}
+    return {"status": "equivalent-workload", "windows": len(frames)}
 
 
 def repeat_windows(pairs, measure_from=0):
@@ -300,6 +331,8 @@ def main():
                    help="Number of sequential repeats per variant; alternate A/B order")
     p.add_argument("--require-matching-checkpoints", action="store_true",
                    help="Fail an A/B pair on any sampled CT16 or cycle mismatch")
+    p.add_argument("--require-equivalent-workload", action="store_true",
+                   help="Require matching checkpoints and ARM9/ARM7 counts in every measured profile window")
     p.add_argument("--no-xvfb", action="store_true", help="Use an already running virtual display")
     p.add_argument("--host-events", type=Path, help="Optional checkpoint/key/hold-seconds file for isolated X11 pad input")
     p.add_argument("--capture-checkpoints", type=int, nargs="+", default=[],
@@ -322,6 +355,9 @@ def main():
             args.expect_ct16 = [h.upper() for h in args.expect_ct16]
         if not 0 <= args.measure_from < args.frames or args.measure_from % 60:
             raise ValueError("measure-from must be a multiple of 60 smaller than frames")
+        if args.require_equivalent_workload and (not args.baseline or
+                any(NATIVE_VARIANTS[v][1] == 0 for v in args.variants)):
+            raise ValueError("equivalent workload requires a baseline and profile variants only")
         if not 1 <= args.repeat <= 10:
             raise ValueError("repeat must be between 1 and 10")
         if args.require_matching_checkpoints and not args.baseline:
@@ -391,6 +427,12 @@ def main():
                 record["comparison"] = compare_native(*pair)
                 if args.require_matching_checkpoints:
                     success &= record["comparison"]["status"] == "checkpoints-match"
+                if args.require_equivalent_workload:
+                    record["workload"] = compare_workload(*pair, args.measure_from)
+                    success &= record["workload"]["status"] == "equivalent-workload"
+                    if len(pairs) > 1:
+                        record["repeat_workload"] = compare_workload(pairs[0][0], pair[0], args.measure_from)
+                        success &= record["repeat_workload"]["status"] == "equivalent-workload"
             records.append(record)
             if args.repeat == 1:
                 summary[variant] = {**records[0], "matched_windows": repeat_windows(pairs, args.measure_from)}

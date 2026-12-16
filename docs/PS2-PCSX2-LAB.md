@@ -640,3 +640,24 @@ Relatórios numéricos reproduzíveis, sem dumps ou capturas:
 O exportador `tools/export_native_benchmark.py` usa uma lista
 explícita de campos permitidos; não publica logs brutos nem caminhos
 privados. A validação física do PS2 continua pendente.
+
+### Gate de carga e builds incrementais
+
+Além de `--require-matching-checkpoints`, o runner aceita agora
+`--require-equivalent-workload` com baseline e variantes PROFILE.
+Exige cobertura completa de checkpoints, janelas de perfil (após
+`--measure-from`) e contagens ARM9/ARM7 idênticas em cada rodada e
+entre repetições. Um prefixo coincidente ou uma janela omitida não
+pode aprovar a comparação. Release/Debug continuam comparáveis
+por CT16/ciclos, sem exigir os contadores indisponíveis nessas builds.
+
+O Makefile PS2 passa a usar dependências de headers (`-MMD -MP`) e
+dois stamps: opções de compilação/link e revisão/estado do código.
+Alternar PROFILE, nível, VU1, quantum ou modo de apresentação não
+reutiliza objetos incompatíveis; mudar apenas a revisão recompila
+o banner. Os testes de Makefile usam um compilador simulado para
+verificar a invalidação, e a CI compila os ELFs reais. O estado dirty
+continua relacionado aos arquivos rastreados pelo Git. O relatório
+da build local deve ser associado ao hash do ELF e ao diff testado,
+não apenas ao banner: antes desta correção, builds incrementais
+podiam manter a revisão antiga no binário.

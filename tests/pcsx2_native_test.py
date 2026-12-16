@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from pcsx2_native import parse_native, compare_native, host_events, repeat_windows, complete_checkpoints, unexpected_ct16, ASSETS, NATIVE_VARIANTS
+from pcsx2_native import parse_native, compare_native, compare_workload, host_events, repeat_windows, complete_checkpoints, unexpected_ct16, ASSETS, NATIVE_VARIANTS
 
 BOOT = """[PS2] Source HEAD: 3fe889bf1111 (clean)
 [PS2] Instrumentation: PROFILE level 2
@@ -96,6 +96,23 @@ class NativeTest(unittest.TestCase):
         other_scene = {**base, "frames": [{**base["frames"][0], "top": "12345678"}]}
         self.assertEqual(repeat_windows([(base, fast), (other_scene, other_scene)]), [])
 
+    def test_equivalent_workload(self):
+        log = BOOT + "[PS2][SUMMARY] coreMs=200 arm9Instr=100 arm7Instr=20\n" + FRAME
+        base = {"status": "target-reached", **parse_native(log)}
+        self.assertEqual(compare_workload(base, base), {"status": "equivalent-workload", "windows": 1})
+        different = {**base, "windows": [{**base["windows"][0], "arm7Instr": 21}]}
+        self.assertEqual(compare_workload(base, different)["status"], "instruction-count-mismatch")
+        missing = {**base, "windows": [{"end_frame": 60, "arm9Instr": 100}]}
+        self.assertEqual(compare_workload(base, missing)["status"], "missing-instruction-count")
+        self.assertEqual(compare_workload(base, {**base, "windows": []})["status"], "window-coverage-mismatch")
+        self.assertEqual(compare_workload(base, {**base, "windows": base["windows"]*2})["status"],
+                         "window-coverage-mismatch")
+        self.assertEqual(compare_workload(base, base, 60)["status"], "no-measured-windows")
+        longer = {**base, "frames": base["frames"]+[dict(base["frames"][0], frame=120)]}
+        self.assertEqual(compare_native(base, longer)["status"], "checkpoint-coverage-mismatch")
+        self.assertEqual(compare_native(longer, base)["status"], "checkpoint-coverage-mismatch")
+        self.assertEqual(repeat_windows([(base, longer)]), [])
+
     def test_repeat_cli(self):
         # Fake process is only a lifecycle/parser fixture, not PS2 emulation.
         with tempfile.TemporaryDirectory() as tmp:
@@ -117,14 +134,15 @@ class NativeTest(unittest.TestCase):
                             "elf = Path(sys.argv[sys.argv.index('-elf')+1])\n"
                             "report = " + repr(BOOT + "[VU1] Self-test passed\n"
                                               + "[PS2][SUMMARY] fps=5 coreMs=200 arm9Instr=100 arm7Instr=20\n" + FRAME)
-                            + "\nif elf.read_text() != 'fixture': report = report.replace('AABBCCDD', 'DEADBEEF')"
+                            + "\nif elf.read_text() == 'workload': report = report.replace('arm9Instr=100', 'arm9Instr=101')"
+                            "\nelif elf.read_text() != 'fixture': report = report.replace('AABBCCDD', 'DEADBEEF')"
                             "\nlog.write_text(report)\ntime.sleep(30)\n")
             fake.chmod(0o755)
             cmd = [sys.executable, str(Path(__file__).resolve().parents[1] / "tools/pcsx2_native.py"),
                    "--no-xvfb", "--pcsx2", str(fake), "--ps2-bios", str(ps2), "--workload",
                    str(workload), "--baseline", str(root / "base"), "--candidate", str(root / "candidate"),
                    "--variants", "level2", "--frames", "60", "--timeout", "5",
-                   "--require-vu1", "--require-matching-checkpoints"]
+                   "--require-vu1", "--require-matching-checkpoints", "--require-equivalent-workload"]
             proc = subprocess.run(cmd + ["--repeat", "2", "--expect-ct16", "aabbccdd", "11223344",
                                          "--out", str(root / "runs")],
                                   capture_output=True, text=True, timeout=20)
@@ -133,6 +151,14 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(len(report["repeats"]), 2)
             self.assertEqual(list(report["repeats"][1]["runs"]), ["candidate", "baseline"])
             self.assertEqual(report["matched_windows"][0]["samples"], 2)
+            self.assertEqual(report["repeats"][0]["workload"]["status"], "equivalent-workload")
+            (root / "candidate" / NATIVE_VARIANTS["level2"][0]).write_text("workload")
+            proc = subprocess.run(cmd + ["--out", str(root / "workload-bad")],
+                                  capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            bad = json.loads((root / "workload-bad/summary.json").read_text())["level2"]
+            self.assertEqual(bad["comparison"]["status"], "checkpoints-match")
+            self.assertEqual(bad["workload"]["status"], "instruction-count-mismatch")
             (root / "candidate" / NATIVE_VARIANTS["level2"][0]).write_text("different")
             proc = subprocess.run(cmd + ["--out", str(root / "bad")],
                                   capture_output=True, text=True, timeout=20)

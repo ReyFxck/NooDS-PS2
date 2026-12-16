@@ -619,3 +619,13 @@ instruções e classe ARM branch permanecem exatos, enquanto os
 contadores idleArm9Instr/idleArm7Instr revelam o trabalho agrupado.
 Não altera o WFI/HALT geral; 31 permanece parcial. O ganho do
 fixture (~2,00 → 10,52 FPS) não representa ganho em Advance Wars.
+
+### Gate de carga e configuração de build (74, 85, 92, 97, 99)
+
+O runner ganhou uma opção que exige todas as janelas de perfil e as
+contagens de instruções equivalentes, também entre repetições.
+A compilação PS2 guarda flags e revisão em stamps independentes e
+gera dependências de headers; a alteração de perfil/quantum/VU1
+não mistura objetos antigos. Testes automáticos verificam rebuild,
+link sem mudanças, troca de perfil e headers. Não altera o número
+de tarefas consideradas concluídas.
