@@ -27,8 +27,9 @@ jobs:
       - name: Test portable core and dynarec helpers
         run: make -C tests -j2 PROFILE_LEVEL=2 test
 
+  # These jobs have isolated worktrees and no shared artifacts with test-core.
+  # Run them concurrently; the final bundle still requires both gates.
   build-ps2:
-    needs: test-core
     runs-on: ubuntu-latest
     container: ps2dev/ps2dev:latest
     name: Build PS2 (${{ matrix.variant }})
@@ -84,7 +85,7 @@ jobs:
 
   bundle-ps2:
     name: Package all PS2 ELFs
-    needs: build-ps2
+    needs: [test-core, build-ps2]
     runs-on: ubuntu-latest
     steps:
       - name: Download the four variants

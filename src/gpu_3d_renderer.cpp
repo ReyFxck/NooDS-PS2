@@ -1656,9 +1656,9 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
                     b = ((((texel >> 12) & 63u) + 1) * blue - 1) >> 6;
                     if (highlight)
                     {
-                        r = std::min(63u, r + (toonColor & 63u));
-                        g = std::min(63u, g + ((toonColor >> 6) & 63u));
-                        b = std::min(63u, b + ((toonColor >> 12) & 63u));
+                        r = std::min<uint32_t>(63u, r + (toonColor & 63u));
+                        g = std::min<uint32_t>(63u, g + ((toonColor >> 6) & 63u));
+                        b = std::min<uint32_t>(63u, b + ((toonColor >> 12) & 63u));
                     }
                 }
                 shaded[slot] = BIT(26) | (63u << 18) | (b << 12) | (g << 6) | r;
