@@ -82,6 +82,37 @@ GPU3D_FIELDS = {
 }
 
 
+# Level 2 reports per-phase cost and sampled activity for both 2D engines.
+# Store only known fields and never the original profiler line. Estimated
+# phase times scale the sampled average by its call count.
+GPU2D_PROFILE_RE = re.compile(
+    r"\[PS2\]\[PROF\] gpu2d([AB]) (count/avg-us/est-ms|text-detail|text-memory|obj-memory|compose-detail): ([^\r\n]+)")
+GPU2D_PHASE_RE = re.compile(r"(\w+)=(\d+)/([\d.]+)/([\d.]+)(?=\s|$)")
+GPU2D_PHASES = ("clear", "obj", "text", "affine", "extended", "large", "compose", "output", "bright")
+GPU2D_FIELDS = {
+    "text-detail": {"tiles": "TextTiles", "culled": "TextCulledTiles", "3d": "Text3dCalls", "windowed": "TextWindowedCalls"},
+    "text-memory": {"pixels": "TextPixels", "transparent": "TextTransparent", "palette": "TextPaletteReads",
+                    "writes": "TextWrites"},
+    "obj-memory": {"texels": "ObjTexels", "objWinWrites": "ObjWindowWrites", "pixelWrites": "ObjPixelWrites"},
+    "compose-detail": {"pixels": "ComposePixels", "3d": "Compose3dPixels", "alpha": "ComposeAlphaPixels",
+                       "windowed": "ComposeWindowedCalls", "winReject": "ComposeWindowRejects"},
+}
+GPU2D_EXPORTED_FIELDS = tuple(
+    "gpu2d" + engine + suffix for engine in ("A", "B") for suffix in
+    tuple(phase.capitalize() + metric for phase in GPU2D_PHASES for metric in ("AvgUs", "EstMs"))
+    + tuple(suffix for fields in GPU2D_FIELDS.values() for suffix in fields.values()))
+
+
+JIT_PROFILE_RE = re.compile(r"\[PS2\]\[(JIT|ARM7JIT)\] active ([^\r\n]+)")
+JIT_FIELDS = {"attempts": "Attempts", "exec": "Executions", "guest": "ActiveGuest",
+              "chain": "Chains", "compileMiss": "CompileMisses",
+              "budgetFallback": "BudgetFallbacks", "verifyFallback": "VerifyFallbacks",
+              "stateFallback": "StateFallbacks", "compileCooldown": "CompileCooldowns",
+              "codeInv": "CodeInvalidations"}
+JIT_EXPORTED_FIELDS = tuple(prefix + suffix for prefix in ("arm9Jit", "arm7Jit")
+                            for suffix in JIT_FIELDS.values())
+
+
 def parse_native(log):
     frames = [{"frame": int(f), "top": top.upper(), "bottom": bottom.upper(),
                "cycles": int(cycles)} for f, top, bottom, cycles in FRAME_RE.findall(log)]
@@ -93,7 +124,8 @@ def parse_native(log):
     metrics = None
     detail = {}
     for match in re.finditer(SUMMARY_RE.pattern + "|" + FRAME_RE.pattern + "|" +
-                             GPU3D_PROFILE_RE.pattern, log):
+                             GPU3D_PROFILE_RE.pattern + "|" + GPU2D_PROFILE_RE.pattern + "|" +
+                             JIT_PROFILE_RE.pattern, log):
         if match.group(1) is not None:
             metrics = {k: float(v) if "." in v else int(v)
                        for k, v in NUMERIC_METRIC_RE.findall(match.group(1))
@@ -103,6 +135,24 @@ def parse_native(log):
             for k, v in NUMERIC_METRIC_RE.findall(match.group(7)):
                 if k in fields:
                     detail[fields[k]] = float(v) if "." in v else int(v)
+        elif match.group(8) is not None:
+            engine, category, payload = match.group(8, 9, 10)
+            prefix = "gpu2d" + engine
+            if category == "count/avg-us/est-ms":
+                for phase, count, average, estimated in GPU2D_PHASE_RE.findall(payload):
+                    if phase in GPU2D_PHASES and int(count):
+                        detail[prefix + phase.capitalize() + "AvgUs"] = float(average)
+                        detail[prefix + phase.capitalize() + "EstMs"] = float(estimated)
+            else:
+                fields = GPU2D_FIELDS[category]
+                for k, v in NUMERIC_METRIC_RE.findall(payload):
+                    if k in fields:
+                        detail[prefix + fields[k]] = float(v) if "." in v else int(v)
+        elif match.group(11) is not None:
+            prefix = "arm9Jit" if match.group(11) == "JIT" else "arm7Jit"
+            for k, v in NUMERIC_METRIC_RE.findall(match.group(12)):
+                if k in JIT_FIELDS and "." not in v:
+                    detail[prefix + JIT_FIELDS[k]] = int(v)
         else:
             if metrics is not None:
                 windows.append({"end_frame": int(match.group(2)), **metrics, **detail})

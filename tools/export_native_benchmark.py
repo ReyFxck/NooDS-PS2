@@ -7,12 +7,15 @@ import statistics
 import re
 from pathlib import Path
 
-from pcsx2_native import compare_native, compare_workload, repeat_windows, GPU3D_FIELDS
+from pcsx2_native import compare_native, compare_workload, repeat_windows, GPU3D_FIELDS, GPU2D_EXPORTED_FIELDS, JIT_EXPORTED_FIELDS
 
 FIELDS = ("end_frame", "fps", "coreMs", "coreExIoMs", "romIoMs",
           "arm9Instr", "arm7Instr", "gpu2dAMs", "gpu2dBMs", "gpu3dMs",
-          "spuMs", "schedulerMs", "idleArm9Instr", "idleArm7Instr") + tuple(
-              name for fields in GPU3D_FIELDS.values() for name in fields.values())
+          "spuMs", "schedulerMs", "idleArm9Instr", "idleArm7Instr",
+          "getFrameMs", "gsUploadMs", "presentMs", "dynarecCoveragePct",
+          "dynarecActiveGuest", "arm7JitCoveragePct", "arm7JitGuest",
+          "arm7JitGuestPerExec") + tuple(
+              name for fields in GPU3D_FIELDS.values() for name in fields.values()) + GPU2D_EXPORTED_FIELDS + JIT_EXPORTED_FIELDS
 
 
 def sanitized(result):

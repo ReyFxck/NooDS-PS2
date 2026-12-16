@@ -84,6 +84,43 @@ class NativeTest(unittest.TestCase):
         self.assertNotIn("private", a)
         self.assertEqual(b, {"end_frame": 180, "fps": 6.2, "arm9Instr": 123})
 
+    def test_gpu2d_detail_windows(self):
+        summary = "[PS2][SUMMARY] fps=6.2 arm9Instr=123\n"
+        detail = ("[PS2][PROF] gpu2dA count/avg-us/est-ms: clear=10/4.5/0.04 text=20/7.25/0.145 affine=0/0/0 private=1/4/4\n"
+                  "[PS2][PROF] gpu2dB count/avg-us/est-ms: text=30/5.0/0.15 compose=30/6.0/0.18\n"
+                  "[PS2][PROF] gpu2dA text-memory: pixels=12 palette=7 private=42\n"
+                  "[PS2][PROF] gpu2dB compose-detail: pixels=20 alpha=13 3d=3\n")
+        log = (BOOT + detail + summary + FRAME + detail +
+               FRAME.replace("frame=60", "frame=120") +
+               summary + FRAME.replace("frame=60", "frame=180"))
+        first, last = parse_native(log)["windows"]
+        self.assertEqual(first["gpu2dATextAvgUs"], 7.25)
+        self.assertEqual(first["gpu2dATextEstMs"], 0.145)
+        self.assertEqual(first["gpu2dBTextAvgUs"], 5.0)
+        self.assertEqual(first["gpu2dBComposeAlphaPixels"], 13)
+        self.assertEqual(first["gpu2dBCompose3dPixels"], 3)
+        self.assertEqual(first["gpu2dATextPaletteReads"], 7)
+        self.assertNotIn("gpu2dAAffineAvgUs",first)
+        self.assertNotIn("gpu2dAPrivateAvgUs",first)
+        self.assertEqual(last, {"end_frame":180,"fps":6.2,"arm9Instr":123})
+
+    def test_jit_detail_windows(self):
+        summary = "[PS2][SUMMARY] fps=6.2 arm9Instr=123\n"
+        detail = ("[PS2][JIT] active attempts=10 exec=20 guest=30 compileMiss=4 budgetFallback=2 private=99\n"
+                  "[PS2][ARM7JIT] active attempts=11 exec=22 guest=33 compileMiss=5 budgetFallback=1\n"
+                  "[PS2][JIT] ARM9-Thumb active attempts=99 exec=99\n")
+        log = (BOOT + detail + summary + FRAME + detail +
+               FRAME.replace("frame=60", "frame=120") +
+               summary + FRAME.replace("frame=60", "frame=180"))
+        first, last = parse_native(log)["windows"]
+        self.assertEqual(first["arm9JitAttempts"], 10)
+        self.assertEqual(first["arm9JitExecutions"], 20)
+        self.assertEqual(first["arm9JitBudgetFallbacks"], 2)
+        self.assertEqual(first["arm7JitActiveGuest"], 33)
+        self.assertEqual(first["arm7JitCompileMisses"], 5)
+        self.assertNotIn("arm9JitPrivate",first)
+        self.assertEqual(last, {"end_frame":180,"fps":6.2,"arm9Instr":123})
+
     def test_vu1_status(self):
         self.assertEqual(parse_native(BOOT + FRAME)["vu1_self_test"], "not-observed")
         ok = "[VU1] Self-test passed; measuring exact batches."

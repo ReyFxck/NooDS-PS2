@@ -1540,192 +1540,201 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
 #endif
     )
     {
-        const uint32_t startX = std::max(beginX, x1e);
-        const uint32_t stopX = std::min(endX, x4e);
-        if (startX >= stopX) return;
-        Gpu3DPerspectiveStepper perspective;
-        if (!linearFill)
-            perspective.reset(w1, w2, fillSpan, startX - x1);
-        else
+        // Select interpolation at span granularity. Force inlining of the
+        // two constant call sites so the EE compiler can remove the unused
+        // stepper, conditional depth/coordinate calculation and profile branch
+        // from each pixel loop, without duplicating the shared shader source.
+        const auto drawIndexed = [&](bool linear) __attribute__((always_inline))
         {
-            linearS.advanceBy(startX - x1);
-            linearT.advanceBy(startX - x1);
-        }
-        const uint32_t biasedS1 = static_cast<uint32_t>(s1 + 0xFFFF);
-        const uint32_t biasedS2 = static_cast<uint32_t>(s2 + 0xFFFF);
-        const uint32_t biasedT1 = static_cast<uint32_t>(t1 + 0xFFFF);
-        const uint32_t biasedT2 = static_cast<uint32_t>(t2 + 0xFFFF);
-        linearZ.advanceBy(startX - x1);
-        int32_t wDepth = static_cast<int32_t>(w1);
-        if (polygon->wBuffer && linearFill)
-        {
-            if (polygon->wShift > 0) wDepth <<= polygon->wShift;
-            else if (polygon->wShift < 0) wDepth >>= -polygon->wShift;
-        }
-        const bool aa = disp3DCnt & BIT(4);
-        const bool equalDepth = polygon->depthTestEqual;
-        const uint32_t margin = polygon->wBuffer ? 0xFFu : 0x200u;
-        const uint32_t attribBase = (polygon->fog << 13) | polygon->id;
-        const bool decal = polygon->mode == 1;
-        const bool toon = polygon->mode == 2;
-        const bool highlight = toon && (disp3DCnt & BIT(1));
-        const uint32_t toonColor = toon ? rgba5ToRgba6(toonTable[(baseColor & 63u) / 2]) : 0;
-        const uint32_t lighting = toon && !highlight ? toonColor : baseColor;
-        const unsigned red = (lighting & 63u) + 1;
-        const unsigned green = ((lighting >> 6) & 63u) + 1;
-        const unsigned blue = ((lighting >> 12) & 63u) + 1;
-        // 2/4bpp never collide; 8bpp uses sixteen direct-mapped slots.
-        // Cache validity includes the full index, not merely its low nibble.
-        uint32_t shaded[16];
-        uint8_t tags[16];
-        unsigned valid = 0;
-        const int lineBase = line * 256;
-        auto passes = [&](int32_t old, int32_t depth)
-        {
-            // Match the unsigned depth margin arithmetic of the general path.
-            return equalDepth ? (old >= depth - margin && old <= depth + margin) : old > depth;
-        };
-#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-        if (profileEnabled)
-        {
-            detailProfile.indexedSpanCalls++;
-            detailProfile.indexedSpanPixels += stopX - startX;
-            detailProfile.indexedExtendedCalls++;
-            detailProfile.indexedExtendedPixels += stopX - startX;
-            if (!linearFill)
+            const uint32_t startX = std::max(beginX, x1e);
+            const uint32_t stopX = std::min(endX, x4e);
+            if (startX >= stopX) return;
+            Gpu3DPerspectiveStepper perspective;
+            if (!linear)
+                perspective.reset(w1, w2, fillSpan, startX - x1);
+            else
             {
-                detailProfile.indexedPerspectiveCalls++;
-                detailProfile.indexedPerspectivePixels += stopX - startX;
+                linearS.advanceBy(startX - x1);
+                linearT.advanceBy(startX - x1);
             }
-            if (aa) detailProfile.indexedAaCalls++;
-            if (equalDepth) detailProfile.indexedEqualCalls++;
-            if (decal) detailProfile.indexedDecalCalls++;
-            if (toon) detailProfile.indexedToonCalls++;
-            if (textureFormat == 2) detailProfile.indexed2bppCalls++;
-            if (textureFormat == 4) detailProfile.indexed8bppCalls++;
-        }
-#endif
-        auto advance = [&]()
-        {
-            if (linearFill) { linearS.advance(); linearT.advance(); }
-            else perspective.advance();
-            linearZ.advance();
-        };
-        for (uint32_t x = startX; x < stopX; ++x, advance())
-        {
-            const int i = lineBase + x;
-            int32_t depth = polygon->wBuffer ? wDepth :
-                static_cast<int32_t>(linearZ.current());
-            const uint32_t factor = perspective.current();
-            if (polygon->wBuffer && !linearFill)
+            const uint32_t biasedS1 = static_cast<uint32_t>(s1 + 0xFFFF);
+            const uint32_t biasedS2 = static_cast<uint32_t>(s2 + 0xFFFF);
+            const uint32_t biasedT1 = static_cast<uint32_t>(t1 + 0xFFFF);
+            const uint32_t biasedT2 = static_cast<uint32_t>(t2 + 0xFFFF);
+            linearZ.advanceBy(startX - x1);
+            int32_t wDepth = static_cast<int32_t>(w1);
+            if (polygon->wBuffer && linear)
             {
-                depth = static_cast<int32_t>(gpu3dPerspectiveValue(w1, w2, factor));
-                if (polygon->wShift > 0) depth <<= polygon->wShift;
-                else if (polygon->wShift < 0) depth >>= -polygon->wShift;
+                if (polygon->wShift > 0) wDepth <<= polygon->wShift;
+                else if (polygon->wShift < 0) wDepth >>= -polygon->wShift;
             }
-#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-            if (profileSampled)
+            const bool aa = disp3DCnt & BIT(4);
+            const bool equalDepth = polygon->depthTestEqual;
+            const uint32_t margin = polygon->wBuffer ? 0xFFu : 0x200u;
+            const uint32_t attribBase = (polygon->fog << 13) | polygon->id;
+            const bool decal = polygon->mode == 1;
+            const bool toon = polygon->mode == 2;
+            const bool highlight = toon && (disp3DCnt & BIT(1));
+            const uint32_t toonColor = toon ? rgba5ToRgba6(toonTable[(baseColor & 63u) / 2]) : 0;
+            const uint32_t lighting = toon && !highlight ? toonColor : baseColor;
+            const unsigned red = (lighting & 63u) + 1;
+            const unsigned green = ((lighting >> 6) & 63u) + 1;
+            const unsigned blue = ((lighting >> 12) & 63u) + 1;
+            // 2/4bpp never collide; 8bpp uses sixteen direct-mapped slots.
+            // Cache validity includes the full index, not merely its low nibble.
+            uint32_t shaded[16];
+            uint8_t tags[16];
+            unsigned valid = 0;
+            const int lineBase = line * 256;
+            auto passes = [&](int32_t old, int32_t depth)
             {
-                detailProfile.sampledPixels++;
-                if (linearFill) detailProfile.linearPixels++;
-                else detailProfile.perspectivePixels++;
-                detailProfile.depthTests++;
+                // Match the unsigned depth margin arithmetic of the general path.
+                return equalDepth ? (old >= depth - margin && old <= depth + margin) : old > depth;
+            };
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+            if (profileEnabled)
+            {
+                detailProfile.indexedSpanCalls++;
+                detailProfile.indexedSpanPixels += stopX - startX;
+                detailProfile.indexedExtendedCalls++;
+                detailProfile.indexedExtendedPixels += stopX - startX;
+                if (!linear)
+                {
+                    detailProfile.indexedPerspectiveCalls++;
+                    detailProfile.indexedPerspectivePixels += stopX - startX;
+                }
+                if (aa) detailProfile.indexedAaCalls++;
+                if (equalDepth) detailProfile.indexedEqualCalls++;
+                if (decal) detailProfile.indexedDecalCalls++;
+                if (toon) detailProfile.indexedToonCalls++;
+                if (textureFormat == 2) detailProfile.indexed2bppCalls++;
+                if (textureFormat == 4) detailProfile.indexed8bppCalls++;
             }
 #endif
-            unsigned layer = 0;
-            if (!passes(depthBuffer[0][i], depth))
+            auto advance = [&]()
             {
-                if (!aa || !(attribBuffer[0][i] & BIT(14)) || !passes(depthBuffer[1][i], depth))
+                if (linear) { linearS.advance(); linearT.advance(); }
+                else perspective.advance();
+                linearZ.advance();
+            };
+            for (uint32_t x = startX; x < stopX; ++x, advance())
+            {
+                const int i = lineBase + x;
+                int32_t depth = polygon->wBuffer ? wDepth :
+                    static_cast<int32_t>(linearZ.current());
+                const uint32_t factor = perspective.current();
+                if (polygon->wBuffer && !linear)
+                {
+                    depth = static_cast<int32_t>(gpu3dPerspectiveValue(w1, w2, factor));
+                    if (polygon->wShift > 0) depth <<= polygon->wShift;
+                    else if (polygon->wShift < 0) depth >>= -polygon->wShift;
+                }
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+                if (profileSampled)
+                {
+                    detailProfile.sampledPixels++;
+                    if (linear) detailProfile.linearPixels++;
+                    else detailProfile.perspectivePixels++;
+                    detailProfile.depthTests++;
+                }
+#endif
+                unsigned layer = 0;
+                if (!passes(depthBuffer[0][i], depth))
+                {
+                    if (!aa || !(attribBuffer[0][i] & BIT(14)) || !passes(depthBuffer[1][i], depth))
+                    {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+                        if (profileSampled) detailProfile.depthFailBoth++;
+#endif
+                        continue;
+                    }
+                    layer = 1;
+                }
+                const int s = static_cast<int>(linear ? linearS.current() :
+                    gpu3dPerspectiveValue(biasedS1, biasedS2, factor)) - 0xFFFF;
+                const int t = static_cast<int>(linear ? linearT.current() :
+                    gpu3dPerspectiveValue(biasedT1, biasedT2, factor)) - 0xFFFF;
+                const unsigned us = gpu3dTextureCoord(s >> 4, polygon->sizeS, polygon->repeatS, polygon->flipS);
+                const unsigned ut = gpu3dTextureCoord(t >> 4, polygon->sizeT, polygon->repeatT, polygon->flipT);
+                const unsigned offset = (ut << textureSizeShiftS) + us;
+                const unsigned index = textureFormat == 4 ? directTexture[offset] :
+                    textureFormat == 3 ? (directTexture[offset >> 1] >> ((us & 1u) * 4u)) & 15u :
+                    (directTexture[offset >> 2] >> ((us & 3u) * 2u)) & 3u;
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+                if (profileSampled)
+                {
+                    detailProfile.textureSamples++;
+                    detailProfile.textureFormat[textureFormat]++;
+                }
+#endif
+                const bool transparent = !index && polygon->transparent0;
+                // A decal uses the polygon color even for transparent texels.
+                if (transparent && !decal)
                 {
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-                    if (profileSampled) detailProfile.depthFailBoth++;
+                    if (profileSampled) detailProfile.alphaRejects++;
 #endif
                     continue;
                 }
-                layer = 1;
-            }
-            const int s = static_cast<int>(linearFill ? linearS.current() :
-                gpu3dPerspectiveValue(biasedS1, biasedS2, factor)) - 0xFFFF;
-            const int t = static_cast<int>(linearFill ? linearT.current() :
-                gpu3dPerspectiveValue(biasedT1, biasedT2, factor)) - 0xFFFF;
-            const unsigned us = gpu3dTextureCoord(s >> 4, polygon->sizeS, polygon->repeatS, polygon->flipS);
-            const unsigned ut = gpu3dTextureCoord(t >> 4, polygon->sizeT, polygon->repeatT, polygon->flipT);
-            const unsigned offset = (ut << textureSizeShiftS) + us;
-            const unsigned index = textureFormat == 4 ? directTexture[offset] :
-                textureFormat == 3 ? (directTexture[offset >> 1] >> ((us & 1u) * 4u)) & 15u :
-                (directTexture[offset >> 2] >> ((us & 3u) * 2u)) & 3u;
-#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-            if (profileSampled)
-            {
-                detailProfile.textureSamples++;
-                detailProfile.textureFormat[textureFormat]++;
-            }
-#endif
-            const bool transparent = !index && polygon->transparent0;
-            // A decal uses the polygon color even for transparent texels.
-            if (transparent && !decal)
-            {
-#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-                if (profileSampled) detailProfile.alphaRejects++;
-#endif
-                continue;
-            }
-            const unsigned slot = index & 15u;
-            if (!(valid & (1u << slot)) || tags[slot] != index)
-            {
-                const uint32_t texel = transparent ? 0 :
-                    rgba5ToRgba6((31u << 15) | gpu3dLoad16(basePalette, index * 2u));
-                unsigned r, g, b;
-                if (decal)
+                const unsigned slot = index & 15u;
+                if (!(valid & (1u << slot)) || tags[slot] != index)
                 {
-                    // The general decal formula uses /64, including at alpha 0/63.
-                    const uint32_t source = transparent ? baseColor : texel;
-                    r = ((source & 63u) * 63u) >> 6;
-                    g = (((source >> 6) & 63u) * 63u) >> 6;
-                    b = (((source >> 12) & 63u) * 63u) >> 6;
-                }
-                else
-                {
-                    r = (((texel & 63u) + 1) * red - 1) >> 6;
-                    g = ((((texel >> 6) & 63u) + 1) * green - 1) >> 6;
-                    b = ((((texel >> 12) & 63u) + 1) * blue - 1) >> 6;
-                    if (highlight)
+                    const uint32_t texel = transparent ? 0 :
+                        rgba5ToRgba6((31u << 15) | gpu3dLoad16(basePalette, index * 2u));
+                    unsigned r, g, b;
+                    if (decal)
                     {
-                        r = std::min<uint32_t>(63u, r + (toonColor & 63u));
-                        g = std::min<uint32_t>(63u, g + ((toonColor >> 6) & 63u));
-                        b = std::min<uint32_t>(63u, b + ((toonColor >> 12) & 63u));
+                        // The general decal formula uses /64, including at alpha 0/63.
+                        const uint32_t source = transparent ? baseColor : texel;
+                        r = ((source & 63u) * 63u) >> 6;
+                        g = (((source >> 6) & 63u) * 63u) >> 6;
+                        b = (((source >> 12) & 63u) * 63u) >> 6;
                     }
+                    else
+                    {
+                        r = (((texel & 63u) + 1) * red - 1) >> 6;
+                        g = ((((texel >> 6) & 63u) + 1) * green - 1) >> 6;
+                        b = ((((texel >> 12) & 63u) + 1) * blue - 1) >> 6;
+                        if (highlight)
+                        {
+                            r = std::min<uint32_t>(63u, r + (toonColor & 63u));
+                            g = std::min<uint32_t>(63u, g + ((toonColor >> 6) & 63u));
+                            b = std::min<uint32_t>(63u, b + ((toonColor >> 12) & 63u));
+                        }
+                    }
+                    shaded[slot] = BIT(26) | (63u << 18) | (b << 12) | (g << 6) | r;
+                    tags[slot] = index;
+                    valid |= 1u << slot;
                 }
-                shaded[slot] = BIT(26) | (63u << 18) | (b << 12) | (g << 6) | r;
-                tags[slot] = index;
-                valid |= 1u << slot;
-            }
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-            else if (profileSampled) detailProfile.shadeCacheHits++;
+                else if (profileSampled) detailProfile.shadeCacheHits++;
 #endif
-            const bool edge = x <= x2 || x >= x3 || horizontal;
-            uint8_t edgeAlpha = 63;
-            if (aa && layer == 0 && edge)
-            {
-                framebuffer[1][i] = framebuffer[0][i];
-                depthBuffer[1][i] = depthBuffer[0][i];
-                attribBuffer[1][i] = attribBuffer[0][i];
-                if (x <= x2) edgeAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
-                else if (x >= x3) edgeAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
-            }
-            framebuffer[layer][i] = shaded[slot];
-            depthBuffer[layer][i] = depth;
-            attribBuffer[layer][i] = (attribBuffer[layer][i] & 0x0FC0) |
-                (edgeAlpha << 15) | (edge << 14) | attribBase;
+                const bool edge = x <= x2 || x >= x3 || horizontal;
+                uint8_t edgeAlpha = 63;
+                if (aa && layer == 0 && edge)
+                {
+                    framebuffer[1][i] = framebuffer[0][i];
+                    depthBuffer[1][i] = depthBuffer[0][i];
+                    attribBuffer[1][i] = attribBuffer[0][i];
+                    if (x <= x2) edgeAlpha = interpolateLinear(x1a, x2a, x1, x, x2);
+                    else if (x >= x3) edgeAlpha = interpolateLinear(x3a, x4a, x3, x, x4);
+                }
+                framebuffer[layer][i] = shaded[slot];
+                depthBuffer[layer][i] = depth;
+                attribBuffer[layer][i] = (attribBuffer[layer][i] & 0x0FC0) |
+                    (edgeAlpha << 15) | (edge << 14) | attribBase;
 #if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
-            if (profileSampled)
-            {
-                detailProfile.opaqueWrites++;
-                if (edge) detailProfile.edgePixels++;
-                if (layer) detailProfile.indexedBackWrites++;
-            }
+                if (profileSampled)
+                {
+                    detailProfile.opaqueWrites++;
+                    if (edge) detailProfile.edgePixels++;
+                    if (layer) detailProfile.indexedBackWrites++;
+                }
 #endif
-        }
+            }
+        };
+        if (linearFill) drawIndexed(true);
+        else drawIndexed(false);
         return;
     }
     auto sampleTexture = [&](int s, int t)
