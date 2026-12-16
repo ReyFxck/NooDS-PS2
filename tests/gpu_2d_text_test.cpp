@@ -116,6 +116,29 @@ int main()
         checkTransparentVisits<8>(row8);
     }
 
+    // Compare opaque row cache against live palette expansion, including
+    // changing indices, palette selection, h-flip and cache disable.
+    {
+        Gpu2DOpaqueTextCache<4,uint32_t> cache;
+        uint32_t out[8], ref[8];
+        const uint32_t first=0x12345678u, second=0x12345679u;
+        for(unsigned i=0;i<10000;++i)
+        {
+            const uint32_t v=(randomWord()&0xEEEEEEEEu)|0x11111111u;
+            const bool flip=i&1;
+            const uint8_t *pal=colors+((i&2)?32:0);
+            cache.write(out,pal,v,flip,true);
+            gpu2dWriteOpaqueTextTile<4>(ref,pal,v,flip);
+            assert(!std::memcmp(out,ref,sizeof(out)));
+        }
+        cache.write(out,colors,first,false,true);
+        colors[2]^=0xFF;
+        cache.write(out,colors,second,false,false);
+        cache.write(out,colors,first,false,true);
+        gpu2dWriteOpaqueTextTile<4>(ref,colors,first,false);
+        assert(!std::memcmp(out,ref,sizeof(out)));
+    }
+
     // Every uniform row, including flipped and intentionally 4-byte-aligned writes.
     for (unsigned value = 0; value < 256; ++value)
     for (bool flip : {false, true})
