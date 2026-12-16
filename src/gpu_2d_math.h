@@ -758,63 +758,32 @@ struct Gpu2DTextRowCache
     }
 };
 
-// Cache the most recently copied opaque row and three other indexed
-// rows. Alternating text tiles need not re-expand their palette on every
-// map entry. Only the synchronous, per-scanline caller enables reuse.
 template<unsigned Bits, class Packed>
 struct Gpu2DOpaqueTextCache
 {
-    struct Entry
-    {
-        const uint8_t *palette = nullptr;
-        Packed indices = 0;
-        bool flip = false, uniform = false;
-        uint32_t colors[8];
-    };
-    Entry entries[4];
-    unsigned valid=0, last=0;
-
-    static unsigned slotFor(const uint8_t *palette, Packed indices, bool flip)
-    {
-        const uint64_t key=static_cast<uint64_t>(indices);
-        return (key ^ (key>>13) ^ (key>>32) ^
-            (reinterpret_cast<uintptr_t>(palette)>>5) ^ unsigned(flip))&3u;
-    }
-    bool matches(unsigned slot, const uint8_t *palette, Packed indices, bool flip) const
-    {
-        const Entry &e=entries[slot];
-        return (valid&(1u<<slot)) && e.palette==palette &&
-            e.indices==indices && (e.uniform || e.flip==flip);
-    }
+    const uint8_t *lastPalette = nullptr;
+    Packed lastIndices = 0;
+    bool lastFlip = false, lastUniform = false;
+    uint32_t colors[8];
     unsigned write(uint32_t *out, const uint8_t *palette, Packed indices,
         bool flip, bool enabled)
     {
-        if (!enabled)
+        if (enabled && lastPalette == palette && lastIndices == indices && (lastUniform || lastFlip == flip))
         {
-            valid=0;
-            return gpu2dWriteOpaqueTextTile<Bits>(out,palette,indices,flip);
+            if (lastUniform) gpu2dFill32(out, 8, colors[0]);
+            else std::memcpy(out, colors, sizeof(colors));
+            return 0;
         }
-        unsigned slot=last;
-        if (!matches(slot,palette,indices,flip))
+        const unsigned reads = gpu2dWriteOpaqueTextTile<Bits>(out, palette, indices, flip);
+        if (enabled)
         {
-            slot=slotFor(palette,indices,flip);
-            if (!matches(slot,palette,indices,flip))
-            {
-                Entry &e=entries[slot];
-                const unsigned reads=gpu2dWriteOpaqueTextTile<Bits>(out,palette,indices,flip);
-                e.palette=palette; e.indices=indices; e.flip=flip;
-                e.uniform=reads==1;
-                if (e.uniform) e.colors[0]=out[0];
-                else std::memcpy(e.colors,out,sizeof(e.colors));
-                valid|=1u<<slot; last=slot;
-                return reads;
-            }
+            lastPalette = palette; lastIndices = indices; lastFlip = flip;
+            lastUniform = reads == 1;
+            if (lastUniform) colors[0] = out[0];
+            else std::memcpy(colors, out, sizeof(colors));
         }
-        last=slot;
-        const Entry &e=entries[slot];
-        if (e.uniform) gpu2dFill32(out,8,e.colors[0]);
-        else std::memcpy(out,e.colors,sizeof(e.colors));
-        return 0;
+        else lastPalette = nullptr;
+        return reads;
     }
 };
 

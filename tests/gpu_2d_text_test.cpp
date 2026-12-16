@@ -116,30 +116,12 @@ int main()
         checkTransparentVisits<8>(row8);
     }
 
-    // Repeated, alternating opaque rows are retained even when the last
-    // row is different. Compare against live palette expansion, including
-    // collision/replacement, palette selection, h-flip and cache disable.
+    // Compare opaque row cache against live palette expansion, including
+    // changing indices, palette selection, h-flip and cache disable.
     {
         Gpu2DOpaqueTextCache<4,uint32_t> cache;
         uint32_t out[8], ref[8];
-        const uint32_t first=0x12345678u;
-        uint32_t second=0;
-        for(unsigned i=1;i<16;++i)
-        {
-            const uint32_t row=0x12345670u|i;
-            if(cache.slotFor(colors,row,false)!=cache.slotFor(colors,first,false))
-            { second=row; break; }
-        }
-        assert(second);
-        assert(cache.write(out,colors,first,false,true)==8);
-        assert(cache.write(out,colors,second,false,true)==8);
-        for(unsigned i=0;i<1000;++i)
-        {
-            const uint32_t v=(i&1)?second:first;
-            assert(cache.write(out,colors,v,false,true)==0);
-            gpu2dWriteOpaqueTextTile<4>(ref,colors,v,false);
-            assert(!std::memcmp(out,ref,sizeof(out)));
-        }
+        const uint32_t first=0x12345678u, second=0x12345679u;
         for(unsigned i=0;i<10000;++i)
         {
             const uint32_t v=(randomWord()&0xEEEEEEEEu)|0x11111111u;

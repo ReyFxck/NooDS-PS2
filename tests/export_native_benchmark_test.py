@@ -31,16 +31,22 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(export(run,run,"fixture",60)["matched_windows"],[])
 
     def test_gate_requires_equivalence_and_qualified_vu(self):
-        def run(core=100, gpu=30):
+        def run(core=100, gpu=30, a=10, b=15):
             return {"status":"target-reached", "profile_level":2,
                     "vu1_self_test":"passed", "fps":[],
                     "frames":[{"frame":60,"top":"A","bottom":"B","cycles":100}],
                     "windows":[{"end_frame":60,"coreMs":core,"gpu3dMs":gpu,
-                                "arm9Instr":100,"arm7Instr":20}]}
+                                "arm9Instr":100,"arm7Instr":20,"gpu2dAMs":a,"gpu2dBMs":b}]}
         a, b = run(), run(101, 20)
         report = export(a,b,"fixture",0)
         self.assertEqual(gate_report(report,{"coreMs":2,"gpu3dMs":0})["status"],"passed")
         self.assertEqual(gate_report(report,{"coreMs":0})["status"],"regression")
+        self.assertEqual(gate_report(report,{"gpu2dAMs":0,"gpu2dBMs":0})["status"],"passed")
+        different_2d=export(a,run(a=11,b=14),"fixture",0)
+        verdict=gate_report(different_2d,{"gpu2dAMs":2,"gpu2dBMs":0})
+        self.assertEqual(verdict["status"],"regression")
+        self.assertFalse(verdict["metrics"]["gpu2dAMs"]["passed"])
+        self.assertTrue(verdict["metrics"]["gpu2dBMs"]["passed"])
         self.assertEqual(gate_report(report,{"spuMs":0})["status"],"missing-metric")
         self.assertEqual(gate_report(export(run(gpu=0),b,"fixture",0),{"gpu3dMs":0})["status"],
                          "zero-baseline")
