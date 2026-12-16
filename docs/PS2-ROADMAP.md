@@ -713,3 +713,34 @@ Os resultados por janela e as limitações estão no manual PCSX2.
   iguais antes de comparar duração de core/GPU3D. Novos campos de fase
   GPU2D A/B e pressão JIT nos relatórios orientam o próximo lote. Os itens 98–100
   permanecem P até ampliar a cobertura e validar em hardware real.
+
+### Lote CPU/2D/laboratório — espera assimétrica e máscaras (13, 23, 25, 26, 31, 34, 49, 50, 55, 92, 94, 95, 98–100)
+
+- Quando uma CPU está em HALT e a outra executa B . ARM incondicional
+  verificado em RAM direta, o scheduler contabiliza os slots originais
+  até o próximo evento, sem alterar pipeline/prazo da CPU parada.
+  Testes diferenciais incluem wake agendado dos dois processadores.
+- Os grupos de quatro pixels dos modos 0/1 sem 3D agora reconhecem
+  máscaras de efeitos de janela totalmente desligadas ou ligadas;
+  máscaras mistas continuam no caminho individual. Testes cobrem todas
+  as combinações de máscara e IDs de camada.
+- O experimento de cache de quatro linhas de tiles opacos passou nos
+  testes de imagem, mas foi rejeitado pelos gates de GPU2D do jogo
+  pessoal. A cache de uma linha anterior foi restaurada.
+- O laboratório ganhou três homebrews originais, totalizando oito,
+  hashes independentes para os novos cenários e limites opcionais
+  por motor 2D, GPU3D e core tanto no exportador quanto na bateria.
+  A bateria valida a equivalência entre repeats e usa as medianas.
+- Os itens 31, 49, 55, 98–100 continuam P: há mais modos, cenas, IRQ,
+  compatibilidade e hardware físico a validar. As metas de FPS
+  continuam abertas. O próximo foco deve ser o custo dos prefixos
+  ARM9 por orçamento/evento (13) e tiles/composição 2D (45–55).
+
+**Estado de publicação:** os ganhos dos três homebrews foram
+confirmados na candidata corrigida, porém a média GPU3D da sessão
+pessoal de 1500 frames excedeu o gate de 2% (3,82 → 3,95 ms/f).
+Os hashes, ciclos e contagens de CPU foram idênticos, e o core variou
++0,12%. Scheduler e composição ficam em validação na branch
+`lab/window-idle-text`; somente ferramentas, fixtures e relatórios
+entram na master. Não alterar o status dos objetivos de runtime até
+isolar a causa e repetir as comparações.

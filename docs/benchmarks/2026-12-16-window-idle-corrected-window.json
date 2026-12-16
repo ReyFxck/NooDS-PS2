@@ -1,0 +1,809 @@
+{
+  "scenario": "homebrew-window",
+  "measure_from": 0,
+  "scope": "PCSX2 guest observations; not physical PS2 timing",
+  "baseline": {
+    "elf_sha256": "898b7f27e67b8ef1f21a2519fe6c41b2a8f9480de27f2787dffbd70cad058422",
+    "status": "target-reached",
+    "revision": "634142b24a4e",
+    "build_state": "clean",
+    "profile_level": 2,
+    "vu1_self_test": "passed",
+    "checkpoints": [
+      {
+        "frame": 60,
+        "top": "AB8485C5",
+        "bottom": "A53967C5",
+        "cycles": 33611400
+      },
+      {
+        "frame": 120,
+        "top": "AB8485C5",
+        "bottom": "A53967C5",
+        "cycles": 67222800
+      }
+    ],
+    "windows": [
+      {
+        "end_frame": 60,
+        "fps": 11.75,
+        "coreMs": 84.3,
+        "coreExIoMs": 84.3,
+        "romIoMs": 0.0,
+        "arm9Instr": 11017070,
+        "arm7Instr": 5508535,
+        "gpu2dAMs": 39.9,
+        "gpu2dBMs": 39.35,
+        "gpu3dMs": 0.0,
+        "spuMs": 0.14,
+        "schedulerMs": 1.909,
+        "idleArm9Instr": 11017070,
+        "idleArm7Instr": 5508535,
+        "getFrameMs": 0.65,
+        "gsUploadMs": 0.11,
+        "presentMs": 0.01,
+        "dynarecCoveragePct": 0.0,
+        "dynarecActiveGuest": 0,
+        "arm7JitCoveragePct": 0.0,
+        "arm7JitGuest": 0,
+        "arm7JitGuestPerExec": 0.0,
+        "gpu3dPolygonCalls": 0,
+        "gpu3dSampledPixels": 0,
+        "gpu3dLinearPixels": 0,
+        "gpu3dPerspectivePixels": 0,
+        "gpu3dDepthRejects": 0,
+        "gpu3dTextureSamples": 0,
+        "gpu3dTexture4bpp": 0,
+        "gpu3dTexture8bpp": 0,
+        "gpu3dOpaqueWrites": 0,
+        "gpu3dAlphaRejects": 0,
+        "gpu3dClearAvgUs": 0.0,
+        "gpu3dPolygonAvgUs": 0.0,
+        "gpu3dFinishAvgUs": 0.0,
+        "gpu3dIndexedSpanCalls": 0,
+        "gpu3dIndexedSpanPixels": 0,
+        "gpu3dIndexedExtendedCalls": 0,
+        "gpu3dIndexedExtendedPixels": 0,
+        "gpu3dIndexedAaCalls": 0,
+        "gpu3dIndexedEqualCalls": 0,
+        "gpu3dIndexedBackWrites": 0,
+        "gpu3dIndexedDecalCalls": 0,
+        "gpu3dIndexedToonCalls": 0,
+        "gpu3dIndexed2bppCalls": 0,
+        "gpu3dIndexed8bppCalls": 0,
+        "gpu3dIndexedPerspectiveCalls": 0,
+        "gpu3dIndexedPerspectivePixels": 0,
+        "gpu3dIndexedCandidates": 0,
+        "gpu3dIndexedRejectMapping": 0,
+        "gpu3dIndexedRejectPalette": 0,
+        "gpu3dIndexedRejectMode": 0,
+        "gpu3dIndexedRejectColor": 0,
+        "gpu3dIndexedRejectPerspective": 0,
+        "gpu3dIndexedRejectDepth": 0,
+        "gpu2dAClearAvgUs": 4.73,
+        "gpu2dAClearEstMs": 53.61,
+        "gpu2dATextAvgUs": 58.13,
+        "gpu2dATextEstMs": 1317.05,
+        "gpu2dAComposeAvgUs": 88.97,
+        "gpu2dAComposeEstMs": 1007.87,
+        "gpu2dAOutputAvgUs": 1.28,
+        "gpu2dAOutputEstMs": 14.45,
+        "gpu2dABrightAvgUs": 1.42,
+        "gpu2dABrightEstMs": 16.08,
+        "gpu2dATextTiles": 11456,
+        "gpu2dATextCulledTiles": 0,
+        "gpu2dAText3dCalls": 0,
+        "gpu2dATextWindowedCalls": 358,
+        "gpu2dATextPixels": 91648,
+        "gpu2dATextTransparent": 2864,
+        "gpu2dATextPaletteReads": 51194,
+        "gpu2dATextWrites": 88784,
+        "gpu2dAComposePixels": 45056,
+        "gpu2dACompose3dPixels": 0,
+        "gpu2dAComposeAlphaPixels": 20592,
+        "gpu2dAComposeWindowedCalls": 176,
+        "gpu2dAComposeWindowRejects": 21648,
+        "gpu2dBClearAvgUs": 4.72,
+        "gpu2dBClearEstMs": 53.52,
+        "gpu2dBTextAvgUs": 57.32,
+        "gpu2dBTextEstMs": 1298.62,
+        "gpu2dBComposeAvgUs": 85.64,
+        "gpu2dBComposeEstMs": 970.1,
+        "gpu2dBOutputAvgUs": 1.39,
+        "gpu2dBOutputEstMs": 15.77,
+        "gpu2dBBrightAvgUs": 1.32,
+        "gpu2dBBrightEstMs": 14.92,
+        "gpu2dBTextTiles": 10592,
+        "gpu2dBTextCulledTiles": 0,
+        "gpu2dBText3dCalls": 0,
+        "gpu2dBTextWindowedCalls": 331,
+        "gpu2dBTextPixels": 84736,
+        "gpu2dBTextTransparent": 2648,
+        "gpu2dBTextPaletteReads": 47333,
+        "gpu2dBTextWrites": 82088,
+        "gpu2dBComposePixels": 43776,
+        "gpu2dBCompose3dPixels": 0,
+        "gpu2dBComposeAlphaPixels": 20007,
+        "gpu2dBComposeWindowedCalls": 171,
+        "gpu2dBComposeWindowRejects": 21033,
+        "arm9JitAttempts": 0,
+        "arm9JitExecutions": 0,
+        "arm9JitActiveGuest": 0,
+        "arm9JitChains": 0,
+        "arm9JitCompileMisses": 0,
+        "arm9JitBudgetFallbacks": 0,
+        "arm9JitVerifyFallbacks": 0,
+        "arm9JitStateFallbacks": 0,
+        "arm9JitCompileCooldowns": 0,
+        "arm9JitCodeInvalidations": 0,
+        "arm7JitAttempts": 0,
+        "arm7JitExecutions": 0,
+        "arm7JitActiveGuest": 0,
+        "arm7JitChains": 0,
+        "arm7JitCompileMisses": 0,
+        "arm7JitBudgetFallbacks": 0,
+        "arm7JitVerifyFallbacks": 0,
+        "arm7JitStateFallbacks": 0,
+        "arm7JitCompileCooldowns": 0,
+        "arm7JitCodeInvalidations": 0
+      },
+      {
+        "end_frame": 120,
+        "fps": 11.74,
+        "coreMs": 84.3,
+        "coreExIoMs": 84.3,
+        "romIoMs": 0.0,
+        "arm9Instr": 11203800,
+        "arm7Instr": 5601900,
+        "gpu2dAMs": 39.96,
+        "gpu2dBMs": 39.34,
+        "gpu3dMs": 0.0,
+        "spuMs": 0.13,
+        "schedulerMs": 1.908,
+        "idleArm9Instr": 11203800,
+        "idleArm7Instr": 5601900,
+        "getFrameMs": 0.65,
+        "gsUploadMs": 0.11,
+        "presentMs": 0.01,
+        "dynarecCoveragePct": 0.0,
+        "dynarecActiveGuest": 0,
+        "arm7JitCoveragePct": 0.0,
+        "arm7JitGuest": 0,
+        "arm7JitGuestPerExec": 0.0,
+        "gpu3dPolygonCalls": 0,
+        "gpu3dSampledPixels": 0,
+        "gpu3dLinearPixels": 0,
+        "gpu3dPerspectivePixels": 0,
+        "gpu3dDepthRejects": 0,
+        "gpu3dTextureSamples": 0,
+        "gpu3dTexture4bpp": 0,
+        "gpu3dTexture8bpp": 0,
+        "gpu3dOpaqueWrites": 0,
+        "gpu3dAlphaRejects": 0,
+        "gpu3dClearAvgUs": 0.0,
+        "gpu3dPolygonAvgUs": 0.0,
+        "gpu3dFinishAvgUs": 0.0,
+        "gpu3dIndexedSpanCalls": 0,
+        "gpu3dIndexedSpanPixels": 0,
+        "gpu3dIndexedExtendedCalls": 0,
+        "gpu3dIndexedExtendedPixels": 0,
+        "gpu3dIndexedAaCalls": 0,
+        "gpu3dIndexedEqualCalls": 0,
+        "gpu3dIndexedBackWrites": 0,
+        "gpu3dIndexedDecalCalls": 0,
+        "gpu3dIndexedToonCalls": 0,
+        "gpu3dIndexed2bppCalls": 0,
+        "gpu3dIndexed8bppCalls": 0,
+        "gpu3dIndexedPerspectiveCalls": 0,
+        "gpu3dIndexedPerspectivePixels": 0,
+        "gpu3dIndexedCandidates": 0,
+        "gpu3dIndexedRejectMapping": 0,
+        "gpu3dIndexedRejectPalette": 0,
+        "gpu3dIndexedRejectMode": 0,
+        "gpu3dIndexedRejectColor": 0,
+        "gpu3dIndexedRejectPerspective": 0,
+        "gpu3dIndexedRejectDepth": 0,
+        "gpu2dAClearAvgUs": 4.7,
+        "gpu2dAClearEstMs": 54.17,
+        "gpu2dATextAvgUs": 58.07,
+        "gpu2dATextEstMs": 1337.91,
+        "gpu2dAComposeAvgUs": 88.87,
+        "gpu2dAComposeEstMs": 1023.74,
+        "gpu2dAOutputAvgUs": 1.36,
+        "gpu2dAOutputEstMs": 15.72,
+        "gpu2dABrightAvgUs": 1.38,
+        "gpu2dABrightEstMs": 15.86,
+        "gpu2dATextTiles": 11616,
+        "gpu2dATextCulledTiles": 0,
+        "gpu2dAText3dCalls": 0,
+        "gpu2dATextWindowedCalls": 363,
+        "gpu2dATextPixels": 92928,
+        "gpu2dATextTransparent": 2904,
+        "gpu2dATextPaletteReads": 51909,
+        "gpu2dATextWrites": 90024,
+        "gpu2dAComposePixels": 45312,
+        "gpu2dACompose3dPixels": 0,
+        "gpu2dAComposeAlphaPixels": 20709,
+        "gpu2dAComposeWindowedCalls": 177,
+        "gpu2dAComposeWindowRejects": 21771,
+        "gpu2dBClearAvgUs": 4.86,
+        "gpu2dBClearEstMs": 56.04,
+        "gpu2dBTextAvgUs": 57.3,
+        "gpu2dBTextEstMs": 1320.28,
+        "gpu2dBComposeAvgUs": 85.56,
+        "gpu2dBComposeEstMs": 985.65,
+        "gpu2dBOutputAvgUs": 1.34,
+        "gpu2dBOutputEstMs": 15.48,
+        "gpu2dBBrightAvgUs": 1.32,
+        "gpu2dBBrightEstMs": 15.15,
+        "gpu2dBTextTiles": 10720,
+        "gpu2dBTextCulledTiles": 0,
+        "gpu2dBText3dCalls": 0,
+        "gpu2dBTextWindowedCalls": 335,
+        "gpu2dBTextPixels": 85760,
+        "gpu2dBTextTransparent": 2680,
+        "gpu2dBTextPaletteReads": 47905,
+        "gpu2dBTextWrites": 83080,
+        "gpu2dBComposePixels": 44544,
+        "gpu2dBCompose3dPixels": 0,
+        "gpu2dBComposeAlphaPixels": 20358,
+        "gpu2dBComposeWindowedCalls": 174,
+        "gpu2dBComposeWindowRejects": 21402,
+        "arm9JitAttempts": 0,
+        "arm9JitExecutions": 0,
+        "arm9JitActiveGuest": 0,
+        "arm9JitChains": 0,
+        "arm9JitCompileMisses": 0,
+        "arm9JitBudgetFallbacks": 0,
+        "arm9JitVerifyFallbacks": 0,
+        "arm9JitStateFallbacks": 0,
+        "arm9JitCompileCooldowns": 0,
+        "arm9JitCodeInvalidations": 0,
+        "arm7JitAttempts": 0,
+        "arm7JitExecutions": 0,
+        "arm7JitActiveGuest": 0,
+        "arm7JitChains": 0,
+        "arm7JitCompileMisses": 0,
+        "arm7JitBudgetFallbacks": 0,
+        "arm7JitVerifyFallbacks": 0,
+        "arm7JitStateFallbacks": 0,
+        "arm7JitCompileCooldowns": 0,
+        "arm7JitCodeInvalidations": 0
+      }
+    ]
+  },
+  "candidate": {
+    "elf_sha256": "24004589e7e879e0478f47a04d74962fd3cffc0c46a14e22d1ee445ed655b353",
+    "status": "target-reached",
+    "revision": "226fbdf99c24",
+    "build_state": "clean",
+    "profile_level": 2,
+    "vu1_self_test": "passed",
+    "checkpoints": [
+      {
+        "frame": 60,
+        "top": "AB8485C5",
+        "bottom": "A53967C5",
+        "cycles": 33611400
+      },
+      {
+        "frame": 120,
+        "top": "AB8485C5",
+        "bottom": "A53967C5",
+        "cycles": 67222800
+      }
+    ],
+    "windows": [
+      {
+        "end_frame": 60,
+        "fps": 12.19,
+        "coreMs": 81.24,
+        "coreExIoMs": 81.24,
+        "romIoMs": 0.0,
+        "arm9Instr": 11017070,
+        "arm7Instr": 5508535,
+        "gpu2dAMs": 38.44,
+        "gpu2dBMs": 37.81,
+        "gpu3dMs": 0.0,
+        "spuMs": 0.13,
+        "schedulerMs": 1.914,
+        "idleArm9Instr": 11017070,
+        "idleArm7Instr": 5508535,
+        "getFrameMs": 0.65,
+        "gsUploadMs": 0.11,
+        "presentMs": 0.01,
+        "dynarecCoveragePct": 0.0,
+        "dynarecActiveGuest": 0,
+        "arm7JitCoveragePct": 0.0,
+        "arm7JitGuest": 0,
+        "arm7JitGuestPerExec": 0.0,
+        "gpu3dPolygonCalls": 0,
+        "gpu3dSampledPixels": 0,
+        "gpu3dLinearPixels": 0,
+        "gpu3dPerspectivePixels": 0,
+        "gpu3dDepthRejects": 0,
+        "gpu3dTextureSamples": 0,
+        "gpu3dTexture4bpp": 0,
+        "gpu3dTexture8bpp": 0,
+        "gpu3dOpaqueWrites": 0,
+        "gpu3dAlphaRejects": 0,
+        "gpu3dClearAvgUs": 0.0,
+        "gpu3dPolygonAvgUs": 0.0,
+        "gpu3dFinishAvgUs": 0.0,
+        "gpu3dIndexedSpanCalls": 0,
+        "gpu3dIndexedSpanPixels": 0,
+        "gpu3dIndexedExtendedCalls": 0,
+        "gpu3dIndexedExtendedPixels": 0,
+        "gpu3dIndexedAaCalls": 0,
+        "gpu3dIndexedEqualCalls": 0,
+        "gpu3dIndexedBackWrites": 0,
+        "gpu3dIndexedDecalCalls": 0,
+        "gpu3dIndexedToonCalls": 0,
+        "gpu3dIndexed2bppCalls": 0,
+        "gpu3dIndexed8bppCalls": 0,
+        "gpu3dIndexedPerspectiveCalls": 0,
+        "gpu3dIndexedPerspectivePixels": 0,
+        "gpu3dIndexedCandidates": 0,
+        "gpu3dIndexedRejectMapping": 0,
+        "gpu3dIndexedRejectPalette": 0,
+        "gpu3dIndexedRejectMode": 0,
+        "gpu3dIndexedRejectColor": 0,
+        "gpu3dIndexedRejectPerspective": 0,
+        "gpu3dIndexedRejectDepth": 0,
+        "gpu2dAClearAvgUs": 4.68,
+        "gpu2dAClearEstMs": 53.03,
+        "gpu2dATextAvgUs": 58.13,
+        "gpu2dATextEstMs": 1317.05,
+        "gpu2dAComposeAvgUs": 80.73,
+        "gpu2dAComposeEstMs": 914.46,
+        "gpu2dAOutputAvgUs": 1.31,
+        "gpu2dAOutputEstMs": 14.83,
+        "gpu2dABrightAvgUs": 1.42,
+        "gpu2dABrightEstMs": 16.14,
+        "gpu2dATextTiles": 11456,
+        "gpu2dATextCulledTiles": 0,
+        "gpu2dAText3dCalls": 0,
+        "gpu2dATextWindowedCalls": 358,
+        "gpu2dATextPixels": 91648,
+        "gpu2dATextTransparent": 2864,
+        "gpu2dATextPaletteReads": 51194,
+        "gpu2dATextWrites": 88784,
+        "gpu2dAComposePixels": 45056,
+        "gpu2dACompose3dPixels": 0,
+        "gpu2dAComposeAlphaPixels": 20592,
+        "gpu2dAComposeWindowedCalls": 176,
+        "gpu2dAComposeWindowRejects": 528,
+        "gpu2dBClearAvgUs": 4.67,
+        "gpu2dBClearEstMs": 52.86,
+        "gpu2dBTextAvgUs": 57.48,
+        "gpu2dBTextEstMs": 1302.23,
+        "gpu2dBComposeAvgUs": 77.18,
+        "gpu2dBComposeEstMs": 874.28,
+        "gpu2dBOutputAvgUs": 1.31,
+        "gpu2dBOutputEstMs": 14.84,
+        "gpu2dBBrightAvgUs": 1.38,
+        "gpu2dBBrightEstMs": 15.68,
+        "gpu2dBTextTiles": 10592,
+        "gpu2dBTextCulledTiles": 0,
+        "gpu2dBText3dCalls": 0,
+        "gpu2dBTextWindowedCalls": 331,
+        "gpu2dBTextPixels": 84736,
+        "gpu2dBTextTransparent": 2648,
+        "gpu2dBTextPaletteReads": 47333,
+        "gpu2dBTextWrites": 82088,
+        "gpu2dBComposePixels": 43776,
+        "gpu2dBCompose3dPixels": 0,
+        "gpu2dBComposeAlphaPixels": 20007,
+        "gpu2dBComposeWindowedCalls": 171,
+        "gpu2dBComposeWindowRejects": 513,
+        "arm9JitAttempts": 0,
+        "arm9JitExecutions": 0,
+        "arm9JitActiveGuest": 0,
+        "arm9JitChains": 0,
+        "arm9JitCompileMisses": 0,
+        "arm9JitBudgetFallbacks": 0,
+        "arm9JitVerifyFallbacks": 0,
+        "arm9JitStateFallbacks": 0,
+        "arm9JitCompileCooldowns": 0,
+        "arm9JitCodeInvalidations": 0,
+        "arm7JitAttempts": 0,
+        "arm7JitExecutions": 0,
+        "arm7JitActiveGuest": 0,
+        "arm7JitChains": 0,
+        "arm7JitCompileMisses": 0,
+        "arm7JitBudgetFallbacks": 0,
+        "arm7JitVerifyFallbacks": 0,
+        "arm7JitStateFallbacks": 0,
+        "arm7JitCompileCooldowns": 0,
+        "arm7JitCodeInvalidations": 0
+      },
+      {
+        "end_frame": 120,
+        "fps": 12.18,
+        "coreMs": 81.24,
+        "coreExIoMs": 81.24,
+        "romIoMs": 0.0,
+        "arm9Instr": 11203800,
+        "arm7Instr": 5601900,
+        "gpu2dAMs": 38.43,
+        "gpu2dBMs": 37.83,
+        "gpu3dMs": 0.0,
+        "spuMs": 0.13,
+        "schedulerMs": 1.909,
+        "idleArm9Instr": 11203800,
+        "idleArm7Instr": 5601900,
+        "getFrameMs": 0.65,
+        "gsUploadMs": 0.11,
+        "presentMs": 0.01,
+        "dynarecCoveragePct": 0.0,
+        "dynarecActiveGuest": 0,
+        "arm7JitCoveragePct": 0.0,
+        "arm7JitGuest": 0,
+        "arm7JitGuestPerExec": 0.0,
+        "gpu3dPolygonCalls": 0,
+        "gpu3dSampledPixels": 0,
+        "gpu3dLinearPixels": 0,
+        "gpu3dPerspectivePixels": 0,
+        "gpu3dDepthRejects": 0,
+        "gpu3dTextureSamples": 0,
+        "gpu3dTexture4bpp": 0,
+        "gpu3dTexture8bpp": 0,
+        "gpu3dOpaqueWrites": 0,
+        "gpu3dAlphaRejects": 0,
+        "gpu3dClearAvgUs": 0.0,
+        "gpu3dPolygonAvgUs": 0.0,
+        "gpu3dFinishAvgUs": 0.0,
+        "gpu3dIndexedSpanCalls": 0,
+        "gpu3dIndexedSpanPixels": 0,
+        "gpu3dIndexedExtendedCalls": 0,
+        "gpu3dIndexedExtendedPixels": 0,
+        "gpu3dIndexedAaCalls": 0,
+        "gpu3dIndexedEqualCalls": 0,
+        "gpu3dIndexedBackWrites": 0,
+        "gpu3dIndexedDecalCalls": 0,
+        "gpu3dIndexedToonCalls": 0,
+        "gpu3dIndexed2bppCalls": 0,
+        "gpu3dIndexed8bppCalls": 0,
+        "gpu3dIndexedPerspectiveCalls": 0,
+        "gpu3dIndexedPerspectivePixels": 0,
+        "gpu3dIndexedCandidates": 0,
+        "gpu3dIndexedRejectMapping": 0,
+        "gpu3dIndexedRejectPalette": 0,
+        "gpu3dIndexedRejectMode": 0,
+        "gpu3dIndexedRejectColor": 0,
+        "gpu3dIndexedRejectPerspective": 0,
+        "gpu3dIndexedRejectDepth": 0,
+        "gpu2dAClearAvgUs": 4.81,
+        "gpu2dAClearEstMs": 55.41,
+        "gpu2dATextAvgUs": 58.17,
+        "gpu2dATextEstMs": 1340.3,
+        "gpu2dAComposeAvgUs": 80.64,
+        "gpu2dAComposeEstMs": 928.96,
+        "gpu2dAOutputAvgUs": 1.31,
+        "gpu2dAOutputEstMs": 15.11,
+        "gpu2dABrightAvgUs": 1.29,
+        "gpu2dABrightEstMs": 14.84,
+        "gpu2dATextTiles": 11616,
+        "gpu2dATextCulledTiles": 0,
+        "gpu2dAText3dCalls": 0,
+        "gpu2dATextWindowedCalls": 363,
+        "gpu2dATextPixels": 92928,
+        "gpu2dATextTransparent": 2904,
+        "gpu2dATextPaletteReads": 51909,
+        "gpu2dATextWrites": 90024,
+        "gpu2dAComposePixels": 45312,
+        "gpu2dACompose3dPixels": 0,
+        "gpu2dAComposeAlphaPixels": 20709,
+        "gpu2dAComposeWindowedCalls": 177,
+        "gpu2dAComposeWindowRejects": 531,
+        "gpu2dBClearAvgUs": 4.74,
+        "gpu2dBClearEstMs": 54.6,
+        "gpu2dBTextAvgUs": 57.46,
+        "gpu2dBTextEstMs": 1323.79,
+        "gpu2dBComposeAvgUs": 77.41,
+        "gpu2dBComposeEstMs": 891.75,
+        "gpu2dBOutputAvgUs": 1.22,
+        "gpu2dBOutputEstMs": 14.06,
+        "gpu2dBBrightAvgUs": 1.27,
+        "gpu2dBBrightEstMs": 14.67,
+        "gpu2dBTextTiles": 10720,
+        "gpu2dBTextCulledTiles": 0,
+        "gpu2dBText3dCalls": 0,
+        "gpu2dBTextWindowedCalls": 335,
+        "gpu2dBTextPixels": 85760,
+        "gpu2dBTextTransparent": 2680,
+        "gpu2dBTextPaletteReads": 47905,
+        "gpu2dBTextWrites": 83080,
+        "gpu2dBComposePixels": 44544,
+        "gpu2dBCompose3dPixels": 0,
+        "gpu2dBComposeAlphaPixels": 20358,
+        "gpu2dBComposeWindowedCalls": 174,
+        "gpu2dBComposeWindowRejects": 522,
+        "arm9JitAttempts": 0,
+        "arm9JitExecutions": 0,
+        "arm9JitActiveGuest": 0,
+        "arm9JitChains": 0,
+        "arm9JitCompileMisses": 0,
+        "arm9JitBudgetFallbacks": 0,
+        "arm9JitVerifyFallbacks": 0,
+        "arm9JitStateFallbacks": 0,
+        "arm9JitCompileCooldowns": 0,
+        "arm9JitCodeInvalidations": 0,
+        "arm7JitAttempts": 0,
+        "arm7JitExecutions": 0,
+        "arm7JitActiveGuest": 0,
+        "arm7JitChains": 0,
+        "arm7JitCompileMisses": 0,
+        "arm7JitBudgetFallbacks": 0,
+        "arm7JitVerifyFallbacks": 0,
+        "arm7JitStateFallbacks": 0,
+        "arm7JitCompileCooldowns": 0,
+        "arm7JitCodeInvalidations": 0
+      }
+    ]
+  },
+  "comparison": {
+    "status": "checkpoints-match",
+    "common_checkpoints": 2
+  },
+  "workload": {
+    "status": "equivalent-workload",
+    "windows": 2
+  },
+  "matched_windows": [
+    {
+      "end_frame": 60,
+      "samples": 1,
+      "metrics": {
+        "fps": {
+          "baseline_median": 11.75,
+          "candidate_median": 12.19,
+          "baseline_range": [
+            11.75,
+            11.75
+          ],
+          "candidate_range": [
+            12.19,
+            12.19
+          ]
+        },
+        "coreMs": {
+          "baseline_median": 84.3,
+          "candidate_median": 81.24,
+          "baseline_range": [
+            84.3,
+            84.3
+          ],
+          "candidate_range": [
+            81.24,
+            81.24
+          ]
+        },
+        "coreExIoMs": {
+          "baseline_median": 84.3,
+          "candidate_median": 81.24,
+          "baseline_range": [
+            84.3,
+            84.3
+          ],
+          "candidate_range": [
+            81.24,
+            81.24
+          ]
+        },
+        "gpu2dAMs": {
+          "baseline_median": 39.9,
+          "candidate_median": 38.44,
+          "baseline_range": [
+            39.9,
+            39.9
+          ],
+          "candidate_range": [
+            38.44,
+            38.44
+          ]
+        },
+        "gpu2dBMs": {
+          "baseline_median": 39.35,
+          "candidate_median": 37.81,
+          "baseline_range": [
+            39.35,
+            39.35
+          ],
+          "candidate_range": [
+            37.81,
+            37.81
+          ]
+        },
+        "gpu3dMs": {
+          "baseline_median": 0.0,
+          "candidate_median": 0.0,
+          "baseline_range": [
+            0.0,
+            0.0
+          ],
+          "candidate_range": [
+            0.0,
+            0.0
+          ]
+        },
+        "romIoMs": {
+          "baseline_median": 0.0,
+          "candidate_median": 0.0,
+          "baseline_range": [
+            0.0,
+            0.0
+          ],
+          "candidate_range": [
+            0.0,
+            0.0
+          ]
+        },
+        "spuMs": {
+          "baseline_median": 0.14,
+          "candidate_median": 0.13,
+          "baseline_range": [
+            0.14,
+            0.14
+          ],
+          "candidate_range": [
+            0.13,
+            0.13
+          ]
+        },
+        "schedulerMs": {
+          "baseline_median": 1.909,
+          "candidate_median": 1.914,
+          "baseline_range": [
+            1.909,
+            1.909
+          ],
+          "candidate_range": [
+            1.914,
+            1.914
+          ]
+        }
+      }
+    },
+    {
+      "end_frame": 120,
+      "samples": 1,
+      "metrics": {
+        "fps": {
+          "baseline_median": 11.74,
+          "candidate_median": 12.18,
+          "baseline_range": [
+            11.74,
+            11.74
+          ],
+          "candidate_range": [
+            12.18,
+            12.18
+          ]
+        },
+        "coreMs": {
+          "baseline_median": 84.3,
+          "candidate_median": 81.24,
+          "baseline_range": [
+            84.3,
+            84.3
+          ],
+          "candidate_range": [
+            81.24,
+            81.24
+          ]
+        },
+        "coreExIoMs": {
+          "baseline_median": 84.3,
+          "candidate_median": 81.24,
+          "baseline_range": [
+            84.3,
+            84.3
+          ],
+          "candidate_range": [
+            81.24,
+            81.24
+          ]
+        },
+        "gpu2dAMs": {
+          "baseline_median": 39.96,
+          "candidate_median": 38.43,
+          "baseline_range": [
+            39.96,
+            39.96
+          ],
+          "candidate_range": [
+            38.43,
+            38.43
+          ]
+        },
+        "gpu2dBMs": {
+          "baseline_median": 39.34,
+          "candidate_median": 37.83,
+          "baseline_range": [
+            39.34,
+            39.34
+          ],
+          "candidate_range": [
+            37.83,
+            37.83
+          ]
+        },
+        "gpu3dMs": {
+          "baseline_median": 0.0,
+          "candidate_median": 0.0,
+          "baseline_range": [
+            0.0,
+            0.0
+          ],
+          "candidate_range": [
+            0.0,
+            0.0
+          ]
+        },
+        "romIoMs": {
+          "baseline_median": 0.0,
+          "candidate_median": 0.0,
+          "baseline_range": [
+            0.0,
+            0.0
+          ],
+          "candidate_range": [
+            0.0,
+            0.0
+          ]
+        },
+        "spuMs": {
+          "baseline_median": 0.13,
+          "candidate_median": 0.13,
+          "baseline_range": [
+            0.13,
+            0.13
+          ],
+          "candidate_range": [
+            0.13,
+            0.13
+          ]
+        },
+        "schedulerMs": {
+          "baseline_median": 1.908,
+          "candidate_median": 1.909,
+          "baseline_range": [
+            1.908,
+            1.908
+          ],
+          "candidate_range": [
+            1.909,
+            1.909
+          ]
+        }
+      }
+    }
+  ],
+  "gate": {
+    "status": "passed",
+    "metrics": {
+      "coreMs": {
+        "baseline_mean": 84.3,
+        "candidate_mean": 81.24,
+        "change_pct": -3.6298932384341667,
+        "max_regression_pct": 2,
+        "passed": true
+      },
+      "gpu2dAMs": {
+        "baseline_mean": 39.93,
+        "candidate_mean": 38.435,
+        "change_pct": -3.744052091159523,
+        "max_regression_pct": 2,
+        "passed": true
+      },
+      "gpu2dBMs": {
+        "baseline_mean": 39.345,
+        "candidate_mean": 37.82,
+        "change_pct": -3.8759689922480587,
+        "max_regression_pct": 2,
+        "passed": true
+      }
+    }
+  }
+}

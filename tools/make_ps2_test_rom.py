@@ -79,7 +79,7 @@ class ArmProgram:
         return struct.pack("<" + "I" * len(self.words), *self.words)
 
 
-SCENARIOS = ("text", "fade-a", "capture-a", "obj")
+SCENARIOS = ("text", "fade-a", "capture-a", "obj", "window", "halt9", "halt7")
 
 
 def build_rom(scenario="text"):
@@ -99,8 +99,10 @@ def build_rom(scenario="text"):
             arm9.store(palette + 2*i, color ^ (0x2108 if engine else 0), 2)
         # Tile 0 = transparent; tiles 1..4 = sparse, opaque, repeated sparse,
         # and mixed. Alternate flip bits in both maps.
-        for tile, pattern in enumerate((0, 0x01002030, 0x22222222,
-                                         0x10304050, 0x76543210)):
+        patterns = ((0, 0x12345671, 0x22222222, 0x76543217, 0x76543210)
+                    if scenario == "window" else
+                    (0, 0x01002030, 0x22222222, 0x10304050, 0x76543210))
+        for tile, pattern in enumerate(patterns):
             for row in range(8):
                 arm9.store(vram + tile*32 + row*4, pattern)
         arm9.fill_map(vram + 0x800, 0x00020001, 0x04030004)
@@ -110,6 +112,14 @@ def build_rom(scenario="text"):
         arm9.store(mmio + 0x50, 0x0241, 2)  # BG0 alpha over BG1
         arm9.store(mmio + 0x52, 0x0808, 2)
         arm9.store(mmio, 0x00010300)  # normal display / BG0 + BG1
+        if scenario == "window":
+            # WIN0 ends at x=125 (split group), both BGs visible everywhere,
+            # alpha enabled only inside the rectangle.
+            arm9.store(mmio + 0x40, 0x007D, 2)
+            arm9.store(mmio + 0x44, 0x00C0, 2)
+            arm9.store(mmio + 0x48, 0x0023, 2)
+            arm9.store(mmio + 0x4A, 0x0003, 2)
+            arm9.store(mmio, 0x00012300)
     if scenario == "obj":
         # VRAM B -> main OBJ, D -> sub OBJ; one solid, non-alpha
         # 8x8 sprite per engine over the same text backgrounds.
@@ -127,7 +137,7 @@ def build_rom(scenario="text"):
             arm9.store(oam+2, 16, 2)
             arm9.store(oam+4, 0, 2)
             arm9.store(0x04000000+engine*0x1000, 0x00011310)
-    elif scenario != "text":
+    elif scenario in ("fade-a", "capture-a"):
         # Keep all engine-A text layers active while the LCD is black.
         arm9.store(0x0400006C, 0x8010, 2)
         if scenario == "capture-a":
@@ -138,8 +148,15 @@ def build_rom(scenario="text"):
             arm9.wait_capture()
             arm9.store(0x0400006C, 0, 2)
             arm9.store(0x04000000, 0x000E0000)
+    if scenario == "halt9":
+        arm9.emit(0xEE070F90)  # MCR p15,0,r0,c7,c0,4; ARM9 wait-for-IRQ
     binary9 = arm9.finish()
-    binary7 = struct.pack("<I", 0xEAFFFFFE)
+    if scenario == "halt7":
+        arm7 = ArmProgram()
+        arm7.store(0x04000301, 0x80, 1)  # ARM7 HALTCNT; halt, not GBA or sleep
+        binary7 = arm7.finish()
+    else:
+        binary7 = struct.pack("<I", 0xEAFFFFFE)
     # Small unencrypted direct-boot fixture; no retail secure-area bytes.
     rom = bytearray(0x7000)
     rom[:12] = b"NOODS 2DTEST"
@@ -161,7 +178,9 @@ def expected_ct16_hashes(scenario="text"):
     """Independent scalar reference for the final static 256x192 images."""
     if scenario not in SCENARIOS:
         raise ValueError("unknown fixture scenario")
-    patterns = (0, 0x01002030, 0x22222222, 0x10304050, 0x76543210)
+    patterns = ((0, 0x12345671, 0x22222222, 0x76543217, 0x76543210)
+                if scenario == "window" else
+                (0, 0x01002030, 0x22222222, 0x10304050, 0x76543210))
     top = (1, 2, 4, 0x403)
     lower = (2, 4, 3, 0x401)
     colors = (0x0010, 0x03FF, 0x7C00, 0x021F, 0x03E0, 0x7FFF, 0x4210, 0x7FE0)
@@ -180,7 +199,7 @@ def expected_ct16_hashes(scenario="text"):
                 tile = (x // 8) % 4
                 a = index(top[tile], x % 8)
                 b = index(lower[tile], x % 8)
-                if a and b:
+                if a and b and (scenario != "window" or x < 125):
                     # Coefficients 8/16: sum the 5-bit components and
                     # truncate once on final RGB6 -> RGB5 conversion.
                     color = sum((((palette[a] >> shift) & 31)

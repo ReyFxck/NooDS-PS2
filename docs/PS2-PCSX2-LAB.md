@@ -933,9 +933,11 @@ python3 tools/pcsx2_suite.py \
   --candidate /builds/candidato --out ./native-suite-01
 ```
 
-O padrão executa cinco homebrews originais (2bpp toon, 4bpp AA,
-8bpp AA decal, perspectiva Z, perspectiva W/AA), 120 frames cada,
-em Level 2. Os fixtures são gerados em diretórios temporários
+O padrão executa oito homebrews originais (2bpp toon, 4bpp AA,
+8bpp AA decal, perspectiva Z, perspectiva W/AA, texto com janela, ARM9
+em HALT e ARM7 em HALT), 120 frames cada, em Level 2.
+Os três fixtures 2D/espera novos também exigem os hashes CT16
+calculados independentemente pelo gerador. Os fixtures são gerados em diretórios temporários
 privados utilizando os dumps pessoais já disponíveis, sem save inicial.
 A bateria exige VU1, CT16/ciclos e contagens de CPU equivalentes,
 continua após uma falha de cenário e retorna erro se qualquer um falhar.
@@ -944,8 +946,13 @@ continua após uma falha de cenário e retorna erro se qualquer um falhar.
 Advance Wars Dual Strike, requer display isolado e `--no-xvfb`).
 `--variants level1 level2` e `--repeat 2` permitem mais cobertura.
 
-Para decidir se os tempos de um A/B são aceitáveis, o exportador oferece
-`--max-core-regression-pct` e `--max-gpu3d-regression-pct`.
+Para decidir se os tempos de um A/B são aceitáveis, o exportador e a
+bateria oferecem `--max-core-regression-pct`, `--max-gpu3d-regression-pct`,
+`--max-gpu2d-a-regression-pct` e `--max-gpu2d-b-regression-pct`.
+Na bateria, a média das medianas por janela é calculada sobre todos os
+repeats de cada variante, com equivalência exigida também entre repeats.
+O limite GPU3D aplica-se apenas aos cinco fixtures 3D e aos casos pessoais
+(os três fixtures 2D/espera não executam GPU3D).
 O resultado JSON inclui o gate e o processo retorna erro em regressão,
 comparação incompleta, perfis diferentes, VU1 não qualificado ou métrica
 ausente/zero no baseline. O limiar é escolhido explicitamente pelo
@@ -1044,3 +1051,100 @@ fixture W + AA, VU1 aprovado, CT16 AAB3FC0A / F30D5DC5 e ciclos
 portáteis foram aprovados na CI 49832148226. A saída de áudio do
 anfitrião é nula nesse preset, portanto não concluir ausência de
 underruns ou qualidade de áudio física a partir desses testes.
+
+### Lote seguinte — janela 2D e espera assimétrica ARM
+
+Base de código: master `4f92b9a42f7c` (CI 49834046301 verde), ELF
+`634142b24a4e` já qualificado. O scheduler agrupa os slots exatos de
+uma CPU que está em um B . ARM incondicional em RAM ordinária, quando
+a outra está parada. Não lê a pipeline da CPU parada, não altera seu
+prazo, e não atravessa eventos que possam despertá-la. Com as duas CPUs
+ativas, continuam necessárias as duas branches e as checagens de fetch.
+A composição por grupos de quatro pixels em modos 0/1 sem 3D reconhece
+as quatro máscaras de efeito da janela: todas desligadas, todas ligadas
+ou mistas; máscaras mistas preservam a composição individual.
+Testes portáveis cobrem as 16 combinações de máscara, os dois possíveis
+HALT, pipeline parada não válida, wake por tarefa e equivalência de
+registradores/contagem/estado com a execução escalar.
+
+Três fixtures homebrew originais gerados por `make_ps2_test_rom.py`:
+`--scenario window` (CT16 AB8485C5/A53967C5),
+`--scenario halt9` e `--scenario halt7` (ambos 809CADC5/E4EF2DC5).
+Cada um é executado por 120 frames em L2; o teste de hash é calculado
+sem usar o renderer do emulador. Os HALT não equivalem à carga normal
+de um jogo: medem o caso específico de espera assimétrica.
+
+#### Cache de texto ampliado rejeitado
+
+A primeira candidata `2458d6710bb1` (CI 49845052268 verde, ELF
+`b49585af8d2e`) incluiu um cache de quatro linhas de tiles opacos.
+No fixture de janela, core 84,30 → 82,15 ms/f; nos casos HALT ARM9
+e HALT ARM7, core 228,58 → 94,38 e 334,15 → 94,37 ms/f.
+Os três atingiram 120 frames com hashes/ciclos e contagens ARM iguais
+e VU1 aprovado. Porém, no Battle Menu, a média de 11 janelas após
+frame 360 aumentou GPU2D A 22,38 → 23,02 ms/f (+2,88%) e GPU2D B
+22,94 → 23,73 ms/f (+3,40%); core 138,42 → 139,84 (+1,03%).
+Os 17 checkpoints e janelas CPU coincidiram, mas os dois gates GPU2D
+de 2% reprovaram. A ampliação do cache foi revertida em
+`2ac578f2403d` antes da qualificação final.
+[Relatório da regressão](benchmarks/2026-12-16-window-idle-cache-rejected-menu.json).
+
+A mesma primeira candidata também atingiu 1500 frames sem input:
+25/25 checkpoints e janelas CPU iguais, VU1 aprovado. Após frame 360,
+core 98,29 → 99,10 ms/f (+0,82%), GPU2D A 14,68 → 14,78 (+0,64%),
+GPU2D B 8,54 → 9,11 (+6,71%) e GPU3D 3,82 → 3,96 (+3,61%).
+A comparação rejeitou a regressão de B e GPU3D nos limites de 2%.
+[Relatório sem input da regressão](benchmarks/2026-12-16-window-idle-cache-rejected-no-input.json).
+
+#### Segunda candidata — cache original, composição e scheduler mantidos
+
+Revisão `2ac578f2403d` (CI 49846097794 verde, banner ELF
+`226fbdf99c24`, quatro ELFs, testes portáveis e bundle). Todos os três novos homebrews passaram em uma
+bateria A/B real, 120 frames por lado, VU1 obrigatório, CT16/ciclos
+e contagens ARM9/ARM7 idênticos em cada checkpoint. Limites de 2%
+para core e cada GPU2D. Médias das duas janelas L2:
+
+| Fixture | Core ms/f anterior → corrigida | GPU2D A ms/f anterior → corrigida | GPU2D B ms/f anterior → corrigida |
+| --- | --- | --- | --- |
+| Texto/janela | 84,30 → 81,24 (-3,63%) | 39,93 → 38,44 | 39,35 → 37,82 |
+| ARM9 HALT | 228,58 → 94,12 (-58,82%) | 44,94 → 44,93 | 44,35 → 44,33 |
+| ARM7 HALT | 334,15 → 94,11 (-71,84%) | 44,93 → 44,94 | 44,33 → 44,34 |
+
+[Janela](benchmarks/2026-12-16-window-idle-corrected-window.json) ·
+[HALT ARM9](benchmarks/2026-12-16-window-idle-corrected-halt9.json) ·
+[HALT ARM7](benchmarks/2026-12-16-window-idle-corrected-halt7.json).
+O gate da bateria foi executado de verdade para os três cenários,
+incluindo o escopo GPU3D não aplicável. A funcionalidade de agregação
+por repeats, falha de qualificação e continuidade após reprovação
+foi coberta por testes unitários. 34 testes Python passaram, além
+da suíte portátil C++.
+
+A versão corrigida também passou no Battle Menu: 1020 frames, VU1
+aprovado, 17/17 checkpoints CT16/ciclos, 17/17 janelas ARM9/ARM7
+equivalentes. Após frame 360, core 138,42 → 138,60 ms/f (+0,13%),
+GPU2D A 22,38 → 22,46 (+0,34%), GPU2D B 22,94 → 23,06 (+0,52%),
+GPU3D 12,41 → 12,40 (-0,10%). Os quatro gates de 2% passaram,
+sem alegar ganho de FPS no jogo pela diferença diminuta
+(última janela: 5,05 → 5,04 FPS).
+[Menu corrigido](benchmarks/2026-12-16-window-idle-corrected-menu.json).
+
+A segunda candidata atingiu 1500 frames sem input, VU1 aprovado, 25/25
+CT16/ciclos e 25/25 janelas ARM9/ARM7 iguais. Após frame 360:
+core 98,29 → 98,41 ms/f (+0,12%), GPU2D A 14,68 → 14,69 (+0,04%),
+GPU2D B 8,54 → 8,54 (+0,08%), GPU3D 3,82 → 3,95 (+3,51%).
+A variação de GPU3D foi 0,13 ms/f na média, e 0,81/0,83 ms/f nas
+janelas finais 1440/1500, embora a contagem de polígonos e pixels
+amostrados coincida. Última janela: 8,95 → 8,89 FPS.
+Portanto **o gate original de GPU3D (2%) ainda reprova**; não atribuir
+ganho de desempenho ao jogo. [Relatório longo corrigido](benchmarks/2026-12-16-window-idle-corrected-no-input.json).
+
+Release e Level 1 chegaram a 60 frames no fixture de janela com VU1
+aprovado, CT16 AB8485C5/A53967C5 e ciclos 33.611.400, iguais a L2.
+A candidata de runtime permanece na branch `lab/window-idle-text`
+(PR de validação 6); não entrou na master. Publicar apenas os
+geradores de fixtures, os testes das ferramentas, os gates de
+regressão e os relatórios. Próximo passo: isolar o scheduler e a
+composição em builds independentes; investigar layout/cache de
+instruções EE e o custo GPU3D, sem assumir a causa a partir do perfil.
+O preset permanece sem frameskip/speedhacks; áudio de saída nulo e
+hardware real ainda não qualificado.
