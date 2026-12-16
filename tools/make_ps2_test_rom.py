@@ -51,6 +51,15 @@ class ArmProgram:
         self.emit(0xE2522001)  # SUBS r2,r2,#1
         self.emit(0x1A000000 | ((loop - len(self.words) - 2) & 0xFFFFFF))
 
+    def disable_oam(self, address):
+        self.constant(0, address)
+        self.constant(1, 0x0200)
+        self.constant(2, 128)
+        loop = len(self.words)
+        self.emit(0xE4801008)  # STR r1,[r0],#8: disable attr0, clear attr1
+        self.emit(0xE2522001)  # SUBS r2,r2,#1
+        self.emit(0x1A000000 | ((loop - len(self.words) - 2) & 0xFFFFFF))
+
     def wait_capture(self):
         # Poll DISPCAPCNT's busy bit until the full-frame capture completes.
         self.constant(0, 0x04000064)
@@ -70,7 +79,7 @@ class ArmProgram:
         return struct.pack("<" + "I" * len(self.words), *self.words)
 
 
-SCENARIOS = ("text", "fade-a", "capture-a")
+SCENARIOS = ("text", "fade-a", "capture-a", "obj")
 
 
 def build_rom(scenario="text"):
@@ -101,7 +110,24 @@ def build_rom(scenario="text"):
         arm9.store(mmio + 0x50, 0x0241, 2)  # BG0 alpha over BG1
         arm9.store(mmio + 0x52, 0x0808, 2)
         arm9.store(mmio, 0x00010300)  # normal display / BG0 + BG1
-    if scenario != "text":
+    if scenario == "obj":
+        # VRAM B -> main OBJ, D -> sub OBJ; one solid, non-alpha
+        # 8x8 sprite per engine over the same text backgrounds.
+        arm9.store(0x04000241, 0x82, 1)
+        arm9.store(0x04000243, 0x84, 1)
+        for engine in range(2):
+            oam = 0x07000000 + engine*0x400
+            palette = 0x05000200 + engine*0x400
+            vram = 0x06400000 + engine*0x200000
+            arm9.disable_oam(oam)
+            arm9.store(palette+2, 0x7C1F if engine else 0x03E0, 2)
+            for row in range(8):
+                arm9.store(vram+row*4, 0x11111111)
+            arm9.store(oam, 24, 2)
+            arm9.store(oam+2, 16, 2)
+            arm9.store(oam+4, 0, 2)
+            arm9.store(0x04000000+engine*0x1000, 0x00011310)
+    elif scenario != "text":
         # Keep all engine-A text layers active while the LCD is black.
         arm9.store(0x0400006C, 0x8010, 2)
         if scenario == "capture-a":
@@ -162,6 +188,8 @@ def expected_ct16_hashes(scenario="text"):
                                 for shift in (0, 5, 10))
                 else:
                     color = palette[a or b]
+                if scenario == "obj" and 16 <= x < 24 and 24 <= y < 32:
+                    color = 0x7C1F if engine else 0x03E0
                 if engine == 0 and scenario == "fade-a":
                     color = 0
                 value = ((value ^ (0x8000 | color)) * 16777619) & 0xFFFFFFFF

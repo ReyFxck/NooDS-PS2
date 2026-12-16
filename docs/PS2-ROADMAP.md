@@ -640,3 +640,14 @@ imagem bruta conferem CT16, ciclos e instruções no PCSX2. A
 otimização reduziu o custo na transição do Battle Menu, não nas
 janelas estáveis. O item 52 segue parcial (outros modos de captura
 e FIFO pendentes).
+
+### Comparação exata por MMI (46, 49, 54, 55, 83, 95)
+
+A igualdade de snapshots OAM usa quadwords no EE com checagem
+de alinhamento, comparação de cada byte e fallback em caso de
+falha no self-test. O renderer continua lendo os atributos
+atuais e patchando os buckets como antes, inclusive DMA/OAM
+alterados durante o frame. Fixture original de dois sprites
+verifica as duas telas em ELF real. Os itens 54 e 55 seguem
+parciais: outras rotinas MMI e a meta de velocidade nativa ainda
+não foram concluídas.

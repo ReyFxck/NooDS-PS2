@@ -14,6 +14,7 @@ class FixtureTest(unittest.TestCase):
     def test_fade_and_capture_scenarios(self):
         self.assertEqual(expected_ct16_hashes("fade-a"), ["A7039DC5", "E4EF2DC5"])
         self.assertEqual(expected_ct16_hashes("capture-a"), expected_ct16_hashes())
+        self.assertEqual(expected_ct16_hashes("obj"), ["814A0B45", "11D16605"])
         for scenario in SCENARIOS:
             rom = build_rom(scenario)
             self.assertEqual(rom, build_rom(scenario))
@@ -21,6 +22,7 @@ class FixtureTest(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<H", rom, 0x15E)[0], crc16(rom[:0x15E]))
         self.assertNotEqual(build_rom("text"), build_rom("fade-a"))
         self.assertNotEqual(build_rom("fade-a"), build_rom("capture-a"))
+        self.assertNotEqual(build_rom("text"), build_rom("obj"))
         with self.assertRaises(ValueError):
             build_rom("invalid")
 

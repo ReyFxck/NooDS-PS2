@@ -250,7 +250,7 @@ class Gpu2D
 #ifdef NOODS_PS2
         // Per-scanline Y-bucket lists, preserving all 128 OBJ entries.
         Gpu2DObjLineBucket objLineBuckets[192] = {};
-        uint8_t objOamSnapshot[1024] = {};
+        alignas(16) uint8_t objOamSnapshot[1024] = {};
         uint8_t objCacheMosaic = 0;
         bool objCacheWindow = false;
         bool objBucketsValid = false;

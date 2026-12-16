@@ -2878,7 +2878,7 @@ void Gpu2D::drawObjects(int line, bool window)
     {
         bool rebuild = !objBucketsValid || objCacheWindow != window ||
             objCacheMosaic != objMosaicSize;
-        if (!rebuild && std::memcmp(objOamSnapshot, oam, 1024) != 0)
+        if (!rebuild && !gpu2dOamEqual(objOamSnapshot, oam))
         {
             unsigned changed=0, operations=0;
             rebuild = !gpu2dPatchObjBuckets(objLineBuckets,objOamSnapshot,oam,

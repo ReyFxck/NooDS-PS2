@@ -1,0 +1,308 @@
+{
+  "scope": "PCSX2 guest observations, not physical PS2 timing",
+  "gate_ci_text": {
+    "release": {
+      "elf_sha256": "8a7fda884b0663d842f78dbb9d32b5e46dae416e0b3a592753ef3b9bdbb89a25",
+      "status": "target-reached",
+      "revision": "be025bca143e",
+      "build_state": "clean",
+      "profile_level": 0,
+      "vu1_self_test": "passed",
+      "checkpoints": [
+        {
+          "frame": 60,
+          "top": "809CADC5",
+          "bottom": "E4EF2DC5",
+          "cycles": 33611400
+        }
+      ],
+      "windows": []
+    },
+    "level1": {
+      "elf_sha256": "7a08eda99125e2d99dc033e9c5ecd9a38a718f3a2aa53844eddcdf868d17ead1",
+      "status": "target-reached",
+      "revision": "be025bca143e",
+      "build_state": "clean",
+      "profile_level": 1,
+      "vu1_self_test": "passed",
+      "checkpoints": [
+        {
+          "frame": 60,
+          "top": "809CADC5",
+          "bottom": "E4EF2DC5",
+          "cycles": 33611400
+        }
+      ],
+      "windows": [
+        {
+          "end_frame": 60,
+          "fps": 10.71,
+          "coreMs": 92.6,
+          "coreExIoMs": 92.6,
+          "romIoMs": 0.0,
+          "arm9Instr": 11017070,
+          "arm7Instr": 5508535,
+          "gpu2dAMs": 44.17,
+          "gpu2dBMs": 43.55,
+          "gpu3dMs": 0.0,
+          "spuMs": 0.13,
+          "schedulerMs": 1.924,
+          "idleArm9Instr": 11017070,
+          "idleArm7Instr": 5508535
+        }
+      ]
+    },
+    "level2": {
+      "elf_sha256": "76b9a8df90baa2f46155d2386e4305c7070d30435659d82880287825e96ef853",
+      "status": "target-reached",
+      "revision": "be025bca143e",
+      "build_state": "clean",
+      "profile_level": 2,
+      "vu1_self_test": "passed",
+      "checkpoints": [
+        {
+          "frame": 60,
+          "top": "809CADC5",
+          "bottom": "E4EF2DC5",
+          "cycles": 33611400
+        }
+      ],
+      "windows": [
+        {
+          "end_frame": 60,
+          "fps": 10.52,
+          "coreMs": 94.22,
+          "coreExIoMs": 94.22,
+          "romIoMs": 0.0,
+          "arm9Instr": 11017070,
+          "arm7Instr": 5508535,
+          "gpu2dAMs": 44.89,
+          "gpu2dBMs": 44.31,
+          "gpu3dMs": 0.0,
+          "spuMs": 0.11,
+          "schedulerMs": 1.914,
+          "idleArm9Instr": 11017070,
+          "idleArm7Instr": 5508535
+        }
+      ]
+    }
+  },
+  "combined_local_obj": {
+    "release": {
+      "elf_sha256": "11094513cf35c24969d1f416b390e9672de51e807209d0da679fea43776b422c",
+      "status": "target-reached",
+      "revision": "d4f762449e78",
+      "build_state": "dirty",
+      "profile_level": 0,
+      "vu1_self_test": "passed",
+      "checkpoints": [
+        {
+          "frame": 60,
+          "top": "814A0B45",
+          "bottom": "11D16605",
+          "cycles": 33611400
+        }
+      ],
+      "windows": []
+    },
+    "level1": {
+      "elf_sha256": "6243cfbed23ccdf7661fee11e8756ff8905f5107a2e81cfb829f1a5bedd1de6c",
+      "status": "target-reached",
+      "revision": "d4f762449e78",
+      "build_state": "dirty",
+      "profile_level": 1,
+      "vu1_self_test": "passed",
+      "checkpoints": [
+        {
+          "frame": 60,
+          "top": "814A0B45",
+          "bottom": "11D16605",
+          "cycles": 33611400
+        }
+      ],
+      "windows": [
+        {
+          "end_frame": 60,
+          "fps": 10.29,
+          "coreMs": 96.35,
+          "coreExIoMs": 96.35,
+          "romIoMs": 0.0,
+          "arm9Instr": 11017070,
+          "arm7Instr": 5508535,
+          "gpu2dAMs": 46.06,
+          "gpu2dBMs": 45.41,
+          "gpu3dMs": 0.0,
+          "spuMs": 0.12,
+          "schedulerMs": 1.899,
+          "idleArm9Instr": 11017070,
+          "idleArm7Instr": 5508535
+        }
+      ]
+    },
+    "level2": {
+      "elf_sha256": "b6994d4989e5ec567b39d3736e04966147bb84fd4597efd20166f77b6fe3a1c6",
+      "status": "target-reached",
+      "revision": "d4f762449e78",
+      "build_state": "dirty",
+      "profile_level": 2,
+      "vu1_self_test": "passed",
+      "checkpoints": [
+        {
+          "frame": 60,
+          "top": "814A0B45",
+          "bottom": "11D16605",
+          "cycles": 33611400
+        },
+        {
+          "frame": 120,
+          "top": "814A0B45",
+          "bottom": "11D16605",
+          "cycles": 67222800
+        }
+      ],
+      "windows": [
+        {
+          "end_frame": 60,
+          "fps": 10.07,
+          "coreMs": 98.54,
+          "coreExIoMs": 98.54,
+          "romIoMs": 0.0,
+          "arm9Instr": 11017070,
+          "arm7Instr": 5508535,
+          "gpu2dAMs": 47.05,
+          "gpu2dBMs": 46.48,
+          "gpu3dMs": 0.0,
+          "spuMs": 0.12,
+          "schedulerMs": 1.872,
+          "idleArm9Instr": 11017070,
+          "idleArm7Instr": 5508535
+        },
+        {
+          "end_frame": 120,
+          "fps": 10.06,
+          "coreMs": 98.53,
+          "coreExIoMs": 98.53,
+          "romIoMs": 0.0,
+          "arm9Instr": 11203800,
+          "arm7Instr": 5601900,
+          "gpu2dAMs": 47.07,
+          "gpu2dBMs": 46.46,
+          "gpu3dMs": 0.0,
+          "spuMs": 0.14,
+          "schedulerMs": 1.915,
+          "idleArm9Instr": 11203800,
+          "idleArm7Instr": 5601900
+        }
+      ]
+    }
+  },
+  "combined_local_capture": {
+    "release": {
+      "elf_sha256": "11094513cf35c24969d1f416b390e9672de51e807209d0da679fea43776b422c",
+      "status": "target-reached",
+      "revision": "d4f762449e78",
+      "build_state": "dirty",
+      "profile_level": 0,
+      "vu1_self_test": "passed",
+      "checkpoints": [
+        {
+          "frame": 60,
+          "top": "809CADC5",
+          "bottom": "E4EF2DC5",
+          "cycles": 33611400
+        }
+      ],
+      "windows": []
+    },
+    "level1": {
+      "elf_sha256": "6243cfbed23ccdf7661fee11e8756ff8905f5107a2e81cfb829f1a5bedd1de6c",
+      "status": "target-reached",
+      "revision": "d4f762449e78",
+      "build_state": "dirty",
+      "profile_level": 1,
+      "vu1_self_test": "passed",
+      "checkpoints": [
+        {
+          "frame": 60,
+          "top": "809CADC5",
+          "bottom": "E4EF2DC5",
+          "cycles": 33611400
+        }
+      ],
+      "windows": [
+        {
+          "end_frame": 60,
+          "fps": 13.97,
+          "coreMs": 70.78,
+          "coreExIoMs": 70.78,
+          "romIoMs": 0.0,
+          "arm9Instr": 11125974,
+          "arm7Instr": 5508535,
+          "gpu2dAMs": 11.63,
+          "gpu2dBMs": 43.5,
+          "gpu3dMs": 0.0,
+          "spuMs": 0.12,
+          "schedulerMs": 1.911,
+          "idleArm9Instr": 10880750,
+          "idleArm7Instr": 5440375
+        }
+      ]
+    },
+    "level2": {
+      "elf_sha256": "b6994d4989e5ec567b39d3736e04966147bb84fd4597efd20166f77b6fe3a1c6",
+      "status": "target-reached",
+      "revision": "d4f762449e78",
+      "build_state": "dirty",
+      "profile_level": 2,
+      "vu1_self_test": "passed",
+      "checkpoints": [
+        {
+          "frame": 60,
+          "top": "809CADC5",
+          "bottom": "E4EF2DC5",
+          "cycles": 33611400
+        },
+        {
+          "frame": 120,
+          "top": "809CADC5",
+          "bottom": "E4EF2DC5",
+          "cycles": 67222800
+        }
+      ],
+      "windows": [
+        {
+          "end_frame": 60,
+          "fps": 13.7,
+          "coreMs": 72.17,
+          "coreExIoMs": 72.17,
+          "romIoMs": 0.0,
+          "arm9Instr": 11125974,
+          "arm7Instr": 5508535,
+          "gpu2dAMs": 11.94,
+          "gpu2dBMs": 44.32,
+          "gpu3dMs": 0.0,
+          "spuMs": 0.12,
+          "schedulerMs": 1.904,
+          "idleArm9Instr": 10880750,
+          "idleArm7Instr": 5440375
+        },
+        {
+          "end_frame": 120,
+          "fps": 16.31,
+          "coreMs": 60.46,
+          "coreExIoMs": 60.46,
+          "romIoMs": 0.0,
+          "arm9Instr": 11203800,
+          "arm7Instr": 5601900,
+          "gpu2dAMs": 11.14,
+          "gpu2dBMs": 44.34,
+          "gpu3dMs": 0.0,
+          "spuMs": 0.13,
+          "schedulerMs": 1.93,
+          "idleArm9Instr": 11203800,
+          "idleArm7Instr": 5601900
+        }
+      ]
+    }
+  }
+}

@@ -576,7 +576,7 @@ class Memory
         uint8_t vramG[0x4000]  = {}; //  16KB VRAM block G
         uint8_t vramH[0x8000]  = {}; //  32KB VRAM block H
         uint8_t vramI[0x4000]  = {}; //  16KB VRAM block I
-        uint8_t oam[0x800]     = {}; //   2KB OAM
+        alignas(16) uint8_t oam[0x800] = {}; //   2KB OAM
 
         VramMapping engABg[32];
         VramMapping engBBg[8];

@@ -6,6 +6,27 @@
 
 int main()
 {
+    // Snapshot equality covers all bytes, including live affine values
+    // and attributes that do not affect the Y-bucket ordering.
+    alignas(16) uint8_t lhs[1040]={},rhs[1040]={};
+    for(unsigned shift=0;shift<16;++shift)
+    {
+        assert(gpu2dOamEqual(lhs+shift,rhs+shift));
+        for(unsigned i=0;i<1024;++i)
+        {
+            rhs[shift+i]^=uint8_t(1u<<(i&7));
+            assert(!gpu2dOamEqual(lhs+shift,rhs+shift));
+            rhs[shift+i]=lhs[shift+i];
+        }
+        if(shift) {
+            rhs[shift-1]^=1;
+            assert(gpu2dOamEqual(lhs+shift,rhs+shift));
+            rhs[shift-1]^=1;
+        }
+        rhs[shift+1024]^=1;
+        assert(gpu2dOamEqual(lhs+shift,rhs+shift));
+        rhs[shift+1024]^=1;
+    }
     Gpu2DObjLineBucket buckets[192] = {};
     uint8_t oam[1024] = {};
     // Every OBJ overlaps the same scanline, with interleaved object windows

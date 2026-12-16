@@ -712,3 +712,77 @@ Relatórios: [menu](benchmarks/2026-12-15-fade-a-menu.json),
 [fade](benchmarks/2026-12-15-fixture-full-fade-a.json),
 [captura](benchmarks/2026-12-15-fixture-fade-capture-a.json),
 [composição rejeitada](benchmarks/2026-12-15-rejected-mixed-compose.json).
+
+### Comparação exata de OAM por MMI (engine A/B)
+
+O perfil mostrava uma comparação integral de 1024 bytes de OAM
+a cada linha de OBJ. O memcmp do toolchain EE usa comparações de
+32 bits. A candidata alinha a OAM e o snapshot a 16 bytes e usa
+LQ/PXOR/POR/PCPYUD para testar 64 bytes por iteração, sem trocar
+a comparação exata por checksum, sem ignorar escritas e sem
+alterar as regras de buckets/OBJ-window. Caminhos desalinhados,
+portáteis ou sem aprovação do self-test usam memcmp. O self-test
+nativo verifica igualdade e uma mutação em cada um dos 1024
+bytes; foi aprovado no PCSX2.
+
+A variante isolada chegou a 1500 frames sem input (25/25
+checkpoints, mesmas contagens de CPU, FPS acumulado 8,34 → 8,46)
+e a 1020 no menu (17/17 CT16/ciclos; 16/17 janelas com instruções
+iguais). Na janela 900, ARM9 teve 11 instruções a mais devido a
+uma diferença de carga não explicada; o input externo por
+checkpoint não garante eventos em ciclos exatos. Não usamos
+essa janela como prova de aceleração. As janelas 660, 720, 960
+e 1020 têm instruções iguais. No menu, core janela 960:
+215,08 → 211,73 ms; janela 1020: 220,44 → 217,14 ms.
+
+O fixture original adicional `--scenario obj` coloca um sprite
+8×8 de cor independente em cada tela, além dos backgrounds.
+CT16 esperados 814A0B45 / 11D16605. A/B (fade sem MMI vs
+fade com MMI) em 120 frames: VU1, self-test OAM, dois hashes,
+ciclos e instruções aprovados; janela 60, core 102,07 → 98,54
+ms/frame, FPS 9,72 → 10,07. Os cenários de fade/captura de 120
+frames também passam na build combinada.
+
+A suíte portátil PROFILE_LEVEL=2 da versão combinada passou.
+A CI be025bc (run 49682204467) ficou verde, e os três artefatos
+oficiais Release, L1 e L2 foram baixados e executados no PCSX2
+por 60 frames com CT16 809CADC5 / E4EF2DC5, ciclos 33.611.400,
+revisão be025bca143e clean, respectivos níveis 0/1/2 e VU1
+aprovada. Os testes MMI nativos não substituem validação física.
+
+Relatórios: [OAM menu](benchmarks/2026-12-15-oam-mmi-menu.json),
+[OAM sem input](benchmarks/2026-12-15-oam-mmi-no-input.json),
+[fixture OBJ](benchmarks/2026-12-15-fixture-oam.json),
+[combinado fade](benchmarks/2026-12-15-combined-fade.json),
+[combinado captura](benchmarks/2026-12-15-combined-capture.json).
+
+A build local combinada também foi compilada separadamente em
+Release e L1 com o Makefile corrigido, em diretórios de objetos
+independentes. Ambas chegaram ao frame 60 dos fixtures OBJ e
+captura com os hashes de referência e VU1 aprovada; o self-test
+OAM foi aprovado também nas duas variantes. PROFILE L2 validou
+120 frames dos mesmos fixtures. [Resultados por variante](benchmarks/2026-12-15-combined-variants.json).
+
+**Build combinada:** fade + OAM MMI, perfil L2, sem alterar
+quantum, frameskip, VU1 ou velocidade do DS. Chegou a 1500
+frames sem input (25/25 CT16/ciclos/CPU) e a 1020 no menu
+(17/17 CT16/ciclos; 16/17 janelas com CPU equivalente;
+diferença de 19 instruções ARM9 na janela 780, excluída da
+comparação). As janelas estáveis após 840 passam integralmente
+no gate de carga. Input por teclado do host não é sincronizado
+ao ciclo do DS.
+
+| Janela, cenário | Core ms base → combinada | FPS base → combinada |
+| --- | --- | --- |
+| 600, menu/transição | 196,55 → 191,74 | 5,07 → 5,19 |
+| 900, menu | 202,76 → 199,46 | 4,91 → 4,99 |
+| 960, menu | 215,08 → 212,10 | 4,63 → 4,70 |
+| 1020, menu | 220,44 → 216,94 | 4,52 → 4,59 |
+| 1380, sem input | 157,51 → 153,33 | 6,31 → 6,49 |
+| 1500, sem input | 137,93 → 134,48 | 7,21 → 7,39 |
+
+FPS acumulado: menu 6,35 → 6,42; sem input 8,34 → 8,46.
+São observações de uma execução A/B com o mesmo perfil
+e checkpoints, não medidas estatísticas nem hardware real.
+A confirmação física continua pendente. [Menu combinado](benchmarks/2026-12-15-combined-menu.json)
+e [sem input combinado](benchmarks/2026-12-15-combined-no-input.json).

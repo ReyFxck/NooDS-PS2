@@ -1,0 +1,355 @@
+{
+  "scenario": "combined-fade-oam-fade",
+  "measure_from": 0,
+  "scope": "PCSX2 guest observations; not physical PS2 timing",
+  "baseline": {
+    "elf_sha256": "d2c9316beed6ddf0eddc94108388c1e11f83daf7ec71b88fc712726ba46208be",
+    "status": "target-reached",
+    "revision": "ca3bffb67830",
+    "build_state": "dirty",
+    "profile_level": 2,
+    "vu1_self_test": "passed",
+    "checkpoints": [
+      {
+        "frame": 60,
+        "top": "A7039DC5",
+        "bottom": "E4EF2DC5",
+        "cycles": 33611400
+      },
+      {
+        "frame": 120,
+        "top": "A7039DC5",
+        "bottom": "E4EF2DC5",
+        "cycles": 67222800
+      }
+    ],
+    "windows": [
+      {
+        "end_frame": 60,
+        "fps": 10.51,
+        "coreMs": 94.38,
+        "coreExIoMs": 94.38,
+        "romIoMs": 0.0,
+        "arm9Instr": 11017070,
+        "arm7Instr": 5508535,
+        "gpu2dAMs": 45.04,
+        "gpu2dBMs": 44.29,
+        "gpu3dMs": 0.0,
+        "spuMs": 0.13,
+        "schedulerMs": 1.871,
+        "idleArm9Instr": 11017070,
+        "idleArm7Instr": 5508535
+      },
+      {
+        "end_frame": 120,
+        "fps": 10.5,
+        "coreMs": 94.38,
+        "coreExIoMs": 94.38,
+        "romIoMs": 0.0,
+        "arm9Instr": 11203800,
+        "arm7Instr": 5601900,
+        "gpu2dAMs": 45.07,
+        "gpu2dBMs": 44.32,
+        "gpu3dMs": 0.0,
+        "spuMs": 0.13,
+        "schedulerMs": 1.912,
+        "idleArm9Instr": 11203800,
+        "idleArm7Instr": 5601900
+      }
+    ]
+  },
+  "candidate": {
+    "elf_sha256": "b6994d4989e5ec567b39d3736e04966147bb84fd4597efd20166f77b6fe3a1c6",
+    "status": "target-reached",
+    "revision": "d4f762449e78",
+    "build_state": "dirty",
+    "profile_level": 2,
+    "vu1_self_test": "passed",
+    "checkpoints": [
+      {
+        "frame": 60,
+        "top": "A7039DC5",
+        "bottom": "E4EF2DC5",
+        "cycles": 33611400
+      },
+      {
+        "frame": 120,
+        "top": "A7039DC5",
+        "bottom": "E4EF2DC5",
+        "cycles": 67222800
+      }
+    ],
+    "windows": [
+      {
+        "end_frame": 60,
+        "fps": 19.76,
+        "coreMs": 49.79,
+        "coreExIoMs": 49.79,
+        "romIoMs": 0.0,
+        "arm9Instr": 11017070,
+        "arm7Instr": 5508535,
+        "gpu2dAMs": 0.53,
+        "gpu2dBMs": 44.34,
+        "gpu3dMs": 0.0,
+        "spuMs": 0.12,
+        "schedulerMs": 1.908,
+        "idleArm9Instr": 11017070,
+        "idleArm7Instr": 5508535
+      },
+      {
+        "end_frame": 120,
+        "fps": 19.75,
+        "coreMs": 49.79,
+        "coreExIoMs": 49.79,
+        "romIoMs": 0.0,
+        "arm9Instr": 11203800,
+        "arm7Instr": 5601900,
+        "gpu2dAMs": 0.55,
+        "gpu2dBMs": 44.33,
+        "gpu3dMs": 0.0,
+        "spuMs": 0.14,
+        "schedulerMs": 1.916,
+        "idleArm9Instr": 11203800,
+        "idleArm7Instr": 5601900
+      }
+    ]
+  },
+  "comparison": {
+    "status": "checkpoints-match",
+    "common_checkpoints": 2
+  },
+  "workload": {
+    "status": "equivalent-workload",
+    "windows": 2
+  },
+  "matched_windows": [
+    {
+      "end_frame": 60,
+      "samples": 1,
+      "metrics": {
+        "fps": {
+          "baseline_median": 10.51,
+          "candidate_median": 19.76,
+          "baseline_range": [
+            10.51,
+            10.51
+          ],
+          "candidate_range": [
+            19.76,
+            19.76
+          ]
+        },
+        "coreMs": {
+          "baseline_median": 94.38,
+          "candidate_median": 49.79,
+          "baseline_range": [
+            94.38,
+            94.38
+          ],
+          "candidate_range": [
+            49.79,
+            49.79
+          ]
+        },
+        "coreExIoMs": {
+          "baseline_median": 94.38,
+          "candidate_median": 49.79,
+          "baseline_range": [
+            94.38,
+            94.38
+          ],
+          "candidate_range": [
+            49.79,
+            49.79
+          ]
+        },
+        "gpu2dAMs": {
+          "baseline_median": 45.04,
+          "candidate_median": 0.53,
+          "baseline_range": [
+            45.04,
+            45.04
+          ],
+          "candidate_range": [
+            0.53,
+            0.53
+          ]
+        },
+        "gpu2dBMs": {
+          "baseline_median": 44.29,
+          "candidate_median": 44.34,
+          "baseline_range": [
+            44.29,
+            44.29
+          ],
+          "candidate_range": [
+            44.34,
+            44.34
+          ]
+        },
+        "gpu3dMs": {
+          "baseline_median": 0.0,
+          "candidate_median": 0.0,
+          "baseline_range": [
+            0.0,
+            0.0
+          ],
+          "candidate_range": [
+            0.0,
+            0.0
+          ]
+        },
+        "romIoMs": {
+          "baseline_median": 0.0,
+          "candidate_median": 0.0,
+          "baseline_range": [
+            0.0,
+            0.0
+          ],
+          "candidate_range": [
+            0.0,
+            0.0
+          ]
+        },
+        "spuMs": {
+          "baseline_median": 0.13,
+          "candidate_median": 0.12,
+          "baseline_range": [
+            0.13,
+            0.13
+          ],
+          "candidate_range": [
+            0.12,
+            0.12
+          ]
+        },
+        "schedulerMs": {
+          "baseline_median": 1.871,
+          "candidate_median": 1.908,
+          "baseline_range": [
+            1.871,
+            1.871
+          ],
+          "candidate_range": [
+            1.908,
+            1.908
+          ]
+        }
+      }
+    },
+    {
+      "end_frame": 120,
+      "samples": 1,
+      "metrics": {
+        "fps": {
+          "baseline_median": 10.5,
+          "candidate_median": 19.75,
+          "baseline_range": [
+            10.5,
+            10.5
+          ],
+          "candidate_range": [
+            19.75,
+            19.75
+          ]
+        },
+        "coreMs": {
+          "baseline_median": 94.38,
+          "candidate_median": 49.79,
+          "baseline_range": [
+            94.38,
+            94.38
+          ],
+          "candidate_range": [
+            49.79,
+            49.79
+          ]
+        },
+        "coreExIoMs": {
+          "baseline_median": 94.38,
+          "candidate_median": 49.79,
+          "baseline_range": [
+            94.38,
+            94.38
+          ],
+          "candidate_range": [
+            49.79,
+            49.79
+          ]
+        },
+        "gpu2dAMs": {
+          "baseline_median": 45.07,
+          "candidate_median": 0.55,
+          "baseline_range": [
+            45.07,
+            45.07
+          ],
+          "candidate_range": [
+            0.55,
+            0.55
+          ]
+        },
+        "gpu2dBMs": {
+          "baseline_median": 44.32,
+          "candidate_median": 44.33,
+          "baseline_range": [
+            44.32,
+            44.32
+          ],
+          "candidate_range": [
+            44.33,
+            44.33
+          ]
+        },
+        "gpu3dMs": {
+          "baseline_median": 0.0,
+          "candidate_median": 0.0,
+          "baseline_range": [
+            0.0,
+            0.0
+          ],
+          "candidate_range": [
+            0.0,
+            0.0
+          ]
+        },
+        "romIoMs": {
+          "baseline_median": 0.0,
+          "candidate_median": 0.0,
+          "baseline_range": [
+            0.0,
+            0.0
+          ],
+          "candidate_range": [
+            0.0,
+            0.0
+          ]
+        },
+        "spuMs": {
+          "baseline_median": 0.13,
+          "candidate_median": 0.14,
+          "baseline_range": [
+            0.13,
+            0.13
+          ],
+          "candidate_range": [
+            0.14,
+            0.14
+          ]
+        },
+        "schedulerMs": {
+          "baseline_median": 1.912,
+          "candidate_median": 1.916,
+          "baseline_range": [
+            1.912,
+            1.912
+          ],
+          "candidate_range": [
+            1.916,
+            1.916
+          ]
+        }
+      }
+    }
+  ]
+}

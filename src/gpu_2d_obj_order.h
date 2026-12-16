@@ -4,6 +4,86 @@
 #include "gpu_2d_math.h"
 #include <algorithm>
 
+// Both palettes/attributes and affine coefficients can be mutated between
+// scanlines by CPU or DMA. Compare all 1024 bytes, exactly as memcmp did;
+// no generation counter, checksum, or assumptions about write paths.
+#if defined(NOODS_PS2) && defined(__mips__) && !defined(NOODS_PS2_PORTABLE_TEST)
+#include <cstdio>
+
+inline bool gpu2dOamEqualNative(const uint8_t *a,const uint8_t *b)
+{
+    const uint8_t *end=a+1024;
+    unsigned equal;
+    // Compare 64 bytes per iteration. XOR each 128-bit lane, OR the
+    // differences, then bring the upper half down before the scalar test.
+    // Inputs must both be 16-byte aligned. No access beyond the snapshot.
+    asm volatile(
+        ".set push\n\t"
+        ".set noreorder\n\t"
+        "1: lq $8, 0(%[a])\n\t"
+        "lq $9, 0(%[b])\n\t"
+        "lq $10, 16(%[a])\n\t"
+        "lq $11, 16(%[b])\n\t"
+        "pxor $8, $8, $9\n\t"
+        "pxor $10, $10, $11\n\t"
+        "lq $9, 32(%[a])\n\t"
+        "lq $11, 32(%[b])\n\t"
+        "por $8, $8, $10\n\t"
+        "pxor $9, $9, $11\n\t"
+        "lq $10, 48(%[a])\n\t"
+        "lq $11, 48(%[b])\n\t"
+        "por $8, $8, $9\n\t"
+        "pxor $10, $10, $11\n\t"
+        "por $8, $8, $10\n\t"
+        "pcpyud $9, $8, $8\n\t"
+        "or $8, $8, $9\n\t"
+        "bnez $8, 2f\n\t"
+        "nop\n\t"
+        "addiu %[a], %[a], 64\n\t"
+        "addiu %[b], %[b], 64\n\t"
+        "bne %[a], %[end], 1b\n\t"
+        "nop\n\t"
+        "li %[equal], 1\n\t"
+        "b 3f\n\t"
+        "nop\n\t"
+        "2: move %[equal], $zero\n\t"
+        "3: .set pop\n\t"
+        : [a] "+&r"(a), [b] "+&r"(b), [equal] "=&r"(equal)
+        : [end] "r"(end)
+        : "$8", "$9", "$10", "$11", "memory");
+    return equal!=0;
+}
+
+inline bool gpu2dOamWideReady()
+{
+    static const bool valid=[]() {
+        alignas(16) uint8_t a[1024],b[1024];
+        for (unsigned i=0;i<1024;++i) a[i]=b[i]=uint8_t(i*29u+7u);
+        bool ok=gpu2dOamEqualNative(a,b);
+        // Probe each byte, including both halves of every 128-bit lane.
+        for (unsigned i=0;i<1024 && ok;++i)
+        {
+            b[i]^=uint8_t(1u<<(i&7));
+            ok=!gpu2dOamEqualNative(a,b);
+            b[i]=a[i];
+        }
+        std::printf("[PS2] OAM MMI equality self-test %s\n",ok?"passed":"failed; using memcmp");
+        return ok;
+    }();
+    return valid;
+}
+#endif
+
+inline bool gpu2dOamEqual(const uint8_t *a,const uint8_t *b)
+{
+#if defined(NOODS_PS2) && defined(__mips__) && !defined(NOODS_PS2_PORTABLE_TEST)
+    if (!((reinterpret_cast<uintptr_t>(a)|reinterpret_cast<uintptr_t>(b))&15u) &&
+        gpu2dOamWideReady())
+        return gpu2dOamEqualNative(a,b);
+#endif
+    return std::memcmp(a,b,1024)==0;
+}
+
 struct Gpu2DObjLineBucket
 {
     uint8_t windowCount = 0;
