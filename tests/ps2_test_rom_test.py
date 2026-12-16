@@ -24,6 +24,11 @@ class FixtureTest(unittest.TestCase):
         self.assertNotEqual(build_rom("text"), build_rom("fade-a"))
         self.assertNotEqual(build_rom("fade-a"), build_rom("capture-a"))
         self.assertNotEqual(build_rom("text"), build_rom("obj"))
+        self.assertEqual(expected_ct16_hashes("halt9"), expected_ct16_hashes())
+        self.assertEqual(expected_ct16_hashes("halt7"), expected_ct16_hashes())
+        self.assertEqual(expected_ct16_hashes("window"), ["AB8485C5", "A53967C5"])
+        self.assertIn(struct.pack("<I",0xEE070F90),build_rom("halt9"))
+        self.assertGreater(struct.unpack_from("<I",build_rom("halt7"),0x3C)[0],4)
         with self.assertRaises(ValueError):
             build_rom("invalid")
 

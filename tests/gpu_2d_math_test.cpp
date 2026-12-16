@@ -146,6 +146,15 @@ bool testUniformActions()
             const int expected=t==4?-1:int(mode==1 && (control&(1u<<t)) &&
                 (control&(1u<<(8+l))));
             if (gpu2dUniformAlphaAction4(a+1,b+1,actions)!=expected) return false;
+            for (unsigned mask=0;mask<16;++mask)
+            {
+                uint8_t window[6]={0,0,0,0,0,0};
+                for (unsigned j=0;j<4;++j)
+                    window[j+1]=static_cast<uint8_t>(0x03u|((mask&(1u<<j))?0x20u:0));
+                const int expectedWindow=mask==0 ? 0 : mask==15 ? expected : -1;
+                if (gpu2dWindowAlphaAction4(a+1,b+1,actions,window+1)!=expectedWindow)
+                    return false;
+            }
             for (int j=1;j<=4;++j)
             {
                 a[j]=(t+1)%6;

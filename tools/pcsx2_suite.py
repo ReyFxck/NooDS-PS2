@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from make_ps2_3d_test_rom import build_rom
+from make_ps2_test_rom import build_rom as build_2d_rom
 
 ROOT = Path(__file__).resolve().parent
 # Original homebrew fixtures. The personal cases require an explicit selection.
@@ -18,6 +19,9 @@ FIXTURES = {
     "8bpp-aa-decal": dict(bits=8, aa=True, mode=1),
     "perspective-z": dict(perspective=True),
     "perspective-w-aa": dict(perspective=True, w_buffer=True, aa=True),
+    "text-window": dict(scenario="window"),
+    "idle-arm9-halted": dict(scenario="halt9"),
+    "idle-arm7-halted": dict(scenario="halt7"),
 }
 PERSONAL = ("personal-no-input", "personal-battle-menu")
 CASES = tuple(FIXTURES) + PERSONAL
@@ -54,7 +58,9 @@ def run_suite(args, runner=subprocess.run):
                 workload = Path(tmp)
                 for leaf in ("bios9.bin", "bios7.bin", "firmware.bin"):
                     shutil.copyfile(args.workload / leaf, workload / leaf)
-                (workload / "game.nds").write_bytes(build_rom(**FIXTURES[name]))
+                options = FIXTURES[name]
+                data = build_2d_rom(**options) if "scenario" in options else build_rom(**options)
+                (workload / "game.nds").write_bytes(data)
             else:
                 workload = args.workload
             print(f"=== {name} ===", flush=True)

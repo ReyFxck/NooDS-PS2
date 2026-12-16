@@ -793,7 +793,9 @@ void Gpu2D::drawScanline(int line, bool rawRequired)
                     {
                         const int action = effectsUnmasked ?
                             gpu2dUniformAlphaAction4(blendBits[0] + base,
-                                blendBits[1] + base, blendActions) : -1;
+                                blendBits[1] + base, blendActions) :
+                            gpu2dWindowAlphaAction4(blendBits[0] + base,
+                                blendBits[1] + base, blendActions, windowMask + base);
                         if (action == 0)
                         {
                             // No color effect on this four-pixel group.

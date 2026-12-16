@@ -23,7 +23,7 @@ class SuiteTest(unittest.TestCase):
                 baseline=root / "base", candidate=root / "new",
                 workload=private, out=root / "out", timeout=600, repeat=2,
                 variants=["level2"], no_xvfb=True,
-                case=["perspective-z", "perspective-w-aa", PERSONAL[1]])
+                case=["perspective-z", "perspective-w-aa", "text-window", PERSONAL[1]])
             calls = []
             def fake(cmd, check):
                 self.assertFalse(check)
@@ -32,9 +32,10 @@ class SuiteTest(unittest.TestCase):
                 self.assertIn("--require-matching-checkpoints",cmd)
                 workload = Path(cmd[cmd.index("--workload") + 1])
                 calls.append(workload)
-                if len(calls) <= 2:
+                if len(calls) <= 3:
                     self.assertNotEqual(workload, private)
-                    self.assertEqual((workload / "game.nds").read_bytes()[:12], b"NOODS 3DTEST")
+                    expected = b"NOODS 2DTEST" if len(calls)==3 else b"NOODS 3DTEST"
+                    self.assertEqual((workload / "game.nds").read_bytes()[:12], expected)
                     self.assertFalse((workload / "game.sav").exists())
                     self.assertEqual(cmd[cmd.index("--frames")+1], "120")
                 else:
@@ -44,13 +45,15 @@ class SuiteTest(unittest.TestCase):
                     self.assertEqual(cmd[cmd.index("--measure-from")+1], "360")
                 return SimpleNamespace(returncode=1 if len(calls)==2 else 0)
             self.assertEqual(run_suite(args, fake), 1)
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 4)
             self.assertFalse(calls[0].exists())
             self.assertFalse(calls[1].exists())
+            self.assertFalse(calls[2].exists())
             self.assertTrue(private.exists())
             summary = json.loads((args.out / "suite-summary.json").read_text())
             self.assertEqual(summary["perspective-z"]["status"], "passed")
             self.assertEqual(summary["perspective-w-aa"]["status"], "failed")
+            self.assertEqual(summary["text-window"]["status"], "passed")
             self.assertEqual(summary[PERSONAL[1]]["status"], "passed")
             self.assertNotIn(str(private), json.dumps(summary))
             self.assertEqual(case_command(args,PERSONAL[0],private)[-1],
