@@ -701,12 +701,15 @@ Os resultados por janela e as limitações estão no manual PCSX2.
   fora desses limites usam o rasterizador geral. Item 59 passa de A
   para P: perspectiva geral, translucidez e outros formatos ainda faltam.
 - O caminho 4 bpp linear antigo volta a ser testado antes da classificação
-  de rejeições da extensão, reduzindo trabalho desnecessário.
+  de rejeições da extensão, reduzindo trabalho desnecessário. A seleção
+  linear/perspectiva ocorre por span em duas especializações do shader,
+  evitando o custo por pixel detectado na regressão do Battle Menu.
 - Testes de 109 frames completos e 3.270.750 pixels variados; fixtures
   originais de perspectiva Z e W + AA com resultados nativos equivalentes.
   A verificação sintática de produção inclui GPU3D em release, L1 e L2.
 - Bateria PCSX2 sequencial de cinco fixtures originais, com cenários
   opcionais de ROM pessoal. Gate de regressão explícito no exportador:
   exige VU1 aprovado, mesmo perfil, checkpoints e trabalho ARM9/ARM7
-  iguais antes de comparar duração de core/GPU3D. Os itens 98–100
+  iguais antes de comparar duração de core/GPU3D. Novos campos de fase
+  GPU2D A/B e pressão JIT nos relatórios orientam o próximo lote. Os itens 98–100
   permanecem P até ampliar a cobertura e validar em hardware real.

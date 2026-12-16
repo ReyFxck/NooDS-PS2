@@ -895,7 +895,8 @@ Release e Profile L1 da candidata também passaram no fixture de
 ### Lote — perspectiva indexada exata
 
 Baseline master `66af19e1f1fc` (ELF `0ed2cc08b2d1`), candidata
-`4a7bab45a6e1` (CI 49830425103). PCSX2 Qt 2.8.2, clock nominal,
+`4a7bab45a6e1` (CI 49830425103, banner ELF de merge de teste
+`f174d5913b9e`). PCSX2 Qt 2.8.2, clock nominal,
 Instant VU1 desligado, sem frameskip. O passo de perspectiva de 8 bits
 atualiza o resto em vez de calcular a divisão a cada pixel. O caminho
 direto é habilitado apenas para spans opacos indexados de 2/4/8 bpp,
@@ -951,3 +952,95 @@ ausente/zero no baseline. O limiar é escolhido explicitamente pelo
 operador (nenhum limiar implícito); não usar tempos do PCSX2 como
 medida de hardware real. Os resultados do runner e as entradas
 permanecem privados; versionar somente o JSON sanitizado.
+
+#### ROM pessoal — sequência sem input (1500 frames)
+
+Ambas as revisões alcançaram 1500 frames com VU1 aprovado, 25/25
+checkpoints CT16/ciclos e 25/25 janelas ARM9/ARM7 iguais. Descartadas
+as seis janelas até frame 360 da análise de tempo:
+core médio 99,49 → 98,40 ms/f (-1,09%); GPU3D 4,86 → 3,90 ms/f
+(-19,69%). Nas janelas com frame final de 1020 a 1500, a média
+GPU3D foi 9,24 → 7,22 ms/f (-21,90%). A candidata processou
+13.483 spans de perspectiva e 1.880.819 pixels candidatos; as
+coberturas ARM9/ARM7 e contadores de fallback do dynarec não mudaram.
+FPS final 8,95 → 8,95; não há ganho universal de FPS e o objetivo de
+velocidade nativa (~60 FPS) segue aberto. A comparação passou os
+limiares do gate de core (2%) e GPU3D (0%).
+[Relatório sem input](benchmarks/2026-12-16-perspective-no-input.json).
+
+As novas métricas sanitizadas também expõem fases estimadas de
+GPU2D A/B, contagens de composição/texturas/sprites, cobertura JIT,
+misses de compilação e fallbacks por orçamento. O perfil de menu
+da baseline (11 janelas após frame 360) indica custo estimado de
+tiles/texto de cerca de 25,3 ms/f somando os dois motores; composição
+cerca de 14,5 ms/f; ARM9, em média, ~15.197 fallbacks por orçamento
+por janela. Essas estimativas de amostragem não devem ser somadas
+a tempos de outras categorias sem verificar sobreposição. Próximos
+alvos: tiles/composição 2D e custo de prefixos/limites de eventos
+ARM9, preservando a precisão.
+
+#### Regressão de menu encontrada na primeira candidata
+
+A sequência com entradas externas alcançou 1020 frames nas duas
+revisões, 17/17 checkpoints CT16/ciclos e trabalho ARM9/ARM7 equivalente
+nas 11 janelas medidas. Entretanto, a GPU3D média aumentou de
+12,71 para 13,42 ms/f (+5,61%) e o core de 138,66 para 139,46
+ms/f (+0,57%). O gate GPU3D rejeitou a primeira candidata.
+Os trechos de 8bpp linear (600–780) sofreram aumento consistente
+de custo; não atribuir ganho de FPS no menu à primeira implementação.
+O relatório dessa regressão é preservado para comparação:
+[Menu de batalha — primeira candidata](benchmarks/2026-12-16-perspective-battle-menu.json).
+
+A revisão seguinte seleciona a interpolação linear ou de perspectiva
+uma vez por span, com duas especializações por constante do mesmo shader,
+eliminando os ramos de interpolação por pixel do caminho linear.
+A suíte diferencial de 109 frames voltou a passar; a qualificação nativa
+da revisão seguinte é documentada separadamente.
+
+A execução real da bateria (`--case perspective-z --variants level2`)
+também passou na primeira candidata: dois boots independentes, 120
+frames por lado, VU1 e gates de checkpoints/trabalho aprovados. O
+teste unitário da bateria cobre a continuidade após falha, geração de
+fixtures em diretório temporário e limpeza dos dados privados; os
+demais cenários foram executados diretamente pelo runner nativo.
+
+#### Segunda candidata — correção do caminho linear
+
+Revisão `e55bc4aedb43` (CI 49832148226 verde, banner ELF de merge de
+teste `634142b24a4e`). A mesma sequência Battle Menu atingiu 1020
+frames, 17/17 CT16/ciclos iguais e 11/11 janelas de CPU medidas
+equivalentes. GPU3D média 12,71 → 12,41 ms/f (-2,35%), core
+138,66 → 138,42 ms/f (-0,18%). FPS final 5,05 → 5,05.
+Nos quatro trechos lineares (600–780), o custo regressivo da primeira
+candidata foi removido: 12,77 → 12,72, 17,81 → 17,75,
+17,83 → 17,72 e 6,83 → 6,80 ms/f. Há pequenas variações positivas
+nos frames 960/1020, mas a média completa passou ambos os gates.
+[Menu de batalha — correção](benchmarks/2026-12-16-perspective-split-battle-menu.json).
+
+Na segunda candidata, os dois fixtures novamente alcançaram 120 frames,
+VU1 aprovado, 2/2 hashes/ciclos e janelas ARM9/ARM7 iguais em cada.
+Médias das janelas L2:
+
+| Fixture | GPU3D ms/f base → revisão corrigida | Core ms/f base → revisão corrigida |
+| --- | --- | --- |
+| Perspectiva Z | 37,79 → 23,00 (-39,15%) | 184,99 → 170,41 |
+| Perspectiva W + AA | 42,93 → 27,26 (-36,51%) | 190,21 → 174,73 |
+
+Gates de core e GPU3D aprovados em ambos.
+[Z corrigido](benchmarks/2026-12-16-perspective-split-z.json) ·
+[W + AA corrigido](benchmarks/2026-12-16-perspective-split-w.json).
+
+A segunda candidata também repetiu a sessão pessoal sem input de 1500
+frames, VU1 aprovado, com os 25/25 checkpoints CT16/ciclos e 25/25
+janelas ARM9/ARM7 iguais à baseline. Após frame 360:
+core 99,49 → 98,29 ms/f (-1,21%); GPU3D 4,86 → 3,82 ms/f
+(-21,42%). FPS final 8,95 → 8,95. A correção preservou os 13.483
+spans de perspectiva e 1.880.819 pixels candidatos. Ambos os gates
+passaram. [Regressão longa corrigida](benchmarks/2026-12-16-perspective-split-no-input.json).
+
+Release e Level 1 da revisão corrigida também atingiram 60 frames no
+fixture W + AA, VU1 aprovado, CT16 AAB3FC0A / F30D5DC5 e ciclos
+33.611.400 em ambas, iguais ao Level 2. Os quatro ELFs e testes
+portáteis foram aprovados na CI 49832148226. A saída de áudio do
+anfitrião é nula nesse preset, portanto não concluir ausência de
+underruns ou qualidade de áudio física a partir desses testes.
