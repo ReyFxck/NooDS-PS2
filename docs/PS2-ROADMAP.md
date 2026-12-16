@@ -7,7 +7,8 @@ código e dos logs disponíveis; não é uma transcrição literal do chat anter
 **Objetivo imediato:** intro/cutscenes 2D estáveis, avançando rumo à velocidade
 nativa de aproximadamente 60 FPS. Não alterar a velocidade interna do DS,
 pular quadros ou reduzir a qualidade para aparentar um ganho. Manter o modo
-preciso de agendamento. Adiar novos trabalhos de 3D/VU por enquanto.
+preciso de agendamento. Retomar melhorias 3D somente quando os perfis
+mostrarem ganho verificável; VU e qualidade seguem sem mudanças.
 
 **Legenda:** I = implementado no código (não significa que toda a área esteja
 completa nem que o ganho no PS2 tenha sido medido); P = parcial/em evolução;
@@ -107,21 +108,21 @@ validação nos dispositivos físicos/HostFS ainda são pendentes.
 | 54 | Uso de MMI/scratchpad onde houver ganho comprovado | P |
 | 55 | Comparação pixel a pixel, testes de cenas e 60 FPS | P |
 
-## GPU 3D/VU — 56–66 (novas melhorias adiadas)
+## GPU 3D/VU — 56–66 (retomada seletiva baseada em perfis)
 
 | Nº | Tarefa | Estado |
 |---:|---|:---:|
-| 56 | Rasterização MMI e desenho de polígonos | A |
+| 56 | Rasterização MMI e desenho de polígonos | P |
 | 57 | Profundidade e rejeição de fragmentos | A |
-| 58 | Cache de texturas/paletas e formatos | A |
+| 58 | Cache de texturas/paletas e formatos | P |
 | 59 | Interpolação de perspectiva e coordenadas | A |
-| 60 | Iluminação, material e shading | A |
+| 60 | Iluminação, material e shading | P |
 | 61 | Alpha, translucidez e ordem de composição | A |
 | 62 | Antialiasing, fog e sombras | A |
 | 63 | VU0/VU1, transformação e qualificação exata | A |
 | 64 | Transferência EE/VU e redução de sincronização | A |
 | 65 | GS, renderização híbrida e fallback de precisão | A |
-| 66 | Benchmark 3D e equivalência em hardware | A |
+| 66 | Benchmark 3D e equivalência em hardware | P |
 
 ## Áudio — 67–73
 
@@ -651,3 +652,24 @@ alterados durante o frame. Fixture original de dois sprites
 verifica as duas telas em ELF real. Os itens 54 e 55 seguem
 parciais: outras rotinas MMI e a meta de velocidade nativa ainda
 não foram concluídas.
+
+### Lote 3D — spans indexados de 4 bpp (56, 58, 60, 66, 89, 95)
+
+O rasterizador síncrono usa um caminho específico para textura indexada
+de 4 bits dentro de um banco, paleta contígua, iluminação plana,
+interpolação linear, modulação opaca, sem AA e profundidade estrita.
+O resto permanece no caminho geral. Cache de até 16 cores moduladas por
+span; stepper de coordenadas, profundidade e atributos preservados.
+37 cenas portáteis comparadas pixel a pixel com a referência, com
+12 cenas focadas em índices, transparência, repetição, espelhamento,
+profundidade W/Z e fallbacks. Testes nativos usam VU1 estrito.
+
+Sem input, 25/25 checkpoints e janelas com CPU equivalente. Na janela
+final (1500), GPU3D 37,54 → 12,88 ms/frame e FPS 7,39 → 9,01.
+No Battle Menu a condição não ocorreu: FPS acumulado permaneceu 6,42,
+17/17 CT16/ciclos; janelas 780 e 900 têm diferenças de contagem ARM9
+compatíveis com a sequência externa de input (excluídas das comparações
+de carga). O novo fixture 3D original e o parsing de métricas por
+janela complementam o laboratório. Os itens 56, 58, 60 e 66 foram
+retomados como parciais, não concluídos. MMI, AA, perspectiva,
+formatos adicionais e validação em console físico permanecem pendentes.

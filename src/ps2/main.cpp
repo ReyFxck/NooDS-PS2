@@ -1300,6 +1300,10 @@ void logGpu3DDetailProfile(const Gpu3DDetailProfile &p)
         static_cast<unsigned long long>(p.fogPixels),
         static_cast<unsigned long long>(p.edgePixels));
 
+    PS2_LOG("[PS2][PROF] gpu3d-indexed-span: calls=%llu pixels=%llu\n",
+        static_cast<unsigned long long>(p.indexedSpanCalls),
+        static_cast<unsigned long long>(p.indexedSpanPixels));
+
     const double clearAvgUs = p.scanlineTimingSamples
         ? static_cast<double>(p.clearTicks) * 1000000.0 /
             CLOCKS_PER_SEC /

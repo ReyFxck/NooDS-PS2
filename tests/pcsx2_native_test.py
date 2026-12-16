@@ -57,6 +57,24 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(windows, [{"end_frame": 60, "fps": 6.2,
                                    "gpu2dAMs": 15.13, "arm9Instr": 123}])
 
+    def test_gpu3d_detail_windows(self):
+        summary = "[PS2][SUMMARY] fps=6.2 arm9Instr=123\n"
+        detail = ("[PS2][PROF] gpu3d-detail: polygonCalls=6 sampledPixels=9 linear=7 perspective=2\n"
+                  "[PS2][PROF] gpu3d-pixel: texture=9 fmt3=8 fmt4=1 private=42\n"
+                  "[PS2][PROF] gpu3d-phase-detail: polygonAvgUs=123.45\n"
+                  "[PS2][PROF] gpu3d-indexed-span: calls=4 pixels=8\n")
+        # The middle checkpoint lacks a summary: never leak its detail to
+        # the following window, or pretend that absent counters are zero.
+        log = (BOOT + detail + summary + FRAME +
+               detail + FRAME.replace("frame=60", "frame=120") +
+               summary + FRAME.replace("frame=60", "frame=180"))
+        a, b = parse_native(log)["windows"]
+        self.assertEqual(a["gpu3dIndexedSpanCalls"], 4)
+        self.assertEqual(a["gpu3dTexture4bpp"], 8)
+        self.assertEqual(a["gpu3dPolygonAvgUs"], 123.45)
+        self.assertNotIn("private", a)
+        self.assertEqual(b, {"end_frame": 180, "fps": 6.2, "arm9Instr": 123})
+
     def test_vu1_status(self):
         self.assertEqual(parse_native(BOOT + FRAME)["vu1_self_test"], "not-observed")
         ok = "[VU1] Self-test passed; measuring exact batches."

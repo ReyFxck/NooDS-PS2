@@ -40,6 +40,7 @@ struct Gpu3DDetailProfile
     uint64_t polygonSamples = 0;
     uint64_t finishSamples = 0;
     uint64_t sampledPixels = 0;
+    uint64_t indexedSpanCalls = 0, indexedSpanPixels = 0;
     uint64_t linearPixels = 0;
     uint64_t perspectivePixels = 0;
     uint64_t depthTests = 0;

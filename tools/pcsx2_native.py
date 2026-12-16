@@ -53,6 +53,22 @@ LEVEL_RE = re.compile(r"Instrumentation: PROFILE level (\d+)")
 SUMMARY_RE = re.compile(r"\[PS2\]\[SUMMARY\] ([^\r\n]+)")
 NUMERIC_METRIC_RE = re.compile(r"(\w+)=(-?\d+(?:\.\d+)?)(?=\s|$)")
 
+# Profile detail is emitted before the summary and belongs to the following
+# checkpoint. Keep an allowlist rather than storing arbitrary log lines.
+GPU3D_PROFILE_RE = re.compile(
+    r"\[PS2\]\[PROF\] (gpu3d-detail|gpu3d-pixel|gpu3d-phase-detail|gpu3d-indexed-span): ([^\r\n]+)")
+GPU3D_FIELDS = {
+    "gpu3d-detail": {"polygonCalls": "gpu3dPolygonCalls", "sampledPixels": "gpu3dSampledPixels",
+                     "linear": "gpu3dLinearPixels", "perspective": "gpu3dPerspectivePixels",
+                     "depthFailBoth": "gpu3dDepthRejects"},
+    "gpu3d-pixel": {"texture": "gpu3dTextureSamples", "fmt3": "gpu3dTexture4bpp",
+                    "fmt4": "gpu3dTexture8bpp", "opaqueWrite": "gpu3dOpaqueWrites",
+                    "alphaReject": "gpu3dAlphaRejects"},
+    "gpu3d-phase-detail": {"clearAvgUs": "gpu3dClearAvgUs", "polygonAvgUs": "gpu3dPolygonAvgUs",
+                            "finishAvgUs": "gpu3dFinishAvgUs"},
+    "gpu3d-indexed-span": {"calls": "gpu3dIndexedSpanCalls", "pixels": "gpu3dIndexedSpanPixels"},
+}
+
 
 def parse_native(log):
     frames = [{"frame": int(f), "top": top.upper(), "bottom": bottom.upper(),
@@ -63,15 +79,23 @@ def parse_native(log):
     # a missing/truncated summary must not shift all following windows.
     windows = []
     metrics = None
-    for match in re.finditer(SUMMARY_RE.pattern + "|" + FRAME_RE.pattern, log):
+    detail = {}
+    for match in re.finditer(SUMMARY_RE.pattern + "|" + FRAME_RE.pattern + "|" +
+                             GPU3D_PROFILE_RE.pattern, log):
         if match.group(1) is not None:
             metrics = {k: float(v) if "." in v else int(v)
                        for k, v in NUMERIC_METRIC_RE.findall(match.group(1))
                        if k not in ("hotPc", "hotOpcode")}
+        elif match.group(6) is not None:
+            fields = GPU3D_FIELDS[match.group(6)]
+            for k, v in NUMERIC_METRIC_RE.findall(match.group(7)):
+                if k in fields:
+                    detail[fields[k]] = float(v) if "." in v else int(v)
         else:
             if metrics is not None:
-                windows.append({"end_frame": int(match.group(2)), **metrics})
+                windows.append({"end_frame": int(match.group(2)), **metrics, **detail})
             metrics = None
+            detail = {}
     rev = REV_RE.search(log)
     level = LEVEL_RE.search(log)
     phases = ("M0 bootstrap started", "M1 data path is alive", "Constructing NooDS core",

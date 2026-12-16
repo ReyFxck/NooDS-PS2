@@ -5,11 +5,12 @@ import json
 import re
 from pathlib import Path
 
-from pcsx2_native import compare_native, compare_workload, repeat_windows
+from pcsx2_native import compare_native, compare_workload, repeat_windows, GPU3D_FIELDS
 
 FIELDS = ("end_frame", "fps", "coreMs", "coreExIoMs", "romIoMs",
           "arm9Instr", "arm7Instr", "gpu2dAMs", "gpu2dBMs", "gpu3dMs",
-          "spuMs", "schedulerMs", "idleArm9Instr", "idleArm7Instr")
+          "spuMs", "schedulerMs", "idleArm9Instr", "idleArm7Instr") + tuple(
+              name for fields in GPU3D_FIELDS.values() for name in fields.values())
 
 
 def sanitized(result):

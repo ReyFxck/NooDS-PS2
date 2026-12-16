@@ -1406,6 +1406,105 @@ void Gpu3DRenderer::drawPolygon(int line, int polygonIndex, PaletteCache &palett
         !(polygon->sizeT&(polygon->sizeT-1u)) &&
         textureBytes<=0x20000u-(polygon->textureAddr&0x1FFFFu)
         ? getTexture(polygon->textureAddr) : nullptr;
+    // Opaque 4bpp modulation with flat lighting and linear ST needs neither
+    // the generic shader nor the second AA layer. Keep the exact depth and
+    // coordinate steppers; all other polygon types retain the general path.
+    if (directTexture && textureFormat == 3 && flatColor && linearFill &&
+        polygon->alpha == 63 && polygon->mode == 0 && !(disp3DCnt & BIT(4)) &&
+        !polygon->depthTestEqual && (polygon->wBuffer || linearZExact) &&
+        (polygon->paletteAddr & 0x3FFFu) <= 0x4000u - 32u)
+    {
+        const uint32_t startX = std::max(beginX, x1e);
+        const uint32_t stopX = std::min(endX, x4e);
+        if (startX >= stopX) return;
+        linearS.advanceBy(startX - x1);
+        linearT.advanceBy(startX - x1);
+        linearZ.advanceBy(startX - x1);
+        int32_t wDepth = static_cast<int32_t>(w1);
+        if (polygon->wBuffer)
+        {
+            if (polygon->wShift > 0) wDepth <<= polygon->wShift;
+            else if (polygon->wShift < 0) wDepth >>= -polygon->wShift;
+        }
+        uint32_t shaded[16];
+        unsigned valid = 0;
+        uint32_t *const colorLine = framebuffer[0] + line * 256;
+        int32_t *const depthLine = depthBuffer[0] + line * 256;
+        uint32_t *const attribLine = attribBuffer[0] + line * 256;
+        const uint32_t attribBase = (63u << 15) | (polygon->fog << 13) | polygon->id;
+        const unsigned red = (baseColor & 63u) + 1;
+        const unsigned green = ((baseColor >> 6) & 63u) + 1;
+        const unsigned blue = ((baseColor >> 12) & 63u) + 1;
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+        if (profileEnabled)
+        {
+            detailProfile.indexedSpanCalls++;
+            detailProfile.indexedSpanPixels += stopX - startX;
+        }
+#endif
+        for (uint32_t x = startX; x < stopX;
+            ++x, linearS.advance(), linearT.advance(), linearZ.advance())
+        {
+            const int32_t depth = polygon->wBuffer ? wDepth :
+                static_cast<int32_t>(linearZ.current());
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+            if (profileSampled)
+            {
+                detailProfile.sampledPixels++;
+                detailProfile.linearPixels++;
+                detailProfile.depthTests++;
+            }
+#endif
+            if (depthLine[x] <= depth)
+            {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+                if (profileSampled) detailProfile.depthFailBoth++;
+#endif
+                continue;
+            }
+            const int s = static_cast<int>(linearS.current()) - 0xFFFF;
+            const int t = static_cast<int>(linearT.current()) - 0xFFFF;
+            const unsigned us = gpu3dTextureCoord(s >> 4, polygon->sizeS, polygon->repeatS, polygon->flipS);
+            const unsigned ut = gpu3dTextureCoord(t >> 4, polygon->sizeT, polygon->repeatT, polygon->flipT);
+            const unsigned offset = (ut << textureSizeShiftS) + us;
+            const unsigned index = (directTexture[offset >> 1] >> ((us & 1u) * 4u)) & 15u;
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+            if (profileSampled)
+            {
+                detailProfile.textureSamples++;
+                detailProfile.textureFormat[3]++;
+            }
+#endif
+            if (!index && polygon->transparent0)
+            {
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+                if (profileSampled) detailProfile.alphaRejects++;
+#endif
+                continue;
+            }
+            if (!(valid & (1u << index)))
+            {
+                const uint32_t texel = rgba5ToRgba6((31u << 15) | gpu3dLoad16(basePalette, index * 2u));
+                const unsigned r = (((texel & 63u) + 1) * red - 1) >> 6;
+                const unsigned g = ((((texel >> 6) & 63u) + 1) * green - 1) >> 6;
+                const unsigned b = ((((texel >> 12) & 63u) + 1) * blue - 1) >> 6;
+                shaded[index] = BIT(26) | (63u << 18) | (b << 12) | (g << 6) | r;
+                valid |= 1u << index;
+            }
+            const bool edge = x <= x2 || x >= x3 || horizontal;
+            colorLine[x] = shaded[index];
+            depthLine[x] = depth;
+            attribLine[x] = (attribLine[x] & 0x0FC0) | attribBase | (edge << 14);
+#if defined(NOODS_PROFILE) && NOODS_PROFILE_LEVEL >= 2
+            if (profileSampled)
+            {
+                detailProfile.opaqueWrites++;
+                if (edge) detailProfile.edgePixels++;
+            }
+#endif
+        }
+        return;
+    }
     auto sampleTexture = [&](int s, int t)
     {
         if (reuseTexel && texelValid && s == lastS && t == lastT)

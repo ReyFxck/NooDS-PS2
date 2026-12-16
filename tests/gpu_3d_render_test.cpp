@@ -95,8 +95,9 @@ int main()
     std::vector<uint32_t> color(pixels), attrib(pixels);
     std::vector<int32_t> depth(pixels);
     unsigned varied = 0;
-    for (unsigned scene = 0; scene < 25; scene++)
+    for (unsigned scene = 0; scene < 37; scene++)
     {
+        const bool indexed = scene >= 25;
         core->gpu3D.polygonCountOut = scene == 24 ? 0 : count;
         for (int j = 0; j < count; j++)
         {
@@ -120,6 +121,14 @@ int main()
             p.depthTestEqual = j % 5 == 0;
             p.wBuffer = scene % 6 == 0;
             p.wShift = 0;
+            if (indexed)
+            {
+                p.mode = 0; p.alpha = 63; p.textureFmt = 3;
+                p.depthTestEqual = j % 13 == 0; // general-path control
+                p.wBuffer = (scene & 1) != 0;
+                p.wShift = p.wBuffer ? int(scene % 3) - 1 : 0;
+                if (j % 17 == 0) p.paletteAddr = 0x3FF0; // cross-bank fallback
+            }
             const int left = rnd() % 190, top = rnd() % 130;
             const int right = std::min(255, left + 16 + int(rnd() % 100));
             const int bottom = std::min(191, top + 12 + int(rnd() % 80));
@@ -131,8 +140,8 @@ int main()
                 Vertex &v = vertices[j][k];
                 v.x = xs[k]; v.y = ys[k];
                 v.z = 0x100000 + j * 0x2000 + int(rnd() & 0x1FFF);
-                v.w = (scene & 1) ? 1024 + (rnd() & 127) : 1024;
-                v.color = j & 1 ? flat : rnd() & 0x3FFFF;
+                v.w = (!indexed && (scene & 1)) ? 1024 + (rnd() & 127) : 1024;
+                v.color = indexed || (j & 1) ? flat : rnd() & 0x3FFFF;
                 v.s = (j % 5 == 1) ? 32 : int(rnd() % 256) - 64;
                 v.t = (j % 5 == 1) ? 32 : int(rnd() % 256) - 64;
             }
@@ -140,7 +149,7 @@ int main()
         r.writeClearColor(~0u, 0x001F001Fu | (scene & 1 ? 0x8000u : 0));
         r.writeClearDepth(0xFFFF, 0x7FFF);
         r.writeDisp3DCnt(0xFFFF, ((scene & 1) ? 8 : 0) |
-            ((scene & 2) ? 16 : 0) | ((scene & 4) ? 32 : 0) |
+            ((!indexed && (scene & 2)) ? 16 : 0) | ((scene & 4) ? 32 : 0) |
             ((scene & 8) ? 128 : 0) | ((scene & 16) ? 2 : 0));
         for (int i = 0; i < 32; i++)
         {
@@ -162,7 +171,14 @@ int main()
         std::copy(r.framebuffer[0], r.framebuffer[0] + pixels, color.begin());
         std::copy(r.depthBuffer[0], r.depthBuffer[0] + pixels, depth.begin());
         std::copy(r.attribBuffer[0], r.attribBuffer[0] + pixels, attrib.begin());
+#if NOODS_PROFILE_LEVEL >= 2
+        r.setProfileEnabled(true);
+        r.resetProfile();
+#endif
         render(false);
+#if NOODS_PROFILE_LEVEL >= 2
+        if (indexed) assert(r.getDetailProfile().indexedSpanCalls > 0);
+#endif
         for (int i = 0; i < pixels; i++)
         {
             if (r.framebuffer[0][i] != color[i] ||
@@ -177,5 +193,5 @@ int main()
         }
     }
     assert(varied > 100000);
-    std::printf("gpu_3d_render_test: OK (25 full frames, %u varied pixels)\n", varied);
+    std::printf("gpu_3d_render_test: OK (37 full frames, %u varied pixels)\n", varied);
 }

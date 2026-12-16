@@ -786,3 +786,53 @@ São observações de uma execução A/B com o mesmo perfil
 e checkpoints, não medidas estatísticas nem hardware real.
 A confirmação física continua pendente. [Menu combinado](benchmarks/2026-12-15-combined-menu.json)
 e [sem input combinado](benchmarks/2026-12-15-combined-no-input.json).
+
+### Span indexado 4 bpp — modulação opaca (perfil L2)
+
+Baseline: `59b04c719dc0` (fade + OAM MMI), mesmas configurações do
+PCSX2 e workload privado, sem frameskip, overclock ou alteração de
+velocidade do DS. Candidato construído localmente, estado dirty,
+VU1 self-test aprovado. A especialização só é usada para texturas
+e paletas contíguas em um banco, RGB plano, ST linear, alpha 63,
+modulação, AA desativado e comparação estrita de profundidade.
+Os demais casos continuam no rasterizador original.
+
+- Renderizador de referência: 37 frames completos, 1.177.156 pixels
+  variados; cores, profundidade e atributos da camada frontal iguais.
+- Sem input: 25/25 checkpoints CT16/ciclos e 25/25 janelas CPU
+  iguais. Contador novo: 35.938 spans, 5.535.170 pixels candidatos.
+- Battle Menu: 17/17 checkpoints CT16/ciclos. O caminho especializado
+  não foi acionado. Janelas 780 (+19) e 900 (+11) tiveram contagem ARM9
+  diferente; as comparações de tempo excluem essas janelas. Não atribuir
+  ganho no menu a essa otimização.
+- Fixture OBJ em Release e L2: 120 frames com CT16 814A0B45 / 11D16605
+  e VU1 qualificado.
+
+| Janela sem input | GPU3D ms/frame base → candidato | FPS base → candidato |
+| --- | --- | --- |
+| 900 | 9,35 → 3,59 | 9,30 → 9,68 |
+| 1020 | 7,53 → 3,49 | 10,12 → 10,62 |
+| 1200 | 8,90 → 4,82 | 8,82 → 9,17 |
+| 1440 | 37,18 → 12,58 | 7,53 → 9,22 |
+| 1500 | 37,54 → 12,88 | 7,39 → 9,01 |
+
+FPS acumulado sem input: 8,46 → 8,67; no menu: 6,42 → 6,42.
+São observações de uma execução A/B, não medidas estatísticas ou
+de hardware físico. Os contadores de amostragem de textura no span
+contam leituras reais de índices; não são diretamente comparáveis
+ao cache de texels do caminho genérico.
+
+O parser nativo agora preserva métricas 3D numéricas por checkpoint,
+incluindo textura 4/8 bpp, custo das fases e uso do span; as exportações
+públicas usam uma allowlist, nunca logs, caminhos ou dados de BIOS/ROM.
+[Relatório sem input](benchmarks/2026-12-15-indexed-span-no-input.json)
+e [relatório menu](benchmarks/2026-12-15-indexed-span-menu.json).
+
+**Novo fixture original de 3D:** `python3 tools/make_ps2_3d_test_rom.py game.nds`
+gera um quad texturizado com paleta própria, sem BIOS, imagem de
+boot comercial ou dados de jogos. O programa reapresenta o quad
+a cada V-blank. A/B nativo 120 frames com CT16 E1B69F61 / F30D5DC5
+(observados no baseline, não calculados por referência independente),
+ciclos e CPU iguais, VU1 aprovado. Janela 120: GPU3D 31,23 → 13,15
+ms/frame, FPS 5,58 → 6,21, 8.640 spans e 1.658.880 pixels.
+[Relatório do fixture](benchmarks/2026-12-15-indexed-span-fixture.json).
