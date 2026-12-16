@@ -62,7 +62,9 @@ class NativeTest(unittest.TestCase):
         detail = ("[PS2][PROF] gpu3d-detail: polygonCalls=6 sampledPixels=9 linear=7 perspective=2\n"
                   "[PS2][PROF] gpu3d-pixel: texture=9 fmt3=8 fmt4=1 private=42\n"
                   "[PS2][PROF] gpu3d-phase-detail: polygonAvgUs=123.45\n"
-                  "[PS2][PROF] gpu3d-indexed-span: calls=4 pixels=8\n")
+                  "[PS2][PROF] gpu3d-indexed-span: calls=4 pixels=8\n"
+                  "[PS2][PROF] gpu3d-indexed-extended: calls=3 pixels=7 aa=2 equal=1 backWrites=4 fmt4=2\n"
+                  "[PS2][PROF] gpu3d-indexed-eligibility: candidates=6 mapping=1 perspective=1 private=99\n")
         # The middle checkpoint lacks a summary: never leak its detail to
         # the following window, or pretend that absent counters are zero.
         log = (BOOT + detail + summary + FRAME +
@@ -70,6 +72,11 @@ class NativeTest(unittest.TestCase):
                summary + FRAME.replace("frame=60", "frame=180"))
         a, b = parse_native(log)["windows"]
         self.assertEqual(a["gpu3dIndexedSpanCalls"], 4)
+        self.assertEqual(a["gpu3dIndexedExtendedCalls"], 3)
+        self.assertEqual(a["gpu3dIndexedAaCalls"], 2)
+        self.assertEqual(a["gpu3dIndexedBackWrites"], 4)
+        self.assertEqual(a["gpu3dIndexedRejectPerspective"], 1)
+        self.assertEqual(a["gpu3dIndexedCandidates"], 6)
         self.assertEqual(a["gpu3dTexture4bpp"], 8)
         self.assertEqual(a["gpu3dPolygonAvgUs"], 123.45)
         self.assertNotIn("private", a)

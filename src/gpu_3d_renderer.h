@@ -41,6 +41,13 @@ struct Gpu3DDetailProfile
     uint64_t finishSamples = 0;
     uint64_t sampledPixels = 0;
     uint64_t indexedSpanCalls = 0, indexedSpanPixels = 0;
+    uint64_t indexedExtendedCalls = 0, indexedExtendedPixels = 0;
+    uint64_t indexedAaCalls = 0, indexedEqualCalls = 0, indexedBackWrites = 0;
+    uint64_t indexedDecalCalls = 0, indexedToonCalls = 0;
+    uint64_t indexed2bppCalls = 0, indexed8bppCalls = 0;
+    uint64_t indexedCandidates = 0, indexedRejectMapping = 0, indexedRejectPalette = 0;
+    uint64_t indexedRejectMode = 0, indexedRejectColor = 0, indexedRejectPerspective = 0;
+    uint64_t indexedRejectDepth = 0;
     uint64_t linearPixels = 0;
     uint64_t perspectivePixels = 0;
     uint64_t depthTests = 0;
@@ -76,6 +83,7 @@ class Gpu3DRenderer
         uint32_t *getLine(int line);
 #ifdef NOODS_PS2_PORTABLE_TEST
         void setReferenceRasterizer(bool enabled) { referenceRasterizer = enabled; }
+        void setExtendedIndexedRasterizer(bool enabled) { extendedIndexedRasterizer = enabled; }
         void setTestLine(int line, const uint32_t *pixels);
 #endif
 
@@ -146,6 +154,7 @@ class Gpu3DRenderer
         uint32_t translucentMask[64] = {};
 #ifdef NOODS_PS2_PORTABLE_TEST
         bool referenceRasterizer = false;
+        bool extendedIndexedRasterizer = true;
 #endif
 
         int activeThreads = 0;

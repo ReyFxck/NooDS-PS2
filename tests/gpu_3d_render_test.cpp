@@ -2,6 +2,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -35,8 +36,10 @@ static std::string fixture(int size)
     return path;
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    const bool benchmark = argc == 2 && std::strcmp(argv[1], "--benchmark") == 0;
+    if (argc > 1 && !benchmark) return 2;
     const std::string b9 = fixture(0x1000), b7 = fixture(0x4000), fw = fixture(0x40000);
     Settings::setBios9Path(b9); Settings::setBios7Path(b7); Settings::setFirmwarePath(fw);
     Settings::setThreaded2D(0); Settings::setThreaded3D(0);
@@ -92,12 +95,19 @@ int main()
         assert(r.readTexture(&p,0,0,extra.data()+0x3FFE,3)==0);
         tex0[0]=prev; pal[1]=old;
     }
-    std::vector<uint32_t> color(pixels), attrib(pixels);
-    std::vector<int32_t> depth(pixels);
+    std::vector<uint32_t> color(2 * pixels), attrib(2 * pixels);
+    std::vector<int32_t> depth(2 * pixels);
+    std::vector<uint8_t> stencil(pixels);
     unsigned varied = 0;
-    for (unsigned scene = 0; scene < 37; scene++)
+    uint64_t extendedCalls = 0, sampledBackWrites = 0;
+    double benchBeforeMs = 0.0, benchAfterMs = 0.0;
+    unsigned benchPairs = 0;
+    for (unsigned scene = 0; scene < 73; scene++)
     {
         const bool indexed = scene >= 25;
+        const bool extended = scene >= 37;
+        const unsigned variant = extended ? scene - 37 : 0;
+        const bool aa = extended ? (variant / 9) & 1 : (!indexed && (scene & 2));
         core->gpu3D.polygonCountOut = scene == 24 ? 0 : count;
         for (int j = 0; j < count; j++)
         {
@@ -124,10 +134,20 @@ int main()
             if (indexed)
             {
                 p.mode = 0; p.alpha = 63; p.textureFmt = 3;
-                p.depthTestEqual = j % 13 == 0; // general-path control
+                p.depthTestEqual = j % 13 == 0;
                 p.wBuffer = (scene & 1) != 0;
                 p.wShift = p.wBuffer ? int(scene % 3) - 1 : 0;
                 if (j % 17 == 0) p.paletteAddr = 0x3FF0; // cross-bank fallback
+                if (extended)
+                {
+                    p.mode = variant % 3;
+                    p.textureFmt = 2 + (variant / 3) % 3;
+                    // Mix strict surfaces with equal-depth overlaps, in both
+                    // W/Z precision. Cross-bank palettes still fall back.
+                    p.depthTestEqual = variant >= 18 && j % 4 != 0;
+                    if (j % 17 == 0) p.paletteAddr = 0x3FFE;
+                    if (j % 19 == 0) p.textureAddr = 0x1FFF8;
+                }
             }
             const int left = rnd() % 190, top = rnd() % 130;
             const int right = std::min(255, left + 16 + int(rnd() % 100));
@@ -139,7 +159,8 @@ int main()
             {
                 Vertex &v = vertices[j][k];
                 v.x = xs[k]; v.y = ys[k];
-                v.z = 0x100000 + j * 0x2000 + int(rnd() & 0x1FFF);
+                v.z = extended && variant >= 18 ? 0x100000 + (j % 4) * 0x80 :
+                    0x100000 + j * 0x2000 + int(rnd() & 0x1FFF);
                 v.w = (!indexed && (scene & 1)) ? 1024 + (rnd() & 127) : 1024;
                 v.color = indexed || (j & 1) ? flat : rnd() & 0x3FFFF;
                 v.s = (j % 5 == 1) ? 32 : int(rnd() % 256) - 64;
@@ -149,7 +170,7 @@ int main()
         r.writeClearColor(~0u, 0x001F001Fu | (scene & 1 ? 0x8000u : 0));
         r.writeClearDepth(0xFFFF, 0x7FFF);
         r.writeDisp3DCnt(0xFFFF, ((scene & 1) ? 8 : 0) |
-            ((!indexed && (scene & 2)) ? 16 : 0) | ((scene & 4) ? 32 : 0) |
+            (aa ? 16 : 0) | ((scene & 4) ? 32 : 0) |
             ((scene & 8) ? 128 : 0) | ((scene & 16) ? 2 : 0));
         for (int i = 0; i < 32; i++)
         {
@@ -168,9 +189,10 @@ int main()
             for (int line = 0; line < 192; line++) r.drawScanline(line);
         };
         render(true);
-        std::copy(r.framebuffer[0], r.framebuffer[0] + pixels, color.begin());
-        std::copy(r.depthBuffer[0], r.depthBuffer[0] + pixels, depth.begin());
-        std::copy(r.attribBuffer[0], r.attribBuffer[0] + pixels, attrib.begin());
+        std::memcpy(color.data(), r.framebuffer, sizeof(r.framebuffer));
+        std::memcpy(depth.data(), r.depthBuffer, sizeof(r.depthBuffer));
+        std::memcpy(attrib.data(), r.attribBuffer, sizeof(r.attribBuffer));
+        std::memcpy(stencil.data(), r.stencilBuffer, sizeof(r.stencilBuffer));
 #if NOODS_PROFILE_LEVEL >= 2
         r.setProfileEnabled(true);
         r.resetProfile();
@@ -178,7 +200,32 @@ int main()
         render(false);
 #if NOODS_PROFILE_LEVEL >= 2
         if (indexed) assert(r.getDetailProfile().indexedSpanCalls > 0);
+        if (extended)
+        {
+            const auto &p = r.getDetailProfile();
+            extendedCalls += p.indexedExtendedCalls;
+            sampledBackWrites += p.indexedBackWrites;
+            const bool previousOnly = variant == 3; // modulation / 4bpp / no AA / strict
+            if (!previousOnly) assert(p.indexedExtendedCalls > 0);
+            if (aa) assert(p.indexedAaCalls > 0);
+            if (variant >= 18) assert(p.indexedEqualCalls > 0);
+            if (variant % 3 == 1) assert(p.indexedDecalCalls > 0);
+            if (variant % 3 == 2) assert(p.indexedToonCalls > 0);
+            if ((variant / 3) % 3 == 0) assert(p.indexed2bppCalls > 0);
+            if ((variant / 3) % 3 == 2) assert(p.indexed8bppCalls > 0);
+            assert(p.indexedRejectPalette > 0 && p.indexedRejectMapping > 0);
+        }
 #endif
+        // Check the complete AA backing layer and stencil as well as the
+        // displayed image in every scene.
+        if (std::memcmp(color.data() + pixels, r.framebuffer[1], sizeof(r.framebuffer[1])) ||
+            std::memcmp(depth.data() + pixels, r.depthBuffer[1], sizeof(r.depthBuffer[1])) ||
+            std::memcmp(attrib.data() + pixels, r.attribBuffer[1], sizeof(r.attribBuffer[1])) ||
+            std::memcmp(stencil.data(), r.stencilBuffer, sizeof(r.stencilBuffer)))
+        {
+            std::fprintf(stderr, "scene=%u: AA backing layer or stencil mismatch\n", scene);
+            return 1;
+        }
         for (int i = 0; i < pixels; i++)
         {
             if (r.framebuffer[0][i] != color[i] ||
@@ -191,7 +238,50 @@ int main()
             }
             if (color[i] != color[0]) varied++;
         }
+        if (benchmark && extended)
+        {
+#ifdef NOODS_PROFILE
+            r.setProfileEnabled(false);
+#endif
+            // Paired timings keep the identical scene, current 4bpp fast
+            // path and all other optimizations. Only the new extension is
+            // disabled for the baseline. Alternate order to reduce bias.
+            for (unsigned pair = 0; pair < 5; pair++)
+            {
+                for (unsigned side = 0; side < 2; side++)
+                {
+                    const bool enabled = ((side + pair + scene) & 1) != 0;
+                    r.setExtendedIndexedRasterizer(enabled);
+                    const auto start = std::chrono::steady_clock::now();
+                    render(false);
+                    const double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - start).count();
+                    (enabled ? benchAfterMs : benchBeforeMs) += ms;
+                    // Both paths must still match the exact oracle.
+                    if (std::memcmp(color.data(), r.framebuffer, sizeof(r.framebuffer)) ||
+                        std::memcmp(depth.data(), r.depthBuffer, sizeof(r.depthBuffer)) ||
+                        std::memcmp(attrib.data(), r.attribBuffer, sizeof(r.attribBuffer)) ||
+                        std::memcmp(stencil.data(), r.stencilBuffer, sizeof(r.stencilBuffer)))
+                    {
+                        std::fprintf(stderr, "benchmark scene=%u extension=%d mismatch\n", scene, enabled);
+                        return 1;
+                    }
+                }
+                benchPairs++;
+            }
+            r.setExtendedIndexedRasterizer(true);
+        }
     }
     assert(varied > 100000);
-    std::printf("gpu_3d_render_test: OK (37 full frames, %u varied pixels)\n", varied);
+#if NOODS_PROFILE_LEVEL >= 2
+    assert(extendedCalls > 0);
+    assert(sampledBackWrites > 0);
+    std::printf("indexed extension: %llu spans, %llu sampled AA back writes\n",
+        static_cast<unsigned long long>(extendedCalls),
+        static_cast<unsigned long long>(sampledBackWrites));
+#endif
+    if (benchmark)
+        std::printf("host-only paired benchmark: %u pairs, baseline %.3f ms, extension %.3f ms\n",
+            benchPairs, benchBeforeMs, benchAfterMs);
+    std::printf("gpu_3d_render_test: OK (73 full frames, %u varied pixels)\n", varied);
 }

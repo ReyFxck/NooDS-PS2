@@ -40,6 +40,22 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(size % 4, 0)
         self.assertEqual(struct.unpack_from("<I", rom, 0x6000)[0], 0xEAFFFFFE)
 
+    def test_indexed_3d_variants(self):
+        variants = set()
+        for bits in (2, 4, 8):
+            for aa in (False, True):
+                for mode in (0, 1, 2):
+                    rom = build_3d_rom(bits, aa, mode)
+                    self.assertEqual(rom, build_3d_rom(bits, aa, mode))
+                    self.assertEqual(len(rom), 0x7000)
+                    self.assertLessEqual(struct.unpack_from("<I", rom, 0x2C)[0], 0x2000)
+                    self.assertEqual(struct.unpack_from("<H", rom, 0x15E)[0], crc16(rom[:0x15E]))
+                    variants.add(rom)
+        self.assertEqual(len(variants), 18)
+        for options in ((1, False, 0), (4, False, 3)):
+            with self.assertRaises(ValueError):
+                build_3d_rom(*options)
+
     def test_header_and_programs(self):
         rom = build_rom()
         self.assertEqual(rom, build_rom())

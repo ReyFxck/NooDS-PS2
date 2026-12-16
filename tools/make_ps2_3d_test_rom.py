@@ -7,21 +7,34 @@ import struct
 from make_ps2_test_rom import ArmProgram, crc16
 
 
-def build_rom():
+def build_rom(bits=4, aa=False, mode=0):
+    if bits not in (2, 4, 8) or mode not in (0, 1, 2):
+        raise ValueError("unsupported indexed fixture configuration")
     p = ArmProgram()
     p.store(0x04000304, 0x820F, 2)  # LCD, 2D, 3D geometry/render
     # Fill texture bank A and palette E while mapped to LCDC.
     p.store(0x04000240, 0x80, 1)
     p.store(0x04000244, 0x80, 1)
-    for row, pattern in enumerate((0x12345670, 0x76543210, 0x11112222, 0x33334444,
-                                   0x55556666, 0x77778888, 0x9999AAAA, 0xBBBBCCCC)):
+    if bits == 4:
+        # Preserve the original golden fixture exactly.
+        patterns = (0x12345670, 0x76543210, 0x11112222, 0x33334444,
+                    0x55556666, 0x77778888, 0x9999AAAA, 0xBBBBCCCC)
+    else:
+        # Pack original indexed texels into 32-bit writes, including index 0.
+        # The 8bpp fixture deliberately exercises cache-tag collisions.
+        indices = [(x * 5 + y * 19) & ((1 << bits) - 1)
+                   for y in range(8) for x in range(8)]
+        per_word = 32 // bits
+        patterns = [sum(v << (i * bits) for i, v in enumerate(indices[n:n+per_word]))
+                    for n in range(0, len(indices), per_word)]
+    for row, pattern in enumerate(patterns):
         p.store(0x06800000 + row * 4, pattern)
-    for index in range(16):
+    for index in range(1 << bits):
         color = ((index * 3) & 31) | (((index * 7) & 31) << 5) | (((index * 11) & 31) << 10)
         p.store(0x06880000 + index * 2, color, 2)
     p.store(0x04000240, 0x83, 1)  # texture slot 0
     p.store(0x04000244, 0x83, 1)  # texture palette slot 0
-    p.store(0x04000060, 1, 2)  # texture enabled, AA disabled
+    p.store(0x04000060, 1 | (16 if aa else 0), 2)  # texture and optional AA
     p.store(0x04000350, 0x001F4210)
     p.store(0x04000354, 0x7FFF, 2)
     p.store(0x04000000, 0x00010108)  # main BG0 is 3D
@@ -32,8 +45,8 @@ def build_rom():
     p.store(0x04000440, 1)  # position
     p.store(0x04000454, 0)
     p.store(0x04000580, 0xBFFF0000)  # full viewport
-    p.store(0x040004A4, 0x011F00C0)  # opaque modulation, both faces
-    p.store(0x040004A8, (3 << 26) | (1 << 29) | (3 << 16))  # 4bpp, index 0 transparent, repeat ST
+    p.store(0x040004A4, 0x011F00C0 | (mode << 4))  # opaque, both faces
+    p.store(0x040004A8, ({2: 2, 4: 3, 8: 4}[bits] << 26) | (1 << 29) | (3 << 16))
     p.store(0x040004AC, 0)
     loop = len(p.words)
     p.store(0x04000500, 1)  # independent quads
@@ -68,5 +81,8 @@ def build_rom():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--bits", type=int, choices=(2, 4, 8), default=4)
+    parser.add_argument("--aa", action="store_true")
+    parser.add_argument("--mode", type=int, choices=(0, 1, 2), default=0)
     args = parser.parse_args()
-    args.output.write_bytes(build_rom())
+    args.output.write_bytes(build_rom(args.bits, args.aa, args.mode))

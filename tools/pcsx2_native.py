@@ -56,7 +56,7 @@ NUMERIC_METRIC_RE = re.compile(r"(\w+)=(-?\d+(?:\.\d+)?)(?=\s|$)")
 # Profile detail is emitted before the summary and belongs to the following
 # checkpoint. Keep an allowlist rather than storing arbitrary log lines.
 GPU3D_PROFILE_RE = re.compile(
-    r"\[PS2\]\[PROF\] (gpu3d-detail|gpu3d-pixel|gpu3d-phase-detail|gpu3d-indexed-span): ([^\r\n]+)")
+    r"\[PS2\]\[PROF\] (gpu3d-detail|gpu3d-pixel|gpu3d-phase-detail|gpu3d-indexed-span|gpu3d-indexed-extended|gpu3d-indexed-eligibility): ([^\r\n]+)")
 GPU3D_FIELDS = {
     "gpu3d-detail": {"polygonCalls": "gpu3dPolygonCalls", "sampledPixels": "gpu3dSampledPixels",
                      "linear": "gpu3dLinearPixels", "perspective": "gpu3dPerspectivePixels",
@@ -67,6 +67,17 @@ GPU3D_FIELDS = {
     "gpu3d-phase-detail": {"clearAvgUs": "gpu3dClearAvgUs", "polygonAvgUs": "gpu3dPolygonAvgUs",
                             "finishAvgUs": "gpu3dFinishAvgUs"},
     "gpu3d-indexed-span": {"calls": "gpu3dIndexedSpanCalls", "pixels": "gpu3dIndexedSpanPixels"},
+    "gpu3d-indexed-extended": {
+        "calls": "gpu3dIndexedExtendedCalls", "pixels": "gpu3dIndexedExtendedPixels",
+        "aa": "gpu3dIndexedAaCalls", "equal": "gpu3dIndexedEqualCalls",
+        "backWrites": "gpu3dIndexedBackWrites", "decal": "gpu3dIndexedDecalCalls",
+        "toon": "gpu3dIndexedToonCalls", "fmt2": "gpu3dIndexed2bppCalls",
+        "fmt4": "gpu3dIndexed8bppCalls"},
+    "gpu3d-indexed-eligibility": {
+        "candidates": "gpu3dIndexedCandidates", "mapping": "gpu3dIndexedRejectMapping",
+        "palette": "gpu3dIndexedRejectPalette", "mode": "gpu3dIndexedRejectMode",
+        "color": "gpu3dIndexedRejectColor", "perspective": "gpu3dIndexedRejectPerspective",
+        "depth": "gpu3dIndexedRejectDepth"},
 }
 
 

@@ -1304,6 +1304,25 @@ void logGpu3DDetailProfile(const Gpu3DDetailProfile &p)
         static_cast<unsigned long long>(p.indexedSpanCalls),
         static_cast<unsigned long long>(p.indexedSpanPixels));
 
+    PS2_LOG("[PS2][PROF] gpu3d-indexed-extended: calls=%llu pixels=%llu aa=%llu equal=%llu backWrites=%llu decal=%llu toon=%llu fmt2=%llu fmt4=%llu\n",
+        static_cast<unsigned long long>(p.indexedExtendedCalls),
+        static_cast<unsigned long long>(p.indexedExtendedPixels),
+        static_cast<unsigned long long>(p.indexedAaCalls),
+        static_cast<unsigned long long>(p.indexedEqualCalls),
+        static_cast<unsigned long long>(p.indexedBackWrites),
+        static_cast<unsigned long long>(p.indexedDecalCalls),
+        static_cast<unsigned long long>(p.indexedToonCalls),
+        static_cast<unsigned long long>(p.indexed2bppCalls),
+        static_cast<unsigned long long>(p.indexed8bppCalls));
+    PS2_LOG("[PS2][PROF] gpu3d-indexed-eligibility: candidates=%llu mapping=%llu palette=%llu mode=%llu color=%llu perspective=%llu depth=%llu\n",
+        static_cast<unsigned long long>(p.indexedCandidates),
+        static_cast<unsigned long long>(p.indexedRejectMapping),
+        static_cast<unsigned long long>(p.indexedRejectPalette),
+        static_cast<unsigned long long>(p.indexedRejectMode),
+        static_cast<unsigned long long>(p.indexedRejectColor),
+        static_cast<unsigned long long>(p.indexedRejectPerspective),
+        static_cast<unsigned long long>(p.indexedRejectDepth));
+
     const double clearAvgUs = p.scanlineTimingSamples
         ? static_cast<double>(p.clearTicks) * 1000000.0 /
             CLOCKS_PER_SEC /
