@@ -430,6 +430,7 @@ def main():
                 "variants": args.variants, "repeat": args.repeat, "measure_from": args.measure_from,
                 "expect_ct16": args.expect_ct16, "expect_from": args.expect_from,
                 "require_matching_checkpoints": args.require_matching_checkpoints,
+                "require_equivalent_workload": args.require_equivalent_workload,
                 "ee_interpreter": args.ee_interpreter,
                 "strict_vu_timing": args.strict_vu_timing, "require_vu1": args.require_vu1,
                 "inputs_sha256": {f: sha(args.workload / f) for f in ASSETS},

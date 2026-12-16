@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from export_native_benchmark import export
+from export_native_benchmark import export, gate_report
 
 
 class ExportTest(unittest.TestCase):
@@ -28,6 +28,29 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(report["matched_windows"][0]["metrics"]["coreMs"]["baseline_median"],200)
         self.assertEqual(export(run,run,"fixture",60)["matched_windows"],[])
 
+    def test_gate_requires_equivalence_and_qualified_vu(self):
+        def run(core=100, gpu=30):
+            return {"status":"target-reached", "profile_level":2,
+                    "vu1_self_test":"passed", "fps":[],
+                    "frames":[{"frame":60,"top":"A","bottom":"B","cycles":100}],
+                    "windows":[{"end_frame":60,"coreMs":core,"gpu3dMs":gpu,
+                                "arm9Instr":100,"arm7Instr":20}]}
+        a, b = run(), run(101, 20)
+        report = export(a,b,"fixture",0)
+        self.assertEqual(gate_report(report,{"coreMs":2,"gpu3dMs":0})["status"],"passed")
+        self.assertEqual(gate_report(report,{"coreMs":0})["status"],"regression")
+        self.assertEqual(gate_report(report,{"spuMs":0})["status"],"missing-metric")
+        self.assertEqual(gate_report(export(run(gpu=0),b,"fixture",0),{"gpu3dMs":0})["status"],
+                         "zero-baseline")
+        self.assertEqual(gate_report(export(a,dict(b,vu1_self_test="failed"),"fixture",0),
+                                     {"coreMs":0})["status"],"vu1-not-qualified")
+        self.assertEqual(gate_report(export(a,dict(b,profile_level=1),"fixture",0),
+                                     {"coreMs":0})["status"],"profile-mismatch")
+        b["windows"][0]["arm7Instr"] += 1
+        self.assertEqual(gate_report(export(a,b,"fixture",0),{"coreMs":0})["status"],
+                         "incomparable-workload")
+        with self.assertRaises(ValueError):
+            gate_report(report,{"coreMs":float("nan")})
 
 if __name__ == "__main__":
     unittest.main()

@@ -115,7 +115,7 @@ validação nos dispositivos físicos/HostFS ainda são pendentes.
 | 56 | Rasterização MMI e desenho de polígonos | P |
 | 57 | Profundidade e rejeição de fragmentos | P |
 | 58 | Cache de texturas/paletas e formatos | P |
-| 59 | Interpolação de perspectiva e coordenadas | A |
+| 59 | Interpolação de perspectiva e coordenadas | P |
 | 60 | Iluminação, material e shading | P |
 | 61 | Alpha, translucidez e ordem de composição | A |
 | 62 | Antialiasing, fog e sombras | P |
@@ -184,7 +184,7 @@ validação nos dispositivos físicos/HostFS ainda são pendentes.
 - Prioridade B: itens 45–55 (2D, sprites, tiles, composição e memória).
 - Prioridade C: itens 35–44, 67–73 (memória e áudio quando houver gargalo).
 - Prioridade D: itens 85–100 (diagnóstico, testes e validação consolidada).
-- Itens 56–66 ficam adiados, sem desativar o 3D existente.
+- Itens 56–66 avançam seletivamente quando os perfis e testes demonstram benefício; translucidez geral, VU adicional e GS híbrido seguem adiados.
 
 **Critério de fechamento:** medir os mesmos trechos de boot/intro (frames
 60, 300, 600 e 1500) no level 1 para FPS e no level 2 para diagnóstico.
@@ -690,3 +690,23 @@ frames) mantiveram CT16, ciclos e carga de CPU, com GPU3D 29,17 →
 62 volta a parcial, não concluído: perspectiva, transparência,
 fog, sombras e validação física seguem fora deste lote.
 Os resultados por janela e as limitações estão no manual PCSX2.
+
+### Lote 3D/laboratório — perspectiva indexada (56–60, 62, 66, 89, 92, 95, 97–100)
+
+- Interpolação de perspectiva inteira exata para spans indexados opacos
+  com W positivo de até 16 bits e extensão de até 256 pixels. O quociente
+  de 8 bits passa a ser atualizado por resto incremental (com divisão
+  somente quando necessário). Mantém arredondamento direcional,
+  W/Z-buffer, AA, depth-equal e os shaders qualificados. Condições
+  fora desses limites usam o rasterizador geral. Item 59 passa de A
+  para P: perspectiva geral, translucidez e outros formatos ainda faltam.
+- O caminho 4 bpp linear antigo volta a ser testado antes da classificação
+  de rejeições da extensão, reduzindo trabalho desnecessário.
+- Testes de 109 frames completos e 3.270.750 pixels variados; fixtures
+  originais de perspectiva Z e W + AA com resultados nativos equivalentes.
+  A verificação sintática de produção inclui GPU3D em release, L1 e L2.
+- Bateria PCSX2 sequencial de cinco fixtures originais, com cenários
+  opcionais de ROM pessoal. Gate de regressão explícito no exportador:
+  exige VU1 aprovado, mesmo perfil, checkpoints e trabalho ARM9/ARM7
+  iguais antes de comparar duração de core/GPU3D. Os itens 98–100
+  permanecem P até ampliar a cobertura e validar em hardware real.

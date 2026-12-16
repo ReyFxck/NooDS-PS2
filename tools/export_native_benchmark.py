@@ -2,6 +2,8 @@
 """Export only non-private native A/B metrics for versioned benchmark history."""
 import argparse
 import json
+import math
+import statistics
 import re
 from pathlib import Path
 
@@ -55,6 +57,49 @@ def export(baseline, candidate, scenario, measure_from):
     }
 
 
+
+def gate_report(report, limits):
+    """Optional fail-closed performance gate for an equivalent profiled A/B.
+    Thresholds are chosen by the caller; PCSX2 is not physical PS2 timing.
+    Timing averages weight each complete 60-frame window equally.
+    """
+    if report["comparison"]["status"] != "checkpoints-match" or \
+            report["workload"]["status"] != "equivalent-workload":
+        return {"status": "incomparable-workload", "metrics": {}}
+    a, b = report["baseline"], report["candidate"]
+    if any(run["vu1_self_test"] != "passed" for run in (a, b)):
+        return {"status": "vu1-not-qualified", "metrics": {}}
+    if a["profile_level"] not in (1, 2) or a["profile_level"] != b["profile_level"]:
+        return {"status": "profile-mismatch", "metrics": {}}
+    windows = report["matched_windows"]
+    if len(windows) != report["workload"]["windows"] or not windows:
+        return {"status": "incomplete-windows", "metrics": {}}
+    results = {}
+    passed = True
+    for metric, max_regression in limits.items():
+        if not math.isfinite(max_regression) or max_regression < 0:
+            raise ValueError("regression limits must be finite and nonnegative")
+        entries = [w["metrics"].get(metric) for w in windows]
+        if any(e is None for e in entries):
+            return {"status": "missing-metric", "field": metric, "metrics": {}}
+        base = [e["baseline_median"] for e in entries]
+        cand = [e["candidate_median"] for e in entries]
+        if any(not isinstance(x, (int, float)) or not math.isfinite(x) or x < 0
+               for x in base + cand):
+            return {"status": "invalid-metric", "field": metric, "metrics": {}}
+        old, new = statistics.mean(base), statistics.mean(cand)
+        # Zero baseline means no work measured, not a valid relative gain.
+        if old <= 0:
+            return {"status": "zero-baseline", "field": metric, "metrics": {}}
+        change = (new - old) * 100 / old
+        ok = change <= max_regression
+        passed &= ok
+        results[metric] = {"baseline_mean": old, "candidate_mean": new,
+                           "change_pct": change, "max_regression_pct": max_regression,
+                           "passed": ok}
+    return {"status": "passed" if passed else "regression", "metrics": results}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--baseline", type=Path, required=True)
@@ -62,13 +107,24 @@ def main():
     p.add_argument("--scenario", required=True)
     p.add_argument("--measure-from", type=int, default=0)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--max-core-regression-pct", type=float)
+    p.add_argument("--max-gpu3d-regression-pct", type=float)
     args = p.parse_args()
     value = export(json.loads(args.baseline.read_text()),
                    json.loads(args.candidate.read_text()), args.scenario, args.measure_from)
+    limits = {name: limit for name, limit in
+              (("coreMs", args.max_core_regression_pct),
+               ("gpu3dMs", args.max_gpu3d_regression_pct)) if limit is not None}
+    if limits:
+        try:
+            value["gate"] = gate_report(value, limits)
+        except ValueError as exc:
+            p.error(str(exc))
     with args.out.open("x") as output:
         json.dump(value, output, indent=2)
         output.write("\n")
+    return int(bool(limits and value["gate"]["status"] != "passed"))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

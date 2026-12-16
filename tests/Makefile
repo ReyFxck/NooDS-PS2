@@ -97,9 +97,9 @@ ps2_lab_config_test: ps2_lab_config_test.cpp
 # Do not enable portable-test members here: catch accidental references
 # to reference-only renderer state before the real EE build starts.
 check-production-gpu:
-	$(CXX) -std=gnu++11 -DNOODS_PS2 -I../src -fsyntax-only ../src/gpu_2d.cpp
-	$(CXX) -std=gnu++11 -DNOODS_PS2 -DNOODS_PROFILE -DNOODS_PROFILE_LEVEL=1 -I../src -fsyntax-only ../src/gpu_2d.cpp
-	$(CXX) -std=gnu++11 -DNOODS_PS2 -DNOODS_PROFILE -DNOODS_PROFILE_LEVEL=2 -I../src -fsyntax-only ../src/gpu_2d.cpp
+	$(CXX) -std=gnu++11 -DNOODS_PS2 -I../src -fsyntax-only ../src/gpu_2d.cpp ../src/gpu_3d_renderer.cpp
+	$(CXX) -std=gnu++11 -DNOODS_PS2 -DNOODS_PROFILE -DNOODS_PROFILE_LEVEL=1 -I../src -fsyntax-only ../src/gpu_2d.cpp ../src/gpu_3d_renderer.cpp
+	$(CXX) -std=gnu++11 -DNOODS_PS2 -DNOODS_PROFILE -DNOODS_PROFILE_LEVEL=2 -I../src -fsyntax-only ../src/gpu_2d.cpp ../src/gpu_3d_renderer.cpp
 
 test: check-production-gpu $(TARGETS)
 	./cartridge_io_test
@@ -130,6 +130,7 @@ test: check-production-gpu $(TARGETS)
 	./ps2_lab_config_test
 	python3 pcsx2_lab_test.py
 	python3 pcsx2_native_test.py
+	python3 pcsx2_suite_test.py
 	python3 ps2_incremental_build_test.py
 	python3 ps2_test_rom_test.py
 	python3 export_native_benchmark_test.py

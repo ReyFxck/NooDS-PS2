@@ -891,3 +891,63 @@ candidata e hardware físico permanecem pendentes.
 
 Release e Profile L1 da candidata também passaram no fixture de
 4 bpp + AA por 60 frames, CT16 E1B69F61 / F30D5DC5, VU1 aprovado.
+
+### Lote — perspectiva indexada exata
+
+Baseline master `66af19e1f1fc` (ELF `0ed2cc08b2d1`), candidata
+`4a7bab45a6e1` (CI 49830425103). PCSX2 Qt 2.8.2, clock nominal,
+Instant VU1 desligado, sem frameskip. O passo de perspectiva de 8 bits
+atualiza o resto em vez de calcular a divisão a cada pixel. O caminho
+direto é habilitado apenas para spans opacos indexados de 2/4/8 bpp,
+cor plana, textura/paleta contígua, W positivo de até 16 bits e extensão
+de até 256; demais condições continuam no caminho geral. O caminho
+4 bpp linear original precede a classificação da extensão.
+
+Testes portáteis: 109 frames completos e 3.270.750 pixels variados,
+incluindo 77.322 spans de perspectiva especializados, mais testes
+matemáticos exatos de quociente/interpolação. Em dois fixtures sintéticos
+de 120 frames, ambas revisões passaram o autoteste VU1, 2/2 hashes
+CT16/ciclos e 2/2 janelas ARM9/ARM7 por cenário. Médias das duas janelas
+L2 (FPS da janela final):
+
+| Fixture | GPU3D ms/f base → candidata | Core ms/f base → candidata | FPS final |
+| --- | --- | --- | --- |
+| Perspectiva Z | 37,79 → 24,13 (-36,1%) | 184,99 → 171,56 | 5,38 → 5,80 |
+| Perspectiva W + AA | 42,93 → 28,81 (-32,9%) | 190,21 → 176,27 | 5,23 → 5,65 |
+
+Nas janelas finais, ambos acionaram 10.620 spans de perspectiva,
+com 1.779.180 e 1.791.060 pixels candidatos, respectivamente.
+Os limiares explícitos usados no relatório foram 2% de regressão
+máxima no core e 0% na GPU3D; ambos passaram. Os dois resultados
+são observações PCSX2, não ganhos garantidos no console físico.
+[Fixture Z](benchmarks/2026-12-16-perspective-z.json) ·
+[Fixture W + AA](benchmarks/2026-12-16-perspective-w.json).
+
+#### Bateria sequencial de regressão
+
+```sh
+python3 tools/pcsx2_suite.py \
+  --pcsx2 /caminho/pcsx2-qt --ps2-bios /dados/ps2-bios.bin \
+  --workload /dados/noods --baseline /builds/base \
+  --candidate /builds/candidato --out ./native-suite-01
+```
+
+O padrão executa cinco homebrews originais (2bpp toon, 4bpp AA,
+8bpp AA decal, perspectiva Z, perspectiva W/AA), 120 frames cada,
+em Level 2. Os fixtures são gerados em diretórios temporários
+privados utilizando os dumps pessoais já disponíveis, sem save inicial.
+A bateria exige VU1, CT16/ciclos e contagens de CPU equivalentes,
+continua após uma falha de cenário e retorna erro se qualquer um falhar.
+`--case` seleciona casos e permite acrescentar `personal-no-input`
+(1500 frames) ou `personal-battle-menu` (1020 frames; script de
+Advance Wars Dual Strike, requer display isolado e `--no-xvfb`).
+`--variants level1 level2` e `--repeat 2` permitem mais cobertura.
+
+Para decidir se os tempos de um A/B são aceitáveis, o exportador oferece
+`--max-core-regression-pct` e `--max-gpu3d-regression-pct`.
+O resultado JSON inclui o gate e o processo retorna erro em regressão,
+comparação incompleta, perfis diferentes, VU1 não qualificado ou métrica
+ausente/zero no baseline. O limiar é escolhido explicitamente pelo
+operador (nenhum limiar implícito); não usar tempos do PCSX2 como
+medida de hardware real. Os resultados do runner e as entradas
+permanecem privados; versionar somente o JSON sanitizado.
