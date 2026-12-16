@@ -836,3 +836,58 @@ a cada V-blank. A/B nativo 120 frames com CT16 E1B69F61 / F30D5DC5
 ciclos e CPU iguais, VU1 aprovado. Janela 120: GPU3D 31,23 → 13,15
 ms/frame, FPS 5,58 → 6,21, 8.640 spans e 1.658.880 pixels.
 [Relatório do fixture](benchmarks/2026-12-15-indexed-span-fixture.json).
+
+### Lote — extensão dos spans indexados opacos (2/4/8 bpp)
+
+Baseline oficial `6770cc898f0e` (CI 49690376922), candidata
+`89fbbaf06770` (CI 49708608817, ELF com banner do merge de teste `0ed2cc08b2d1`), PCSX2 Qt 2.8.2,
+perfil L2, Instant VU1 desligado, clock nominal e sem frameskip.
+O novo caminho estende os spans indexados para 2/8 bpp,
+antialiasing, depth-equal e modos decal/toon/highlight. Conserva o
+caminho qualificado de 4 bpp sem AA e os fallbacks para VRAM/paleta
+não contígua, perspectiva, iluminação variável e translucidez.
+O cache de cor usa tags completos para colisões de índices de 8 bpp.
+
+A suíte portátil compara 73 frames completos (2.222.340 pixels
+variados), incluindo camada de AA de trás, profundidade, atributos e
+stencil. Todos os testes passaram. O fixture original foi parametrizado
+com 18 combinações de formato, AA e modo de shading; o caso padrão
+continua binariamente idêntico. O CI executa build e teste portátil
+em paralelo, mas o bundle final exige ambos os gates. Foi corrigida
+uma incompatibilidade entre unsigned int e uint32_t no toolchain R5900.
+
+Os três fixtures nativos de 120 frames passaram com VU1 aprovado,
+2/2 checkpoints CT16/ciclos e 2/2 janelas de CPU iguais por cenário.
+A tabela mostra a última janela do L2 em ambas revisões. O fixture
+toon usa a tabela inicial; a suíte portátil exercita cores de toon
+variadas e highlight.
+
+| Fixture | GPU3D ms/f base → candidata | FPS base → candidata |
+| --- | --- | --- |
+| 2 bpp toon | 29,17 → 17,30 | 5,65 → 6,05 |
+| 4 bpp AA | 33,44 → 20,48 | 5,51 → 5,94 |
+| 8 bpp AA decal | 34,20 → 20,03 | 5,49 → 5,96 |
+
+O caminho estendido executou 8.640 spans e 1.658.880 pixels
+candidatos na janela final de cada fixture. São observações de um
+A/B por cenário, não desempenho físico nem ganho universal do core.
+Relatórios: [2bpp toon](benchmarks/2026-12-16-indexed-2bpp-toon.json),
+[4bpp AA](benchmarks/2026-12-16-indexed-4bpp-aa.json) e
+[8bpp AA decal](benchmarks/2026-12-16-indexed-8bpp-aa-decal.json).
+
+A ROM pessoal de regressão, sem input, atingiu 1500 frames em
+ambas as revisões: 25/25 CT16/ciclos e 25/25 janelas ARM9/ARM7
+iguais; VU1 aprovado. Desconsiderando as primeiras seis janelas
+(até frame 360), a média dos 19 coreMs foi 99,37 → 99,49 ms/f
+(+0,12%). Na janela 1500: 9,01 → 8,95 FPS, GPU3D 12,87 →
+13,65 ms/f. FPS acumulado (incluindo introdução): 8,67 → 8,66.
+O caminho estendido não foi acionado neste workload; 35.938
+spans foram tratados pelo caminho antigo, e 13.599 rejeições de
+elegibilidade foram classificadas como perspectiva. Não alegar
+ganho no jogo; há custo adicional observado no caminho anterior
+em L2, a medir em repetições e L1. A execução do Battle Menu com a
+candidata e hardware físico permanecem pendentes.
+[Relatório sem input](benchmarks/2026-12-16-indexed-extension-no-input.json).
+
+Release e Profile L1 da candidata também passaram no fixture de
+4 bpp + AA por 60 frames, CT16 E1B69F61 / F30D5DC5, VU1 aprovado.

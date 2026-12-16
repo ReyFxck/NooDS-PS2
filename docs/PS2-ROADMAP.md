@@ -113,12 +113,12 @@ validação nos dispositivos físicos/HostFS ainda são pendentes.
 | Nº | Tarefa | Estado |
 |---:|---|:---:|
 | 56 | Rasterização MMI e desenho de polígonos | P |
-| 57 | Profundidade e rejeição de fragmentos | A |
+| 57 | Profundidade e rejeição de fragmentos | P |
 | 58 | Cache de texturas/paletas e formatos | P |
 | 59 | Interpolação de perspectiva e coordenadas | A |
 | 60 | Iluminação, material e shading | P |
 | 61 | Alpha, translucidez e ordem de composição | A |
-| 62 | Antialiasing, fog e sombras | A |
+| 62 | Antialiasing, fog e sombras | P |
 | 63 | VU0/VU1, transformação e qualificação exata | A |
 | 64 | Transferência EE/VU e redução de sincronização | A |
 | 65 | GS, renderização híbrida e fallback de precisão | A |
@@ -673,3 +673,20 @@ de carga). O novo fixture 3D original e o parsing de métricas por
 janela complementam o laboratório. Os itens 56, 58, 60 e 66 foram
 retomados como parciais, não concluídos. MMI, AA, perspectiva,
 formatos adicionais e validação em console físico permanecem pendentes.
+
+### Lote 3D — extensão de spans opacos (57, 58, 60, 62, 66, 89, 95)
+
+O caminho indexado passou a incluir formatos de 2/8 bpp, AA,
+comparação de profundidade por margem e os modos decal/toon/highlight
+quando o span é opaco, a cor é plana e a interpolação é linear.
+Persistem as verificações de VRAM/paleta contígua e os fallbacks.
+Os contadores de elegibilidade separam mapeamento, paleta, modo,
+cor, perspectiva e profundidade, para direcionar os próximos lotes.
+
+O renderer diferencial cobriu 73 frames, ambas as camadas de AA,
+profundidade, atributos e stencil. Os três fixtures nativos (120
+frames) mantiveram CT16, ciclos e carga de CPU, com GPU3D 29,17 →
+17,30, 33,44 → 20,48 e 34,20 → 20,03 ms/f. O trabalho de 57 e
+62 volta a parcial, não concluído: perspectiva, transparência,
+fog, sombras e validação física seguem fora deste lote.
+Os resultados por janela e as limitações estão no manual PCSX2.
