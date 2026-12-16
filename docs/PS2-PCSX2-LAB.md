@@ -661,3 +661,54 @@ continua relacionado aos arquivos rastreados pelo Git. O relatório
 da build local deve ser associado ao hash do ELF e ao diff testado,
 não apenas ao banner: antes desta correção, builds incrementais
 podiam manter a revisão antiga no binário.
+
+### Otimização de fade do engine A (com proteção de captura)
+
+O scheduler síncrono informa ao GPU2D A quando nenhuma captura está
+ativa ou pode começar na linha 0. Com modo text e MASTER_BRIGHT de
+16, a tela é constante, e com display mode 0 a linha também pode ser
+determinada sem compor tiles/OBJ. Não se aplica ao FIFO, a modos
+affine, à captura pendente/ativa nem a 3D threaded. O caminho de
+captura continua produzindo a linha bruta antes de MASTER_BRIGHT.
+
+Dois novos cenários originais do gerador `make_ps2_test_rom.py`
+validam o caso de fade e a captura da mesma cena durante o fade.
+`--scenario fade-a`: CT16 A7039DC5 / E4EF2DC5.
+`--scenario capture-a`: a imagem bruta é capturada em VRAM D,
+depois exibida pelo modo VRAM, CT16 809CADC5 / E4EF2DC5.
+Ambos foram executados em 120 frames no PCSX2 com gate de hashes,
+ciclos, instruções e VU1. O fixture de fade manteve a contagem de
+CPU e os dois checkpoints, com GPU2D A 45,04 → 0,55 ms/frame e
+10,51 → 19,76 FPS na janela 60. O fixture de captura preservou a
+imagem e não mostrou ganho geral (14,88 → 14,87 FPS acumulados).
+
+| Cenário real, L2 | Base | Candidata |
+| --- | ---: | ---: |
+| Battle Menu, janela 600, GPU2D A ms | 26,27 | 23,42 |
+| Battle Menu, janela 600, core ms | 196,55 | 194,32 |
+| Sem input, janela 1380, GPU2D A ms | 28,02 | 26,60 |
+| Sem input, janela 1380, core ms | 157,51 | 156,85 |
+| Battle Menu, janela 1020, core ms | 220,44 | 220,46 |
+
+17/17 checkpoints no menu e 25/25 sem input: CT16, ciclos e
+contagens ARM9/ARM7 iguais em todas as janelas, VU1 aprovada.
+O ganho específico de fade não é um aumento geral de FPS; as
+janelas estáveis do menu ficaram praticamente iguais. O fixture
+de texto sem fade também manteve as duas referências.
+
+A tentativa separada de copiar grupos 3D na composição foi
+**rejeitada**: nos frames 900/960/1020, core 202,76/215,08/220,44
+→ 204,57/217,02/222,22 ms. Os checkpoints de imagem coincidiram,
+mas houve diferença de contagem ARM9 na janela 780; as três janelas
+estáveis acima têm carga equivalente. Essa candidata não foi
+publicada como código. Os relatórios preservam o SHA256 do ELF
+testado (não de BIOS/ROM) para distinguir builds locais com banner
+histórico. O novo Makefile compilou um ELF R5900 real e uma
+reexecução idêntica não precisou recompilar nem relinkar.
+
+Relatórios: [menu](benchmarks/2026-12-15-fade-a-menu.json),
+[sem input](benchmarks/2026-12-15-fade-a-no-input.json),
+[texto](benchmarks/2026-12-15-fade-a-homebrew.json),
+[fade](benchmarks/2026-12-15-fixture-full-fade-a.json),
+[captura](benchmarks/2026-12-15-fixture-fade-capture-a.json),
+[composição rejeitada](benchmarks/2026-12-15-rejected-mixed-compose.json).

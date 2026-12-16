@@ -11,6 +11,7 @@ class ExportTest(unittest.TestCase):
     def test_allowlist_and_aggregate(self):
         run = {"status":"target-reached", "last_phase":"private/path", "revision":"abcd",
                "profile_level":2, "vu1_self_test":"passed", "fps":[],
+               "elf_sha256":"a"*64, "rom_sha256":"private/path",
                "boot_trace":["private/path"], "errors":["private/path"],
                "frames":[{"frame":60,"top":"12345678","bottom":"ABCDEF01","cycles":33333,
                           "path":"private/path"}],
@@ -19,6 +20,9 @@ class ExportTest(unittest.TestCase):
         report = export(run,run,"fixture",0)
         self.assertNotIn("private/path",json.dumps(report))
         self.assertEqual(report["comparison"]["status"],"checkpoints-match")
+        self.assertEqual(report["workload"], {"status":"equivalent-workload","windows":1})
+        self.assertEqual(report["baseline"]["elf_sha256"], "a"*64)
+        self.assertIsNone(export(dict(run,elf_sha256="private/path"),run,"fixture",0)["baseline"]["elf_sha256"])
         self.assertEqual(report["matched_windows"][0]["metrics"]["coreMs"]["baseline_median"],200)
         self.assertEqual(export(run,run,"fixture",60)["matched_windows"],[])
 

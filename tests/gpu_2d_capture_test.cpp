@@ -286,6 +286,34 @@ int main()
     assert(gpu.getProfile().objDetail.culledSprites > 0);
     gpu.setProfileEnabled(false);
 #endif
+    // A fully faded/disabled output can bypass engine A composition
+    // only on scanlines for which the scheduler proves raw capture is
+    // absent. Compare the complete framebuffer word (including metadata),
+    // then immediately request a capture line with a new palette.
+    for (unsigned display : {0u, 1u, 2u})
+    for (unsigned brightness : {0u, 0x4005u, 0x8007u, 0x4010u, 0x8010u})
+    {
+        gpu.writeDispCnt(~0u, (display << 16) | 0x100u);
+        gpu.writeBldCnt(0xFFFFu, 0);
+        gpu.writeMasterBright(0xFFFFu, brightness);
+        gpu.writeBgCnt(0, 0xFFFFu, 0);
+        uint32_t expected[256];
+        uint32_t rawExpected[256];
+        gpu.drawScanline(0, true);
+        std::copy(gpu.getFramebuffer(), gpu.getFramebuffer()+256, expected);
+        gpu.drawScanline(0, false);
+        assert(std::equal(expected, expected+256, gpu.getFramebuffer()));
+        // Mutate a live palette value; a later capture must never see
+        // stale pixels from the skipped scanline.
+        palette[0] ^= 0x1F;
+        gpu.drawScanline(0, true);
+        std::copy(gpu.getRawLine(), gpu.getRawLine()+256, rawExpected);
+        gpu.drawScanline(0, false);
+        gpu.drawScanline(0, true);
+        assert(std::equal(rawExpected, rawExpected+256, gpu.getRawLine()));
+    }
+    gpu.writeMasterBright(0xFFFFu, 0);
+
     // Restore the preceding opaque scene for the sampled work counters.
     gpu.writeDispCnt(0xFFFFFFFFu, (1u << 27) | (1u << 16) | (0xFu << 8));
     gpu.writeBldCnt(0xFFFFu, 0);

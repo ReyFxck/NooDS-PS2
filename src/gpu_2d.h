@@ -191,7 +191,9 @@ class Gpu2D
         Gpu2D(Core *core, bool engine);
 
         void drawGbaScanline(int line);
-        void drawScanline(int line);
+        // rawRequired defaults to true for threaded callers/tests. The synchronous
+        // GPU scheduler may explicitly prove that capture cannot read this line.
+        void drawScanline(int line, bool rawRequired = true);
 
         uint32_t *getFramebuffer() { return framebuffer; }
 #ifdef NOODS_PS2

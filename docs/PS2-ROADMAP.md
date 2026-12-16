@@ -629,3 +629,14 @@ gera dependências de headers; a alteração de perfil/quantum/VU1
 não mistura objetos antigos. Testes automáticos verificam rebuild,
 link sem mudanças, troca de perfil e headers. Não altera o número
 de tarefas consideradas concluídas.
+
+### Fade do engine A e teste de captura (51, 52, 55, 95)
+
+O scheduler síncrono prova quando a linha bruta não será lida
+pela captura. Display off/brilho máximo em modo text podem então
+ignorar a composição do engine A; captura ativa ou pendente
+mantém o render original. Fixtures originais de fade e captura da
+imagem bruta conferem CT16, ciclos e instruções no PCSX2. A
+otimização reduziu o custo na transição do Battle Menu, não nas
+janelas estáveis. O item 52 segue parcial (outros modos de captura
+e FIFO pendentes).

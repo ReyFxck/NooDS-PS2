@@ -2,9 +2,10 @@
 """Export only non-private native A/B metrics for versioned benchmark history."""
 import argparse
 import json
+import re
 from pathlib import Path
 
-from pcsx2_native import compare_native, repeat_windows
+from pcsx2_native import compare_native, compare_workload, repeat_windows
 
 FIELDS = ("end_frame", "fps", "coreMs", "coreExIoMs", "romIoMs",
           "arm9Instr", "arm7Instr", "gpu2dAMs", "gpu2dBMs", "gpu3dMs",
@@ -14,7 +15,11 @@ FIELDS = ("end_frame", "fps", "coreMs", "coreExIoMs", "romIoMs",
 def sanitized(result):
     # Explicit allowlist: never export manifest, input paths/digests,
     # BIOS/ROM data, screenshots, boot traces, stdout or error strings.
+    # ELF digest identifies the exact tested executable, not any BIOS or
+    # ROM. Validate its shape before including it in a public report.
+    elf_digest = result.get("elf_sha256")
     return {
+        "elf_sha256": elf_digest if isinstance(elf_digest, str) and re.fullmatch(r"[0-9a-f]{64}", elf_digest) else None,
         "status": result["status"],
         "revision": result.get("revision"),
         "build_state": result.get("build_state"),
@@ -34,6 +39,7 @@ def export(baseline, candidate, scenario, measure_from):
     # Use only the known parser outputs for timing comparison. Never
     # include raw paths/phases/errors from a failed run.
     comparison = compare_native(baseline, candidate)
+    workload = compare_workload(baseline, candidate, measure_from)
     return {
         "scenario": scenario,
         "measure_from": measure_from,
@@ -42,6 +48,8 @@ def export(baseline, candidate, scenario, measure_from):
         "candidate": sanitized(candidate),
         "comparison": {k: comparison[k] for k in ("status", "common_checkpoints", "first_frame")
                        if k in comparison},
+        "workload": {k: workload[k] for k in ("status", "windows", "first_frame", "field")
+                     if k in workload},
         "matched_windows": repeat_windows([(baseline, candidate)], measure_from),
     }
 

@@ -432,7 +432,14 @@ void Gpu::scanline256()
             clock_t phaseStart = 0;
             bool phaseSampled = beginProfilePhase(GPU_PROFILE_2D_A, phaseStart);
 #endif
-            core->gpu2D[0].drawScanline(vCount);
+            // Capture starts after the scanlines on line 0. HBlank DMA
+            // only schedules a future task, so the capture state cannot
+            // change between this check and the capture below. Be
+            // conservative for any active/requested capture and threaded 3D.
+            const bool rawRequired = displayCapture ||
+                (vCount == 0 && (dispCapCnt & BIT(31))) ||
+                Settings::getThreaded3D();
+            core->gpu2D[0].drawScanline(vCount, rawRequired);
 #ifdef NOODS_PROFILE
             endProfilePhase(GPU_PROFILE_2D_A, phaseStart, phaseSampled);
             phaseStart = 0;

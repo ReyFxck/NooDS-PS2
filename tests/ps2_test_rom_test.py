@@ -4,12 +4,25 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from make_ps2_test_rom import build_rom, crc16, expected_ct16_hashes
+from make_ps2_test_rom import build_rom, crc16, expected_ct16_hashes, SCENARIOS
 
 
 class FixtureTest(unittest.TestCase):
     def test_reference_hashes(self):
         self.assertEqual(expected_ct16_hashes(), ["809CADC5", "E4EF2DC5"])
+
+    def test_fade_and_capture_scenarios(self):
+        self.assertEqual(expected_ct16_hashes("fade-a"), ["A7039DC5", "E4EF2DC5"])
+        self.assertEqual(expected_ct16_hashes("capture-a"), expected_ct16_hashes())
+        for scenario in SCENARIOS:
+            rom = build_rom(scenario)
+            self.assertEqual(rom, build_rom(scenario))
+            self.assertEqual(len(rom), 0x7000)
+            self.assertEqual(struct.unpack_from("<H", rom, 0x15E)[0], crc16(rom[:0x15E]))
+        self.assertNotEqual(build_rom("text"), build_rom("fade-a"))
+        self.assertNotEqual(build_rom("fade-a"), build_rom("capture-a"))
+        with self.assertRaises(ValueError):
+            build_rom("invalid")
 
     def test_header_and_programs(self):
         rom = build_rom()

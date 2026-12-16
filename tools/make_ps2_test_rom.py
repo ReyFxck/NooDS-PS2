@@ -51,6 +51,14 @@ class ArmProgram:
         self.emit(0xE2522001)  # SUBS r2,r2,#1
         self.emit(0x1A000000 | ((loop - len(self.words) - 2) & 0xFFFFFF))
 
+    def wait_capture(self):
+        # Poll DISPCAPCNT's busy bit until the full-frame capture completes.
+        self.constant(0, 0x04000064)
+        loop = len(self.words)
+        self.emit(0xE5901000)  # LDR r1,[r0]
+        self.emit(0xE3110102)  # TST r1,#0x80000000
+        self.emit(0x1A000000 | ((loop - len(self.words) - 2) & 0xFFFFFF))
+
     def finish(self):
         self.emit(0xEAFFFFFE)  # B . ; do not execute literal pool
         for index, reg, value in self.literals:
@@ -62,7 +70,12 @@ class ArmProgram:
         return struct.pack("<" + "I" * len(self.words), *self.words)
 
 
-def build_rom():
+SCENARIOS = ("text", "fade-a", "capture-a")
+
+
+def build_rom(scenario="text"):
+    if scenario not in SCENARIOS:
+        raise ValueError("unknown fixture scenario")
     arm9 = ArmProgram()
     arm9.store(0x04000304, 0x8203, 2)  # LCD + both 2D engines
     arm9.store(0x04000240, 0x81, 1)  # VRAM A -> main BG
@@ -88,6 +101,17 @@ def build_rom():
         arm9.store(mmio + 0x50, 0x0241, 2)  # BG0 alpha over BG1
         arm9.store(mmio + 0x52, 0x0808, 2)
         arm9.store(mmio, 0x00010300)  # normal display / BG0 + BG1
+    if scenario != "text":
+        # Keep all engine-A text layers active while the LCD is black.
+        arm9.store(0x0400006C, 0x8010, 2)
+        if scenario == "capture-a":
+            # Bank D in LCDC mode. Capture engine A's raw (unfaded) image
+            # at the next frame, then select it as the main VRAM display.
+            arm9.store(0x04000243, 0x80, 1)
+            arm9.store(0x04000064, 0x80330000)
+            arm9.wait_capture()
+            arm9.store(0x0400006C, 0, 2)
+            arm9.store(0x04000000, 0x000E0000)
     binary9 = arm9.finish()
     binary7 = struct.pack("<I", 0xEAFFFFFE)
     # Small unencrypted direct-boot fixture; no retail secure-area bytes.
@@ -107,8 +131,10 @@ def build_rom():
     return bytes(rom)
 
 
-def expected_ct16_hashes():
+def expected_ct16_hashes(scenario="text"):
     """Independent scalar reference for the final static 256x192 images."""
+    if scenario not in SCENARIOS:
+        raise ValueError("unknown fixture scenario")
     patterns = (0, 0x01002030, 0x22222222, 0x10304050, 0x76543210)
     top = (1, 2, 4, 0x403)
     lower = (2, 4, 3, 0x401)
@@ -136,6 +162,8 @@ def expected_ct16_hashes():
                                 for shift in (0, 5, 10))
                 else:
                     color = palette[a or b]
+                if engine == 0 and scenario == "fade-a":
+                    color = 0
                 value = ((value ^ (0x8000 | color)) * 16777619) & 0xFFFFFFFF
         hashes.append(f"{value:08X}")
     return hashes
@@ -144,14 +172,15 @@ def expected_ct16_hashes():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--scenario", choices=SCENARIOS, default="text")
     parser.add_argument("--print-expected", action="store_true",
                         help="Print golden CT16 hashes from the independent scalar reference")
     args = parser.parse_args()
     # Refuse to overwrite an existing ROM.
     with args.out.open("xb") as output:
-        output.write(build_rom())
+        output.write(build_rom(args.scenario))
     if args.print_expected:
-        top, bottom = expected_ct16_hashes()
+        top, bottom = expected_ct16_hashes(args.scenario)
         print(json.dumps({"top":top, "bottom":bottom, "from_frame":60}))
 
 

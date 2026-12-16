@@ -350,7 +350,7 @@ void Gpu2D::drawGbaScanline(int line)
     }
 }
 
-void Gpu2D::drawScanline(int line)
+void Gpu2D::drawScanline(int line, bool rawRequired)
 {
     textFrontToBack = false;
     textTopOnly = false;
@@ -392,12 +392,14 @@ void Gpu2D::drawScanline(int line)
     const int bgMosaicLine =
         (bgMosaicSize > 1) ? (line - (line % bgMosaicSize)) : line;
 
-    // MASTER_BRIGHT is downstream of display capture. Engine A must
-    // still compose its raw line, even when the LCD is solid black/white.
-    // Affine backgrounds also need their internal coordinates advanced.
+    // MASTER_BRIGHT is downstream of display capture. Engine A needs its
+    // raw line whenever capture is active or will start on this line.
+    // Only the synchronous caller can prove absence of capture. Affine
+    // backgrounds still need their internal coordinates advanced.
     const uint8_t masterBrightMode = (masterBright >> 14) & 0x3;
     const uint8_t masterBrightFactor = std::min(masterBright & 0x1F, 16);
-    if (engine && plainTextMode && masterBrightFactor == 16 &&
+    const bool rawObservable = !engine && rawRequired;
+    if (!rawObservable && plainTextMode && masterBrightFactor == 16 &&
         (masterBrightMode == 1 || masterBrightMode == 2) &&
         ((dispCnt >> 16) & 3u) != 3)
     {
@@ -409,10 +411,10 @@ void Gpu2D::drawScanline(int line)
         return;
     }
 
-    // Engine B never supplies display capture; mode 0 replaces the
-    // entire scanline with white. Text backgrounds have no affine state
-    // to advance, so no layer/window/OBJ work can survive this output.
-    if (engine && plainTextMode && ((dispCnt >> 16) & 3u) == 0)
+    // Without a raw capture consumer, mode 0 replaces the entire line.
+    // Text backgrounds have no affine state to advance, so no layer,
+    // window or OBJ work can survive this output.
+    if (!rawObservable && plainTextMode && ((dispCnt >> 16) & 3u) == 0)
     {
 #ifdef NOODS_PS2_PORTABLE_TEST
         if (!referenceTextRenderer)
