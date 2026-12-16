@@ -556,17 +556,11 @@ inline int gpu2dUniformAlphaAction4(const int8_t *top, const int8_t *lower,
     return actions[(t << 3) | l];
 }
 
-// In mode 0/1 without 3D, masking all four pixels disables even the
-// semi-transparent OBJ override. An enabled group still uses the exact
-// existing layer-ID decision; partial masks retain per-pixel processing.
-inline int gpu2dWindowAlphaAction4(const int8_t *top, const int8_t *lower,
-    const uint8_t *actions, const uint8_t *window)
+// In mode 0/1 without 3D, four pixels with effects disabled can
+// bypass per-pixel alpha selection. Other groups retain the old path.
+inline bool gpu2dWindowMasksAllEffects4(const uint8_t *window)
 {
-    constexpr uint32_t effectMask = 0x20202020u;
-    const uint32_t effects = gpu2dLoad32(window, 0) & effectMask;
-    if (!effects) return 0;
-    if (effects != effectMask) return -1;
-    return gpu2dUniformAlphaAction4(top, lower, actions);
+    return (gpu2dLoad32(window, 0) & 0x20202020u) == 0;
 }
 
 // Test for transparent texels without unpacking the entire row.
